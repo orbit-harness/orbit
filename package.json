@@ -1,6 +1,6 @@
 {
   "name": "blueberry",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
   "description": "Lightweight, agent-first infrastructure workflow assets; optional Pi skills package",
   "keywords": ["pi-package"],
