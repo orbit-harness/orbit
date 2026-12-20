@@ -17,7 +17,7 @@ LAUNCHER = ROOT / "ui/orbit-ui/bin/orbit-ui"
 NVIM_INIT = ROOT / "ui/orbit-ui/nvim/init.lua"
 HELPER = ROOT / "orbit/tools/coord.py"
 
-spec = importlib.util.spec_from_file_location("coord_blue_ui", HELPER)
+spec = importlib.util.spec_from_file_location("coord_orbit_ui", HELPER)
 coord = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(coord)
 
@@ -72,7 +72,7 @@ class OrbitUILauncherTests(unittest.TestCase):
             self.assertIn(flag, help_res.stdout)
 
         # Simulate PATH without nvim (keeping bash/readlink/dirname/head available via /usr/bin:/bin)
-        with tempfile.TemporaryDirectory(prefix="blue-no-nvim-") as tmp:
+        with tempfile.TemporaryDirectory(prefix="orbit-no-nvim-") as tmp:
             clean_env = {k: v for k, v in os.environ.items() if k not in ("PATH", "TMUX")}
             clean_env["PATH"] = f"{tmp}:/usr/bin:/bin"
             if not (Path("/usr/bin/nvim").exists() or Path("/bin/nvim").exists()):
@@ -84,7 +84,7 @@ class OrbitUILauncherTests(unittest.TestCase):
     def test_popup_falls_back_cleanly_outside_tmux(self):
         env = dict(os.environ)
         env.pop("TMUX", None)
-        with tempfile.TemporaryDirectory(prefix="blue-popup-fallback-") as tmp:
+        with tempfile.TemporaryDirectory(prefix="orbit-popup-fallback-") as tmp:
             env["XDG_DATA_HOME"] = tmp
             env["XDG_STATE_HOME"] = tmp
             env["XDG_CACHE_HOME"] = tmp
@@ -97,7 +97,7 @@ class OrbitUILauncherTests(unittest.TestCase):
             self.assertIn("falling back to direct launch", res.stderr)
 
     def test_install_uninstall_and_init_config(self):
-        with tempfile.TemporaryDirectory(prefix="blue-install-test-") as tmp:
+        with tempfile.TemporaryDirectory(prefix="orbit-install-test-") as tmp:
             prefix = Path(tmp) / "bin"
             cfg_file = Path(tmp) / "config.toml"
             env = dict(os.environ)
@@ -134,14 +134,14 @@ class OrbitUILauncherTests(unittest.TestCase):
             # --install picks up launch.command = "orbit" from config.toml automatically
             inst_custom = subprocess.run([str(LAUNCHER), "--install", "--prefix", str(prefix)], env=env, capture_output=True, text=True, timeout=5)
             self.assertEqual(inst_custom.returncode, 0, inst_custom.stderr)
-            blue_link = prefix / "orbit"
-            self.assertTrue(blue_link.is_symlink())
-            self.assertEqual(blue_link.resolve(), LAUNCHER.resolve())
+            orbit_link = prefix / "orbit"
+            self.assertTrue(orbit_link.is_symlink())
+            self.assertEqual(orbit_link.resolve(), LAUNCHER.resolve())
 
             # --uninstall removes launch.command = "orbit" cleanly
             uninst_custom = subprocess.run([str(LAUNCHER), "--uninstall", "--prefix", str(prefix)], env=env, capture_output=True, text=True, timeout=5)
             self.assertEqual(uninst_custom.returncode, 0, uninst_custom.stderr)
-            self.assertFalse(blue_link.exists())
+            self.assertFalse(orbit_link.exists())
 
             # PATH collision guard refuses to shadow an existing unrelated binary (e.g. sh)
             collide = subprocess.run([str(LAUNCHER), "--install", "--prefix", str(prefix), "--name", "sh"], env=env, capture_output=True, text=True, timeout=5)
@@ -434,11 +434,11 @@ assert(vim.api.nvim_buf_get_name(rbuf):match("/%.orbit/tasks/api_refactor/state%
 assert(vim.wo[rwin].wrap == true and vim.wo[rwin].linebreak == true and vim.wo[rwin].breakindentopt == "shift:2", "state.md must have soft wrap + hanging indent")
 assert(vim.wo[rwin].number == false and vim.wo[rwin].signcolumn == "no" and vim.wo[rwin].statuscolumn == "  ", "Markdown [VIEW] must hide margins and add 2-space left padding")
 assert(vim.bo[rbuf].swapfile == false, "protected state.md must disable swapfile")
-assert(chrome.winbar():find("%#BlueAttention#", 1, true) ~= nil, "winbar should color-code blocked state with BlueAttention")
+assert(chrome.winbar():find("%#OrbitAttention#", 1, true) ~= nil, "winbar should color-code blocked state with OrbitAttention")
 assert(st.current_file == vim.fs.normalize(root .. "/.orbit/tasks/api_refactor/state.md"), "sidebar should track current_file")
 assert(vim.fn.maparg("q", "n", false, true).lhs ~= nil, "protected state.md must map q back to sidebar")
-local decor_ns = vim.api.nvim_get_namespaces()["blue_board_decor"]
-assert(decor_ns ~= nil, "blue_board_decor namespace must exist")
+local decor_ns = vim.api.nvim_get_namespaces()["orbit_board_decor"]
+assert(decor_ns ~= nil, "orbit_board_decor namespace must exist")
 local decor_marks = vim.api.nvim_buf_get_extmarks(rbuf, decor_ns, 0, -1, {{}})
 assert(#decor_marks >= 4, "state.md must have State/Stage/Next/Handoff extmarks, got " .. #decor_marks)
 
@@ -472,16 +472,16 @@ for _, grp in ipairs({{ "StatusLine", "TabLine", "TabLineFill", "WinBar", "Rende
   assert(not (hl.cterm and hl.cterm.reverse), grp .. " must not use cterm.reverse")
   assert(hl.ctermbg ~= 15 and hl.ctermbg ~= 14 and hl.ctermbg ~= 10, grp .. " must not use glaring white/neon ctermbg")
 end
-for _, grp in ipairs({{ "BlueMuted", "OrbitClosed", "BlueAge" }}) do
+for _, grp in ipairs({{ "OrbitMuted", "OrbitClosed", "OrbitAge" }}) do
   local hl = vim.api.nvim_get_hl(0, {{ name = grp, link = false }})
   assert(hl.ctermfg and hl.ctermfg >= 245, grp .. " muted contrast too dim: " .. tostring(hl.ctermfg))
 end
 local wb_hl = vim.api.nvim_get_hl(0, {{ name = "WinBar", link = false }})
 assert(wb_hl.underline == true and wb_hl.ctermbg and wb_hl.ctermbg >= 237, "WinBar must be visually separated with underline and elevated bg")
-local attn_hl = vim.api.nvim_get_hl(0, {{ name = "BlueAttention", link = false }})
-assert(attn_hl.ctermfg == 203, "BlueAttention should use vibrant coral-red (ctermfg=203)")
-local cf_hl = vim.api.nvim_get_hl(0, {{ name = "BlueCurrentFile", link = false }})
-assert(cf_hl.ctermfg == 255 and cf_hl.bold == true, "BlueCurrentFile should be bold white (ctermfg=255)")
+local attn_hl = vim.api.nvim_get_hl(0, {{ name = "OrbitAttention", link = false }})
+assert(attn_hl.ctermfg == 203, "OrbitAttention should use vibrant coral-red (ctermfg=203)")
+local cf_hl = vim.api.nvim_get_hl(0, {{ name = "OrbitCurrentFile", link = false }})
+assert(cf_hl.ctermfg == 255 and cf_hl.bold == true, "OrbitCurrentFile should be bold white (ctermfg=255)")
 for _, grp in ipairs({{ "DiffAdd", "DiffDelete", "diffAdded", "diffRemoved" }}) do
   local hl = vim.api.nvim_get_hl(0, {{ name = grp, link = false }})
   assert(hl.bg ~= nil and hl.ctermbg ~= nil, grp .. " must define dark diff background")
@@ -827,11 +827,11 @@ local render = sidebar.build_render({{
 local stage_hl_found = false
 for _, h in ipairs(render.highlights) do
   local line = render.lines[h.line + 1] or ""
-  if line:find("05_review_kimi_attnres", 1, true) and h.hl == "BlueStageValue" then
+  if line:find("05_review_kimi_attnres", 1, true) and h.hl == "OrbitStageValue" then
     stage_hl_found = true
   end
 end
-assert(stage_hl_found, "05_review_kimi_attnres must be highlighted with BlueStageValue when Stage is stage_5_review_kimi_attnres")
+assert(stage_hl_found, "05_review_kimi_attnres must be highlighted with OrbitStageValue when Stage is stage_5_review_kimi_attnres")
 
 vim.fn.writefile({{ "OK" }}, {str(out_file)!r})
 """

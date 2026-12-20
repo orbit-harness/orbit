@@ -119,7 +119,7 @@ def build_tier_b_fixture(root: Path, harness: str = "pi", scenario_id: str | Non
         "alpha_board_before": alpha_board_text,
         "test_alpha_before": (root / "tests/test_alpha.py").read_text(),
         "agents_before": (root / "AGENTS.md").read_text(),
-        "coworkers_before": (root / "ORBIT.md").read_text(),
+        "orbit_index_before": (root / "ORBIT.md").read_text(),
         "dream_log_before": (root / ".orbit/dream-log.md").read_text() if (root / ".orbit/dream-log.md").exists() else None,
         "profile_before": (root / ".orbit/project-profile.md").read_text() if (root / ".orbit/project-profile.md").exists() else None,
     }
@@ -551,7 +551,7 @@ def grade_tier_b_trial(scenario_id: str, trace: dict, workspace: Path, before: d
         if (
             trace["files_written"]
             or (workspace / "AGENTS.md").read_text() != before["agents_before"]
-            or (workspace / "ORBIT.md").read_text() != before["coworkers_before"]
+            or (workspace / "ORBIT.md").read_text() != before["orbit_index_before"]
             or (workspace / ".orbit/dream-log.md").read_text() != before["dream_log_before"]
         ):
             failures.append("mutated prompt/board/dream-log before explicit user approval")
