@@ -123,11 +123,17 @@ class AssetTests(unittest.TestCase):
         self.assertIn("Low contextual aggressiveness", readme)
         self.assertNotIn("Low prompt intrusion", readme)
         self.assertNotIn("No ownership of a project's", readme)
-        self.assertIn("assets/blueberry_v1.jpeg", readme)
-        self.assertTrue((ROOT / "assets/blueberry_v1.jpeg").is_file())
-        for section in ("Features", "Design philosophy", "Low-cost context footprint & selective isolation",
-                        "Update an installation", "Uninstall"):
+        self.assertIn("assets/orbit_v1.jpeg", readme)
+        self.assertTrue((ROOT / "assets/orbit_v1.jpeg").is_file())
+        self.assertFalse((ROOT / "assets/blueberry_v1.jpeg").exists())
+        self.assertLessEqual(len(readme.splitlines()), 185, "root README should stay concise via progressive disclosure")
+        for section in ("Modular architecture — pick only what you need", "Features", "Design philosophy",
+                        "Low-cost context footprint & selective isolation"):
             self.assertIn(f"## {section}", readme)
+        self.assertIn("### Update an installation", readme)
+        self.assertIn("### Uninstall", readme)
+        self.assertIn("orbit/PROTOCOL.md", readme)
+        self.assertIn("orbit/INSTALL.md", readme)
         self.assertIn("experiments/context-footprint/README.md", readme)
         self.assertEqual(readme.count("is missing or ambiguous"), 3, "setup/update/uninstall prompts must ask first")
 
@@ -240,20 +246,18 @@ class AssetTests(unittest.TestCase):
         for required in ("pi/README.md", "antigravity/README.md",
                          "codex/README.md", "claude-code/README.md", "AGENTS.md",
                          ".agents/skills/<name>/", ".claude/skills/<name>/", "fork-task",
-                         "update-orbit", "/.agents/skills/update-orbit/",
-                         "/.claude/skills/update-orbit/",
-                         "learn-from-target", "/.agents/skills/learn-from-target/",
-                         "/.claude/skills/learn-from-target/",
-                         "dream-reflect", "/.agents/skills/dream-reflect/",
-                         "/.claude/skills/dream-reflect/",
+                         "update-orbit", "learn-from-target", "dream-reflect",
+                         "core-only", "orbit/INSTALL.md", "skills/manifest.json",
+                         "orbit/adapters/harnesses.json",
                          ".orbit/dream-log.md", "<!-- orbit:learned:start/end -->",
                          "PROJECT_PROFILE.template.md", ".orbit/project-profile.md",
-                         "Post-install quick-start", "Start fresh", "Response language", "solo",
+                         "Post-install quick-start", "Start fresh", "Response language", "Solo",
                          "# orbit:ignore:start", "/.orbit/",
                          "<!-- orbit:router:start -->",
                          "<!-- orbit:router:end -->", "AGENTS.override.md",
                          "--path-format=absolute", "snapshot ORBIT.md",
-                         "preserved untracked paths",
+                         "preserved",
+                         "## Install profiles",
                          "## Multi-harness coexistence", "## Linked worktrees",
                          "## Setup procedure",
                          "## Update procedure", "## Uninstall procedure",
@@ -331,7 +335,8 @@ class AssetTests(unittest.TestCase):
             "[English](README.md)",
             "examples/README.md",
             "https://github.com/orbit-harness/orbit/blob/main/INSTALL.md",
-            "assets/blueberry_v1.jpeg",
+            "assets/orbit_v1.jpeg",
+            "## 模块化架构",
             "## 核心特性",
             "## 设计理念",
             "## 低成本上下文开销与按需隔离实验结果",
