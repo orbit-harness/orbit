@@ -46,9 +46,8 @@ never run stale migration rules.
      Never run workloads, cleanup, or `git commit`/`git push`.
 
 4. **Refresh manifest, recheck, and report:**
-   - Run `coord.py install-diff --source <orbit-checkout> --write-manifest`, update
-     `ORBIT.md` provenance, and run `coord.py check --links --format text` (`Check: OK`),
-     `coord.py status --all --format json`, `git check-ignore -v`, and `git worktree list`
-     (flagging linked worktrees needing router/skill refreshes).
-   - Report applied, transferred, skipped, and conflicting items, `orbit-ui` status, and
-     reload steps (advise a fresh session if router or skills changed).
+   - Run `coord.py install-diff --source <orbit-checkout> --write-manifest` (skip on clean
+     no-op), update `ORBIT.md` provenance if changed, and run `coord.py check --links --format text`
+     (`Check: OK`), `coord.py status --all --format json`, `git check-ignore -v`, and `git worktree list`.
+   - Report applied, transferred, skipped, and conflicting items, `orbit-ui` / legacy UI
+     status, and reload steps (advise a fresh session if router or skills changed).

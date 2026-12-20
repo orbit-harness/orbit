@@ -185,8 +185,10 @@ and the selected adapter(s), list every file to create, merge or preserve:
   `Task` / `Cowork` vs `Solo` / `Shared`, starter actions (`/task`, `coord.py status`,
   any installed skills), **Start fresh** (advise opening a **new session** for clean
   context), `.orbit/WORKFLOW.md` pointer, and **asking explicitly** whether the user wants
-  to install the optional `ui/orbit-ui` terminal cockpit (if yes, ask plain terminal vs.
-  `tmux` popup default and optional `--name` alias, then run `--install`, `--sync`,
+  to install the optional `ui/orbit-ui` terminal cockpit (before installing, check
+  `~/.local/bin` / `PATH` for any legacy `blue-ui` or alias symlinks pointing to retired
+  `bin/blue-ui` and ask before removing them; if approved, ask plain terminal vs. `tmux`
+  popup default and optional `--name` alias, then run `--install`, `--sync`,
   `--init-config`, `--checkhealth`, and note `~/.config/orbit/config.toml`).
 
 ## Update procedure
@@ -240,11 +242,15 @@ Installed copies change only through this explicit comparison, compatibility-aud
      — confirm every active and closed task parses cleanly.
    - **Linked worktree check:** inspect `git -C <target-repository> worktree list` and offer
      to refresh local router/skill copies in any active linked worktrees.
-   - **Optional `orbit-ui` terminal cockpit notice:** if installed on `PATH`, check its
-     symlink target against `<orbit-checkout>/ui/orbit-ui/bin/orbit-ui` and ask approval
-     before repairing symlinks or running `--sync` / `--checkhealth` (never overwrite
-     `~/.config/orbit/config.toml`). If not installed, ask whether to install it (and if
-     approved, confirm plain terminal vs. `tmux` popup default and optional `--name` alias).
+   - **Optional `orbit-ui` terminal cockpit notice:** check `~/.local/bin` and `PATH` for
+     both `orbit-ui` and any legacy `blue-ui` / alias symlinks pointing to retired
+     `bin/blue-ui` (plus optional `~/.cache/blue*` / `~/.config/blue*`). If a legacy
+     `blue-ui` symlink exists, ask approval before removing it prior to installing
+     `orbit-ui`. If `orbit-ui` is installed on `PATH`, check its symlink target against
+     `<orbit-checkout>/ui/orbit-ui/bin/orbit-ui` and ask approval before repairing symlinks
+     or running `--sync` / `--checkhealth` (never overwrite `~/.config/orbit/config.toml`).
+     If not installed, ask whether to install it (and if approved, confirm plain terminal
+     vs. `tmux` popup default and optional `--name` alias).
    Report applied, transferred, skipped and conflicting items plus reload steps (advise a
    fresh session if router or skills changed).
 
@@ -275,7 +281,9 @@ Removal reverses only Orbit-installed assets; coordination history and evidence 
 `orbit-ui` ([ui/orbit-ui/README.md](ui/orbit-ui/README.md)) is an optional, isolated Neovim
 `0.10+` terminal cockpit (`NVIM_APPNAME=orbit`) consuming only `coord.py` JSON/CAS. Because
 installing touches user-global paths (`~/.local/bin/orbit-ui`, `~/.local/share/orbit/`,
-`~/.config/orbit/config.toml`), **agents must ask explicit user approval** first:
+`~/.config/orbit/config.toml`), **agents must ask explicit user approval** first—and verify
+whether any legacy `blue-ui` symlink exists in `~/.local/bin` / `PATH` (asking before
+removing it) prior to installing `orbit-ui`:
 
 ```bash
 <orbit-checkout>/ui/orbit-ui/bin/orbit-ui --install   # optional: --name orbit

@@ -44,4 +44,4 @@ bind-key O display-popup -E -w 92% -h 90% -d "#{pane_current_path}" "~/.local/bi
 | `h` / `D` / `S` / `p` | Floating Markdown `handoff`, `decide`, `set-state`, or copy pickup prompt (OSC 52) |
 | `c` / `C` / `?` / `q` | Toggle `Closed` tasks, `CLAIMS`, keymap help, or quit |
 
-To remove the user-global symlink later: `/path/to/orbit/ui/orbit-ui/bin/orbit-ui --uninstall`.
+To remove the user-global symlink later: `/path/to/orbit/ui/orbit-ui/bin/orbit-ui --uninstall`. If upgrading from a legacy Blueberry terminal UI install, verify and remove any dangling legacy symlink in `~/.local/bin` before installing `orbit-ui`.
