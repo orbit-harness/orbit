@@ -1,5 +1,0 @@
-interface:
-  display_name: "Update Blueberry"
-  short_description: "Audit and safely update an existing Blueberry installation using the upstream update procedure."
-policy:
-  allow_implicit_invocation: false

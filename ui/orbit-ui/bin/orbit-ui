@@ -1,0 +1,450 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Lightweight isolated Neovim cockpit launcher for Orbit (NVIM_APPNAME=orbit).
+# Works directly in any terminal (no tmux required) and optionally inside tmux >= 3.2 popups.
+
+SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
+ORBIT_UI_DIR="$(cd "$(dirname "$SCRIPT_PATH")/.." && pwd)"
+ORBIT_REPO_DIR="$(cd "$ORBIT_UI_DIR/../.." && pwd)"
+NVIM_INIT="$ORBIT_UI_DIR/nvim/init.lua"
+CONFIG_FILE="${ORBIT_CONFIG_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/orbit/config.toml}"
+
+usage() {
+  cat <<'EOF'
+Usage: orbit-ui [options] [-- <extra-nvim-args>]
+
+Options:
+  --root <path>        Explicit project/coordination root (default: auto-detect Git root)
+  --task <id>          Initial task ID to select on open
+  --popup              Open in a tmux popup when inside tmux >= 3.2 (auto-falls back outside tmux)
+  --no-popup           Force direct terminal launch (overrides popup = true in config.toml)
+  --tmux-client <tty>  Explicit tmux client tty for --popup
+  --readonly           Read-only mode: disables coord.py writes and opens Neovim with -R/nomodifiable
+  --no-readonly        Disable read-only mode (overrides readonly = true in config.toml)
+  --sync               Deterministic pinned plugin restore (nvim --headless "+Lazy! restore" +qa)
+  --no-plugins         Force pure-Lua offline core mode (sets ORBIT_NO_PLUGINS=1)
+  --ascii              Use plain ASCII indicators (sets ORBIT_ASCII=1)
+  --icons <mode>       Icon preset: unicode (default) | nerd | ascii
+  --install            Symlink launcher into --prefix (default: ~/.local/bin/<command>)
+  --uninstall          Remove launcher symlink from --prefix (default: ~/.local/bin/<command>)
+  --name <cmd>         Custom command name for --install/--uninstall/--init-config (default: orbit-ui; e.g. orbit)
+  --prefix <dir>       Target bin directory for --install / --uninstall (default: ~/.local/bin)
+  --init-config        Write a commented ~/.config/orbit/config.toml template (use --force to overwrite)
+  --force              Overwrite existing config or bypass --name PATH collision check
+  --checkhealth        Run :checkhealth orbit diagnostics
+  -h, --help           Show this help message
+EOF
+}
+
+TARGET_ROOT=""
+INITIAL_TASK=""
+USE_POPUP=0
+POPUP_WIDTH="92%"
+POPUP_HEIGHT="90%"
+TMUX_CLIENT=""
+READONLY=0
+NO_PLUGINS=0
+ASCII_MODE=0
+ICONS_MODE=""
+DO_SYNC=0
+DO_CHECKHEALTH=0
+DO_INSTALL=0
+DO_UNINSTALL=0
+DO_INIT_CONFIG=0
+FORCE_OVERWRITE=0
+CMD_NAME="orbit-ui"
+INSTALL_PREFIX="${HOME}/.local/bin"
+EXTRA_ARGS=()
+
+# Load optional [launch] defaults from ~/.config/orbit/config.toml before CLI flags.
+load_launch_config() {
+  [[ -f "$CONFIG_FILE" ]] || return 0
+  local section="" line key val
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line%%#*}"
+    line="$(printf '%s' "$line" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+    [[ -z "$line" ]] && continue
+    if [[ "$line" =~ ^\[([A-Za-z0-9_-]+)\]$ ]]; then
+      section="${BASH_REMATCH[1]}"
+      continue
+    fi
+    if [[ "$section" == "launch" && "$line" =~ ^([A-Za-z0-9_-]+)[[:space:]]*=[[:space:]]*(.+)$ ]]; then
+      key="${BASH_REMATCH[1]}"
+      val="${BASH_REMATCH[2]}"
+      val="$(printf '%s' "$val" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+      if [[ "$val" =~ ^\"(.*)\"$ ]]; then
+        val="${BASH_REMATCH[1]}"
+      elif [[ "$val" =~ ^\'(.*)\'$ ]]; then
+        val="${BASH_REMATCH[1]}"
+      fi
+      case "$key" in
+        command) [[ -n "$val" ]] && CMD_NAME="$val" ;;
+        popup) [[ "$val" == "true" ]] && USE_POPUP=1 || USE_POPUP=0 ;;
+        popup_width) [[ -n "$val" ]] && POPUP_WIDTH="$val" ;;
+        popup_height) [[ -n "$val" ]] && POPUP_HEIGHT="$val" ;;
+        readonly) [[ "$val" == "true" ]] && READONLY=1 || READONLY=0 ;;
+        no_plugins) [[ "$val" == "true" ]] && NO_PLUGINS=1 || NO_PLUGINS=0 ;;
+        ascii) [[ "$val" == "true" ]] && ASCII_MODE=1 || ASCII_MODE=0 ;;
+      esac
+    fi
+  done < "$CONFIG_FILE"
+}
+
+load_launch_config
+
+while (($# > 0)); do
+  case "$1" in
+    --root)
+      [[ $# -ge 2 ]] || { echo "orbit-ui: --root requires a path" >&2; exit 2; }
+      TARGET_ROOT="$2"
+      shift 2
+      ;;
+    --task)
+      [[ $# -ge 2 ]] || { echo "orbit-ui: --task requires a task ID" >&2; exit 2; }
+      INITIAL_TASK="$2"
+      shift 2
+      ;;
+    --popup)
+      USE_POPUP=1
+      shift
+      ;;
+    --no-popup)
+      USE_POPUP=0
+      shift
+      ;;
+    --tmux-client)
+      [[ $# -ge 2 ]] || { echo "orbit-ui: --tmux-client requires a tty" >&2; exit 2; }
+      TMUX_CLIENT="$2"
+      shift 2
+      ;;
+    --readonly)
+      READONLY=1
+      shift
+      ;;
+    --no-readonly)
+      READONLY=0
+      shift
+      ;;
+    --sync)
+      DO_SYNC=1
+      shift
+      ;;
+    --no-plugins)
+      NO_PLUGINS=1
+      shift
+      ;;
+    --ascii)
+      ASCII_MODE=1
+      shift
+      ;;
+    --icons)
+      [[ $# -ge 2 ]] || { echo "orbit-ui: --icons requires unicode|nerd|ascii" >&2; exit 2; }
+      ICONS_MODE="$2"
+      shift 2
+      ;;
+    --install)
+      DO_INSTALL=1
+      shift
+      ;;
+    --uninstall)
+      DO_UNINSTALL=1
+      shift
+      ;;
+    --prefix)
+      [[ $# -ge 2 ]] || { echo "orbit-ui: --prefix requires a directory" >&2; exit 2; }
+      INSTALL_PREFIX="$2"
+      shift 2
+      ;;
+    --name)
+      [[ $# -ge 2 ]] || { echo "orbit-ui: --name requires a command name" >&2; exit 2; }
+      CMD_NAME="$2"
+      shift 2
+      ;;
+    --init-config)
+      DO_INIT_CONFIG=1
+      shift
+      ;;
+    --force)
+      FORCE_OVERWRITE=1
+      shift
+      ;;
+    --checkhealth)
+      DO_CHECKHEALTH=1
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    --)
+      shift
+      EXTRA_ARGS+=("$@")
+      break
+      ;;
+    *)
+      echo "orbit-ui: unknown option: $1 (see --help)" >&2
+      exit 2
+      ;;
+  esac
+done
+
+validate_cmd_name() {
+  if [[ ! "$CMD_NAME" =~ ^[A-Za-z][A-Za-z0-9._-]{0,31}$ ]]; then
+    echo "orbit-ui: invalid command name '$CMD_NAME' (use letters, digits, '.', '_', '-'; start with a letter)" >&2
+    exit 2
+  fi
+}
+
+if (( DO_INSTALL == 1 )); then
+  validate_cmd_name
+  mkdir -p "$INSTALL_PREFIX"
+  target_link="$INSTALL_PREFIX/$CMD_NAME"
+  if [[ -e "$target_link" && ! -L "$target_link" ]]; then
+    echo "orbit-ui: refusing to overwrite regular file $target_link" >&2
+    exit 2
+  fi
+  if [[ -L "$target_link" ]]; then
+    existing_target="$(readlink -f "$target_link" 2>/dev/null || true)"
+    if [[ "$existing_target" != "$SCRIPT_PATH" && "$FORCE_OVERWRITE" != "1" ]]; then
+      echo "orbit-ui: refusing to overwrite symlink $target_link -> $existing_target (pass --force to override)" >&2
+      exit 2
+    fi
+  fi
+  existing_on_path="$(command -v "$CMD_NAME" 2>/dev/null || true)"
+  if [[ -n "$existing_on_path" && "$existing_on_path" != "$target_link" ]]; then
+    existing_real="$(readlink -f "$existing_on_path" 2>/dev/null || printf '%s' "$existing_on_path")"
+    if [[ "$existing_real" != "$SCRIPT_PATH" && "$FORCE_OVERWRITE" != "1" ]]; then
+      echo "orbit-ui: refusing to shadow existing command '$CMD_NAME' at $existing_on_path (pass --force to override or choose another --name)" >&2
+      exit 2
+    fi
+  fi
+  ln -sf "$SCRIPT_PATH" "$target_link"
+  echo "orbit-ui: installed symlink $target_link -> $SCRIPT_PATH"
+  case ":$PATH:" in
+    *":$INSTALL_PREFIX:"*)
+      echo "orbit-ui: ready on PATH (run '$CMD_NAME' from any orbit project directory)"
+      ;;
+    *)
+      echo "orbit-ui: note — '$INSTALL_PREFIX' is not on PATH; add this to your shell profile:" >&2
+      echo "  export PATH=\"$INSTALL_PREFIX:\$PATH\"" >&2
+      ;;
+  esac
+  exit 0
+fi
+
+if (( DO_UNINSTALL == 1 )); then
+  validate_cmd_name
+  target_link="$INSTALL_PREFIX/$CMD_NAME"
+  if [[ -L "$target_link" ]]; then
+    resolved="$(readlink -f "$target_link" 2>/dev/null || true)"
+    if [[ "$resolved" == "$SCRIPT_PATH" || "$(basename "$resolved")" == "orbit-ui" ]]; then
+      rm -f "$target_link"
+      echo "orbit-ui: removed symlink $target_link"
+    else
+      echo "orbit-ui: refusing to remove $target_link (points to $resolved)" >&2
+      exit 2
+    fi
+  elif [[ -e "$target_link" ]]; then
+    echo "orbit-ui: refusing to remove regular file $target_link (not a symlink)" >&2
+    exit 2
+  else
+    echo "orbit-ui: not installed at $target_link"
+  fi
+  exit 0
+fi
+
+if (( DO_INIT_CONFIG == 1 )); then
+  validate_cmd_name
+  if [[ -f "$CONFIG_FILE" && "$FORCE_OVERWRITE" != "1" ]]; then
+    echo "orbit-ui: config already exists at $CONFIG_FILE (pass --force to overwrite)"
+    exit 0
+  fi
+  popup_default="false"
+  if (( USE_POPUP == 1 )); then
+    popup_default="true"
+  fi
+  mkdir -p "$(dirname "$CONFIG_FILE")"
+  cat > "$CONFIG_FILE" <<EOF
+# Orbit Terminal Cockpit (orbit-ui) global configuration
+# Location: ~/.config/orbit/config.toml (all fields optional; CLI flags always override)
+# Defaults are tuned for new Orbit users; customize any section below anytime.
+
+[launch]
+command = "${CMD_NAME}"  # CLI symlink name used by --install / --uninstall (e.g. "orbit-ui" or "orbit")
+popup = ${popup_default}            # default to tmux >= 3.2 popup when inside tmux
+popup_width = "92%"
+popup_height = "90%"
+readonly = false         # default to read-only inspection mode
+no_plugins = false       # force pure-Lua offline mode
+ascii = false            # plain ASCII icons (overrides ui.icons)
+
+[ui]
+icons = "unicode"        # "unicode" (zero-font default) | "nerd" | "ascii"
+rail_width = 32          # left navigation rail width on >=120-col terminals
+closed_expanded = false  # start with Closed tasks collapsed
+
+[diff]
+fold_unchanged = true    # fold unchanged lines in M-files (changed hunks + context)
+context_lines = 4        # unchanged context lines shown around each diff hunk
+history_panel = "left"   # "left" (matches file panel) | "bottom"
+default_scope = "auto"   # "auto" | "working" | "unpushed" | "branch" | "history"
+auto_close_files = true  # <CR> on a diff file closes left file panel for full-width diff; <Tab> re-opens it
+wrap = true              # dynamically wrap long lines to fit diff pane width (toggle anytime with w or <Space>w)
+
+[keymaps]
+# Optional overrides for core commands (omit or keep defaults for minimal daily UX)
+quit = "q"
+edit = "e"
+palette = "<C-p>"
+diff_toggle_fold = "z"
+EOF
+  echo "orbit-ui: wrote default config to $CONFIG_FILE (launch.command=${CMD_NAME}, launch.popup=${popup_default})"
+  exit 0
+fi
+
+check_nvim() {
+  if ! command -v nvim >/dev/null 2>&1; then
+    echo "orbit-ui: requires Neovim >= 0.10 on PATH (not found)" >&2
+    exit 127
+  fi
+  local ver_line major minor
+  ver_line="$(nvim --version | head -n 1 || true)"
+  if [[ "$ver_line" =~ NVIM[[:space:]]+v([0-9]+)\.([0-9]+) ]]; then
+    major="${BASH_REMATCH[1]}"
+    minor="${BASH_REMATCH[2]}"
+    if (( major == 0 && minor < 10 )); then
+      echo "orbit-ui: requires Neovim >= 0.10 (found $ver_line)" >&2
+      exit 2
+    fi
+  else
+    echo "orbit-ui: could not parse Neovim version from '$ver_line'" >&2
+    exit 2
+  fi
+}
+
+check_nvim
+
+if (( USE_POPUP == 1 )); then
+  local_tmux_ok=0
+  tmux_has_title=0
+  tmux_has_ee=0
+  if [[ -n "${TMUX:-}" ]] && command -v tmux >/dev/null 2>&1; then
+    tmux_ver="$(tmux -V 2>/dev/null || true)"
+    if [[ "$tmux_ver" =~ tmux[[:space:]]+(next-)?([0-9]+)\.([0-9]+) ]]; then
+      t_maj="${BASH_REMATCH[2]}"
+      t_min="${BASH_REMATCH[3]}"
+      if (( t_maj > 3 || (t_maj == 3 && t_min >= 2) )); then
+        local_tmux_ok=1
+      fi
+      if (( t_maj > 3 || (t_maj == 3 && t_min >= 3) )); then
+        tmux_has_title=1
+        tmux_has_ee=1
+      fi
+    fi
+  fi
+
+  target_client="$TMUX_CLIENT"
+  if (( local_tmux_ok == 1 )) && [[ -z "$target_client" && -n "${TMUX_PANE:-}" ]]; then
+    pane_session="$(tmux display-message -p -t "$TMUX_PANE" '#{session_name}' 2>/dev/null || true)"
+    if [[ -n "$pane_session" ]]; then
+      target_client="$(tmux list-clients -t "$pane_session" -F '#{client_activity} #{client_tty}' 2>/dev/null | sort -rn | head -n 1 | awk '{print $2}' || true)"
+      if [[ -z "$target_client" ]]; then
+        echo "orbit-ui: tmux session '$pane_session' (pane $TMUX_PANE) has no attached client; falling back to direct launch to avoid hijacking another window" >&2
+        local_tmux_ok=0
+      fi
+    else
+      echo "orbit-ui: stale TMUX_PANE ($TMUX_PANE); falling back to direct launch" >&2
+      local_tmux_ok=0
+    fi
+  fi
+
+  if (( local_tmux_ok == 1 )); then
+    POPUP_DIR="${TARGET_ROOT:-$PWD}"
+    INNER_CMD=(env "PATH=$PATH" "$SCRIPT_PATH" "--no-popup")
+    [[ -n "$TARGET_ROOT" ]] && INNER_CMD+=("--root" "$TARGET_ROOT")
+    [[ -n "$INITIAL_TASK" ]] && INNER_CMD+=("--task" "$INITIAL_TASK")
+    if (( READONLY == 1 )); then
+      INNER_CMD+=("--readonly")
+    else
+      INNER_CMD+=("--no-readonly")
+    fi
+    (( NO_PLUGINS == 1 )) && INNER_CMD+=("--no-plugins")
+    (( ASCII_MODE == 1 )) && INNER_CMD+=("--ascii")
+    [[ -n "$ICONS_MODE" ]] && INNER_CMD+=("--icons" "$ICONS_MODE")
+    (( DO_CHECKHEALTH == 1 )) && INNER_CMD+=("--checkhealth")
+    if (( ${#EXTRA_ARGS[@]} > 0 )); then
+      INNER_CMD+=("--" "${EXTRA_ARGS[@]}")
+    fi
+    ESCAPED_CMD=""
+    for arg in "${INNER_CMD[@]}"; do
+      ESCAPED_CMD+="$(printf '%q ' "$arg")"
+    done
+    if (( tmux_has_ee == 1 )); then
+      POPUP_ARGS=(display-popup -EE -w "$POPUP_WIDTH" -h "$POPUP_HEIGHT" -d "$POPUP_DIR")
+    else
+      POPUP_ARGS=(display-popup -E -w "$POPUP_WIDTH" -h "$POPUP_HEIGHT" -d "$POPUP_DIR")
+      ESCAPED_CMD="${ESCAPED_CMD}|| { ec=\$?; printf '\\norbit-ui popup exited (%d). Press Enter to close...' \"\$ec\"; read -r _; exit \"\$ec\"; }"
+    fi
+    [[ -n "$target_client" ]] && POPUP_ARGS+=(-c "$target_client")
+    [[ -n "${TMUX_PANE:-}" ]] && POPUP_ARGS+=(-t "$TMUX_PANE")
+    if (( tmux_has_title == 1 )); then
+      POPUP_ARGS+=(-T "Orbit")
+    fi
+    exec tmux "${POPUP_ARGS[@]}" "$ESCAPED_CMD"
+  else
+    if [[ -z "${TMUX:-}" ]]; then
+      echo "orbit-ui: --popup requires tmux >= 3.2 inside an active tmux session; falling back to direct launch" >&2
+    fi
+  fi
+fi
+
+# Never override XDG_CONFIG_HOME so child CLIs (git, gh, agy, pi) keep normal configs.
+export NVIM_APPNAME="orbit"
+export ORBIT_REPO_DIR
+export ORBIT_STANDALONE="1"
+[[ -n "$TARGET_ROOT" ]] && export ORBIT_TARGET_ROOT="$TARGET_ROOT"
+[[ -n "$INITIAL_TASK" ]] && export ORBIT_INITIAL_TASK="$INITIAL_TASK"
+if (( READONLY == 1 )); then
+  export ORBIT_READONLY="1"
+else
+  export ORBIT_READONLY="0"
+fi
+if (( NO_PLUGINS == 1 )); then
+  export ORBIT_NO_PLUGINS="1"
+else
+  export ORBIT_NO_PLUGINS="0"
+fi
+if (( ASCII_MODE == 1 )); then
+  export ORBIT_ASCII="1"
+fi
+if [[ -n "$ICONS_MODE" ]]; then
+  export ORBIT_ICONS="$ICONS_MODE"
+fi
+
+if (( DO_SYNC == 1 )); then
+  if [[ ! -f "$ORBIT_UI_DIR/nvim/lua/plugins.lua" ]]; then
+    echo "orbit-ui: plugin layer (nvim/lua/plugins.lua) not configured yet; running in pure-Lua core mode." >&2
+    exit 0
+  fi
+  export ORBIT_SYNC="1"
+  if [[ -f "$ORBIT_UI_DIR/nvim/lazy-lock.json" ]]; then
+    exec nvim --headless -u "$NVIM_INIT" "+Lazy! restore" "+qa"
+  else
+    exec nvim --headless -u "$NVIM_INIT" "+Lazy! sync" "+qa"
+  fi
+fi
+
+NVIM_ARGS=(-u "$NVIM_INIT")
+(( READONLY == 1 )) && NVIM_ARGS+=(-R)
+
+# Disable XON/XOFF flow control on interactive TTYs so <C-s> (save/submit) never freezes output.
+if [[ -t 0 ]]; then
+  stty -ixon 2>/dev/null || true
+fi
+
+if (( DO_CHECKHEALTH == 1 )); then
+  exec nvim "${NVIM_ARGS[@]}" "+checkhealth orbit" "${EXTRA_ARGS[@]}"
+fi
+
+exec nvim "${NVIM_ARGS[@]}" -c "OrbitOpen" "${EXTRA_ARGS[@]}"

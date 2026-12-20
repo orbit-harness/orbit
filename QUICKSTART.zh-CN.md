@@ -1,4 +1,4 @@
-# blueberry 快速上手指南
+# orbit 快速上手指南
 
 [English](QUICKSTART.md) | [简体中文](QUICKSTART.zh-CN.md) | [中文 README](README.zh-CN.md) | [多任务实战示例](examples/README.md)
 
@@ -8,14 +8,14 @@
 
 ## 1. 60 秒建立核心心智模型
 
-`blueberry` 把项目协作状态沉淀在纯 Markdown 文件中，每次会话**只加载你选中的单个任务**，保持极低上下文开销：
+`orbit` 把项目协作状态沉淀在纯 Markdown 文件中，每次会话**只加载你选中的单个任务**，保持极低上下文开销：
 
 | 核心概念 | 含义 | 存放位置 |
 |---|---|---|
-| **Task（任务）** | 聚合在单个目录下的任务空间，含进展总览、实时状态、阶段文档与运行产物。 | `.coworkers/tasks/<id>/README.md`（总览与关键产物）<br>`.coworkers/tasks/<id>/state.md`（实时任务板） |
-| **Stage（阶段）** | 多步骤任务的可选阶段计划、审阅结论与关键产物清单；小型或 `solo` 任务直接跳过即可。 | `.coworkers/tasks/<id>/stages/NN_*.md` |
+| **Task（任务）** | 聚合在单个目录下的任务空间，含进展总览、实时状态、阶段文档与运行产物。 | `.orbit/tasks/<id>/README.md`（总览与关键产物）<br>`.orbit/tasks/<id>/state.md`（实时任务板） |
+| **Stage（阶段）** | 多步骤任务的可选阶段计划、审阅结论与关键产物清单；小型或 `solo` 任务直接跳过即可。 | `.orbit/tasks/<id>/stages/NN_*.md` |
 | **Cowork（默认）vs Solo** | **Cowork：** 跨会话/跨模型的 `Planner` + `Executor`（+ 可选 `Reviewer`）协同。<br>**Solo（按需）：** 单会话端到端负责，不拆分角色，仍保留可追踪的任务板。 | `state.md` 中的 `Mode: cowork` 或 `Mode: solo` |
-| **Shared 与 Claims** | 跨并行会话对共享 GPU、TCP 端口或目录的互斥锁，以及跨任务复用的评测脚本与基线。 | `.coworkers/shared/README.md`（由 `coord.py` 原子管理）及 `shared/{scripts,baselines}/` |
+| **Shared 与 Claims** | 跨并行会话对共享 GPU、TCP 端口或目录的互斥锁，以及跨任务复用的评测脚本与基线。 | `.orbit/shared/README.md`（由 `coord.py` 原子管理）及 `shared/{scripts,baselines}/` |
 
 ---
 
@@ -55,12 +55,12 @@
 
 适合底层开发、性能优化或长耗时测试压测——把“高阶思考规划”与“高频执行验证”拆开，兼顾质量、速度与成本。
 
-> **推荐模型分档搭配（发挥 blueberry 最大优势）：**
+> **推荐模型分档搭配（发挥 orbit 最大优势）：**
 > - **Planner → 高推理能力模型 + 高思考档位**（如高思考档位的 Gemini / Claude Opus / Codex 推理系列）：预设 Executor 理解与编码能力较弱——与你共创架构与计划、亲自编写核心/复杂代码、设定 Planner 验收测试、发布无歧义的可执行任务，并对 Executor 的结论保持审慎，亲自核查实际代码 diff 与原始测试/压测输出后再验收。
 > - **Executor → 更快、更低成本的模型或低思考档位**（如 DeepSeek / GLM / Flash 或低思考模式）：承接边界清晰的子任务，低成本高速度跑迭代修复、测试与压测，并回传日志与指标。
 > - **Reviewer（可选）→ 独立的第二模型**，用于交叉审阅高风险 diff 或核心代码。
 >
-> 角色完全与 Harness 解耦——例如在 Antigravity / Claude Code 里跑 Planner，同时在 Codex CLI / Pi 里跑 Executor，两边无缝共享同一份 `.coworkers/` 状态。
+> 角色完全与 Harness 解耦——例如在 Antigravity / Claude Code 里跑 Planner，同时在 Codex CLI / Pi 里跑 Executor，两边无缝共享同一份 `.orbit/` 状态。
 
 **第 1 步 — 终端 A（Planner）：**
 
@@ -79,7 +79,7 @@ Planner 与你对齐方案、按需实现核心改动、补充并验证验收测
 *（Codex CLI 中使用 `$task`。）* Executor 默认**只读取** `tasks/startup_latency/state.md`（及当前活跃阶段），用 `coord.py claim` 原子申请 GPU/端口，在 `tasks/startup_latency/runs/` 下跑完测试压测后释放锁，并将指标与完整产物路径回交（`State: review`）。
 
 **第 3 步 — 终端 A（Planner）：**
-让 Planner 对 Executor 的结论保持审慎，亲自核对实际代码 diff、验收测试与原始输出（而非轻信交接摘要），确认无误后再验收通过（或打回返工），沉淀 `.coworkers/tasks/startup_latency/README.md`，并执行 `coord.py close-task`。
+让 Planner 对 Executor 的结论保持审慎，亲自核对实际代码 diff、验收测试与原始输出（而非轻信交接摘要），确认无误后再验收通过（或打回返工），沉淀 `.orbit/tasks/startup_latency/README.md`，并执行 `coord.py close-task`。
 
 ---
 
@@ -89,7 +89,7 @@ Planner 与你对齐方案、按需实现核心改动、补充并验证验收测
 
 1. 新开一个会话，先用只读面板一眼看清全局状态：
    ```bash
-   python3 .coworkers/tools/coord.py status --format text
+   python3 .orbit/tools/coord.py status --format text
    ```
 2. 将新会话绑定到目标任务：
    ```text
@@ -116,29 +116,29 @@ Planner 与你对齐方案、按需实现核心改动、补充并验证验收测
 
 ### 场景 E — 安全收尾与显式清理
 
-1. **关闭任务（长周期迭代注意定期整理）：** 在 `.coworkers/tasks/<id>/README.md` 补全验收结论、复现命令与产物去留处置，确认释放所有资源声明后，由 Planner/Owner 执行 `coord.py close-task`。在跨多轮 Sprint 的长任务中，若 `handoff` 提示任务板过长，可运行 `coord.py compact-task --task <id>` 将较早的交接日志无损归档到 `history.md`；建议每 3–5 个阶段安排一次重构/整合阶段（或 `close-task` + `/fork-task`）保持架构与测试耗时健康。
+1. **关闭任务（长周期迭代注意定期整理）：** 在 `.orbit/tasks/<id>/README.md` 补全验收结论、复现命令与产物去留处置，确认释放所有资源声明后，由 Planner/Owner 执行 `coord.py close-task`。在跨多轮 Sprint 的长任务中，若 `handoff` 提示任务板过长，可运行 `coord.py compact-task --task <id>` 将较早的交接日志无损归档到 `history.md`；建议每 3–5 个阶段安排一次重构/整合阶段（或 `close-task` + `/fork-task`）保持架构与测试耗时健康。
 2. **显式清理运行产物：** 需要释放 `tasks/<id>/runs/` 磁盘空间时，手动调用：
    ```text
    /task-cleaner task startup_latency
    ```
-   仅清理低风险的过期/失败产物，始终保护 `shared/` 中登记的公共评测脚本、黄金基线与 `.coworkers/tasks/<id>/README.md` 长期归档。
+   仅清理低风险的过期/失败产物，始终保护 `shared/` 中登记的公共评测脚本、黄金基线与 `.orbit/tasks/<id>/README.md` 长期归档。
 
 ---
 
-### 场景 F — 多任务可视化巡检与代码 Diff 审阅（`blue-ui`）
+### 场景 F — 多任务可视化巡检与代码 Diff 审阅（`orbit-ui`）
 
 在 SSH 终端里并行跑了多个任务或 Agent，想在一个界面里集中看任务板、追 `runs/*.log` 日志并审阅代码 Diff？
 
-1. **首次安装（通过 `NVIM_APPNAME=blue` 彻底隔离，不影响个人 Neovim）：**
+1. **首次安装（通过 `NVIM_APPNAME=orbit` 彻底隔离，不影响个人 Neovim）：**
    ```bash
-   /path/to/blueberry/bin/blue-ui --install
-   blue-ui --sync
-   # 可选：生成 ~/.config/blue/config.toml 自定义默认配置
-   blue-ui --init-config
+   /path/to/orbit/ui/orbit-ui/bin/orbit-ui --install
+   orbit-ui --sync
+   # 可选：生成 ~/.config/orbit/config.toml 自定义默认配置
+   orbit-ui --init-config
    ```
-2. **在任意已接入 blueberry 的项目根目录启动：**
+2. **在任意已接入 orbit 的项目根目录启动：**
    ```bash
-   blue-ui                 # 在 tmux >= 3.2 中也可使用 `blue-ui --popup`
+   orbit-ui                 # 在 tmux >= 3.2 中也可使用 `orbit-ui --popup`
    ```
 3. **阅读优先（Viewer-First）高效巡检：**
    - **左侧栏：** 优先查看 **Needs you**（`blocked` / `review`）待处理任务，按 `<CR>` 或 `<Space>` 折叠/展开任务目录与 `stages/`，按 `l` 在底部打开最新 `runs/*.log` 自动追踪。
@@ -156,10 +156,10 @@ Planner 与你对齐方案、按需实现核心改动、补充并验证验收测
 | 显式清理运行产物与压缩日志 | `/skill:task-cleaner` | `/task-cleaner` | `$task-cleaner` | `/task-cleaner` |
 | 学习外部技能/仓库并适配当前项目 | `/skill:learn-from-target` | `/learn-from-target` | `$learn-from-target` | `/learn-from-target` |
 | 循证反思任务纠偏与 PR 评审 | `/skill:dream-reflect` | `/dream-reflect` | `$dream-reflect` | `/dream-reflect` |
-| 安全审计并更新 Blueberry | `/skill:update-blueberry` | `/update-blueberry` | `$update-blueberry` | `/update-blueberry` |
-| 查看全局任务与资源锁面板（含 `[STALE?]` 过期提示） | `python3 .coworkers/tools/coord.py status --format text` | 同左 | 同左 | 同左 |
-| 无损归档较早的交接记录 | `python3 .coworkers/tools/coord.py compact-task --task <id>` | 同左 | 同左 | 同左 |
-| 启动隔离式 Neovim 终端驾驶舱（`blue-ui`） | `blue-ui`（`tmux >= 3.2` 中可用 `blue-ui --popup`） | 同左 | 同左 | 同左 |
+| 安全审计并更新 Orbit | `/skill:update-orbit` | `/update-orbit` | `$update-orbit` | `/update-orbit` |
+| 查看全局任务与资源锁面板（含 `[STALE?]` 过期提示） | `python3 .orbit/tools/coord.py status --format text` | 同左 | 同左 | 同左 |
+| 无损归档较早的交接记录 | `python3 .orbit/tools/coord.py compact-task --task <id>` | 同左 | 同左 | 同左 |
+| 启动隔离式 Neovim 终端驾驶舱（`orbit-ui`） | `orbit-ui`（`tmux >= 3.2` 中可用 `orbit-ui --popup`） | 同左 | 同左 | 同左 |
 
 ---
 
@@ -168,15 +168,15 @@ Planner 与你对齐方案、按需实现核心改动、补充并验证验收测
 | 不要这样（Don't） | 建议这样（Do） |
 |---|---|
 | 任务不明确时放任 Agent 猜测“最近改过的那个任务”。 | 明确说出任务名，或用 `/task` 从已有任务中选择（或明确进入仅讨论模式）。 |
-| 手动编辑 `shared/README.md` 里的 Claims 表格，或删除 `.coworkers/.locks/*.lock`。 | 始终用 `coord.py claim` / `annotate` / `release`（建议附带 `--pid` / `--ttl`，方便 `coord.py status` 标出 `[STALE?]`）；锁文件按设计应长期保留。 |
+| 手动编辑 `shared/README.md` 里的 Claims 表格，或删除 `.orbit/.locks/*.lock`。 | 始终用 `coord.py claim` / `annotate` / `release`（建议附带 `--pid` / `--ttl`，方便 `coord.py status` 标出 `[STALE?]`）；锁文件按设计应长期保留。 |
 | 每开一个任务就默认新建 Git worktree。 | 单目标工作默认留在当前 checkout；仅当并行编辑冲突或明确需要时再建 worktree（注意 editable `.venv` 不会在 worktree 间隔离）。 |
 | 把两个不相关目标或两个 Planner 塞进同一张任务板。 | 保持单任务单 Planner，并行规划或分叉实验请用 `/fork-task` 或新建任务。 |
-| 以为在 `blueberry` 仓库里 `git pull` 就会自动更新目标项目。 | 目标项目是独立本地拷贝，请运行 `/update-blueberry`（老安装可使用 [更新提示词](README.zh-CN.md#更新已有安装)）做对比合并，保护本地改动与实时任务板。 |
+| 以为在 `orbit` 仓库里 `git pull` 就会自动更新目标项目。 | 目标项目是独立本地拷贝，请运行 `/update-orbit`（老安装可使用 [更新提示词](README.zh-CN.md#更新已有安装)）做对比合并，保护本地改动与实时任务板。 |
 
 ---
 
 ## 下一步阅读
 
 - 查看完整双任务实战样例（含真实填充的板子与日志）：[examples/README.md](examples/README.md)
-- 查阅完整工作流规则手册：[toolkit/general/WORKFLOW.md](toolkit/general/WORKFLOW.md)
-- 查看 `coord.py` 全量参数与退出码说明：[toolkit/general/tools/README.md](toolkit/general/tools/README.md)
+- 查阅完整工作流规则手册：[orbit/WORKFLOW.md](orbit/WORKFLOW.md)
+- 查看 `coord.py` 全量参数与退出码说明：[orbit/tools/README.md](orbit/tools/README.md)

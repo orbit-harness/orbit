@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "skills": [
+    {
+      "name": "fork-task",
+      "tier": "core-lifecycle",
+      "requires": ["orbit"],
+      "path": "skills/fork-task/SKILL.md",
+      "openai_yaml": "skills/fork-task/agents/openai.yaml",
+      "optional_files": [],
+      "harnesses": ["pi", "antigravity", "codex", "claude-code"],
+      "summary": "Fork context from an existing task into a new task while leaving the origin untouched."
+    },
+    {
+      "name": "task-cleaner",
+      "tier": "core-lifecycle",
+      "requires": ["orbit"],
+      "path": "skills/task-cleaner/SKILL.md",
+      "openai_yaml": "skills/task-cleaner/agents/openai.yaml",
+      "optional_files": [],
+      "harnesses": ["pi", "antigravity", "codex", "claude-code"],
+      "summary": "Explicit task-scoped runs/ cleanup and bottom-latest board compaction."
+    },
+    {
+      "name": "update-orbit",
+      "tier": "core-lifecycle",
+      "requires": ["orbit"],
+      "path": "skills/update-orbit/SKILL.md",
+      "openai_yaml": "skills/update-orbit/agents/openai.yaml",
+      "optional_files": [".orbit/install-manifest.json"],
+      "harnesses": ["pi", "antigravity", "codex", "claude-code"],
+      "summary": "Thin delegator auditing and updating an existing Orbit (or legacy Blueberry) install safely."
+    },
+    {
+      "name": "learn-from-target",
+      "tier": "standalone",
+      "requires": [],
+      "path": "skills/learn-from-target/SKILL.md",
+      "openai_yaml": "skills/learn-from-target/agents/openai.yaml",
+      "optional_files": [".orbit/project-profile.md"],
+      "harnesses": ["pi", "antigravity", "codex", "claude-code"],
+      "summary": "Proposal-first, necessity-gated synthesis of external skills/repos tailored to your target repo."
+    },
+    {
+      "name": "dream-reflect",
+      "tier": "orbit-enhanced",
+      "requires": [],
+      "path": "skills/dream-reflect/SKILL.md",
+      "openai_yaml": "skills/dream-reflect/agents/openai.yaml",
+      "optional_files": [".orbit/project-profile.md", ".orbit/dream-log.md"],
+      "harnesses": ["pi", "antigravity", "codex", "claude-code"],
+      "summary": "Evidence-based reflection over task corrections and optional PR reviews with a provenance ledger."
+    }
+  ]
+}

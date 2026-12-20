@@ -14,8 +14,8 @@ import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-HELPER = ROOT / "toolkit/general/tools/coord.py"
-SHARED_TEMPLATE = ROOT / "toolkit/general/templates/SHARED.template.md"
+HELPER = ROOT / "orbit/tools/coord.py"
+SHARED_TEMPLATE = ROOT / "orbit/templates/SHARED.template.md"
 spec = importlib.util.spec_from_file_location("coord", HELPER)
 coord = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(coord)
@@ -24,15 +24,15 @@ spec.loader.exec_module(coord)
 @unittest.skipUnless(os.name == "posix", "local POSIX locking implementation")
 class CoordinationTests(unittest.TestCase):
     def setUp(self):
-        self.temporary = tempfile.TemporaryDirectory(prefix="blueberry-test-")
+        self.temporary = tempfile.TemporaryDirectory(prefix="orbit-test-")
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name).resolve()
         self.store = coord.Store(self.root)
         self.shared = SHARED_TEMPLATE.read_text()
         self.store.update(coord.SHARED, "missing", self.shared)
-        self.board = ".coworkers/tasks/task_a/state.md"
+        self.board = ".orbit/tasks/task_a/state.md"
         self.store.update(self.board, "missing", "# Task A\n")
-        self.store.update(".coworkers/tasks/task_b/state.md", "missing", "# Task B\n")
+        self.store.update(".orbit/tasks/task_b/state.md", "missing", "# Task B\n")
 
     def cli(self, *args, content=None):
         return subprocess.run([sys.executable, str(HELPER), "--root", str(self.root), *args],
@@ -47,7 +47,7 @@ class CoordinationTests(unittest.TestCase):
     def test_snapshot_missing_is_read_only(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
-            result = coord.Store(root).snapshot("COWORKERS.md")
+            result = coord.Store(root).snapshot("ORBIT.md")
             self.assertEqual(result, {"revision": "missing", "content": None})
             self.assertEqual(list(root.iterdir()), [])
 
@@ -123,7 +123,7 @@ class CoordinationTests(unittest.TestCase):
         self.assertEqual(self.claims()[0]["job"], "PID 123; log path")
         self.store.change_claim("release", "task_a", "session-a", claim_id=claim_id)
         self.assertEqual(self.claims(), [])
-        self.assertTrue(list((self.root / ".coworkers/.locks").glob("*.lock")))
+        self.assertTrue(list((self.root / ".orbit/.locks").glob("*.lock")))
         with self.assertRaises(coord.CoordinationError):
             self.store.change_claim("release", "task_a", "session-a", claim_id=claim_id)
 
@@ -182,9 +182,9 @@ class CoordinationTests(unittest.TestCase):
                 coord.parse_claims(content)
 
     def test_disallowed_targets_and_task_ids(self):
-        for target in ("README.md", "../outside.md", "/tmp/outside.md", ".coworkers/shared/../x.md",
-                       ".coworkers/tasks/task_a/README.md", ".coworkers/state/tasks/task_a.md",
-                       ".coworkers/tasks/bad-task/state.md"):
+        for target in ("README.md", "../outside.md", "/tmp/outside.md", ".orbit/shared/../x.md",
+                       ".orbit/tasks/task_a/README.md", ".coworkers/state/tasks/task_a.md",
+                       ".orbit/tasks/bad-task/state.md"):
             with self.subTest(target=target), self.assertRaises(coord.CoordinationError):
                 self.store.update(target, "missing", "must not write")
         for task in ("Task", "a__b", "../x", "x" * 65):
@@ -210,7 +210,7 @@ class CoordinationTests(unittest.TestCase):
 
     def test_noncanonical_root_and_cross_device_guard(self):
         with self.assertRaises(coord.CoordinationError):
-            coord.Store(str(self.root / ".coworkers" / ".."))
+            coord.Store(str(self.root / ".orbit" / ".."))
         # Exercise the guard without creating a mount or touching host resources.
         self.store.device += 1
         with self.assertRaises(coord.CoordinationError):
@@ -226,9 +226,9 @@ class CoordinationTests(unittest.TestCase):
             self.store.snapshot(self.board)
 
     def test_symlink_lock_is_rejected(self):
-        name = ".coworkers/tasks/task_c/state.md"
+        name = ".orbit/tasks/task_c/state.md"
         key = hashlib.sha256(name.encode()).hexdigest()
-        lock = self.root / f".coworkers/.locks/{key}.lock"
+        lock = self.root / f".orbit/.locks/{key}.lock"
         lock.symlink_to(self.root / self.board)
         with self.assertRaises(coord.CoordinationError):
             self.store.update(name, "missing", "# C\n")
@@ -259,7 +259,7 @@ class CoordinationTests(unittest.TestCase):
                               "--expected", self.store.snapshot(self.board)["revision"], content="new")
             self.assertEqual(result.returncode, 4, result.stderr)
             self.assertLess(time.monotonic() - start, 3)
-            other = self.cli("update", ".coworkers/tasks/task_c/state.md", "--expected", "missing", content="# C\n")
+            other = self.cli("update", ".orbit/tasks/task_c/state.md", "--expected", "missing", content="# C\n")
             self.assertEqual(other.returncode, 0, other.stderr)
 
     def test_unsupported_platform_fails_explicitly(self):
@@ -316,7 +316,7 @@ class CoordinationTests(unittest.TestCase):
         processes = []
         for task in ("task_a", "task_b"):
             process = subprocess.Popen([sys.executable, str(HELPER), "--root", str(fresh), "update",
-                                        f".coworkers/tasks/{task}/state.md", "--expected", "missing"],
+                                        f".orbit/tasks/{task}/state.md", "--expected", "missing"],
                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                        stderr=subprocess.PIPE, text=True)
             process.stdin.write(f"# {task}\n")
@@ -326,7 +326,7 @@ class CoordinationTests(unittest.TestCase):
         for process in processes:
             _, error = process.communicate(timeout=10)
             self.assertEqual(process.returncode, 0, error)
-        self.assertEqual(len(list((fresh / ".coworkers/tasks").glob("*/state.md"))), 2)
+        self.assertEqual(len(list((fresh / ".orbit/tasks").glob("*/state.md"))), 2)
 
     def test_simultaneous_claims_one_wins(self):
         processes = []
@@ -380,16 +380,16 @@ class CoordinationTests(unittest.TestCase):
         self.assertEqual(release.returncode, 0, release.stderr)
 
     def test_init_task_status_handoff_and_decide_round_trip(self):
-        coworkers = (ROOT / "toolkit/general/templates/COWORKERS.template.md").read_text()
-        self.store.update("COWORKERS.md", "missing", coworkers)
+        coworkers = (ROOT / "orbit/templates/ORBIT.template.md").read_text()
+        self.store.update("ORBIT.md", "missing", coworkers)
         init = self.cli("init-task", "--task", "multi_agent_bus",
                         "--goal", "Verify ergonomic commands", "--planner", "planner/claude-1")
         self.assertEqual(init.returncode, 0, init.stderr)
         payload = json.loads(init.stdout)
         self.assertTrue(payload["record_created"])
-        self.assertTrue((self.root / ".coworkers/tasks/multi_agent_bus/README.md").is_file())
-        self.assertTrue((self.root / ".coworkers/tasks/README.md").is_file())
-        self.assertIn("| multi_agent_bus |", self.store.snapshot("COWORKERS.md")["content"])
+        self.assertTrue((self.root / ".orbit/tasks/multi_agent_bus/README.md").is_file())
+        self.assertTrue((self.root / ".orbit/tasks/README.md").is_file())
+        self.assertIn("| multi_agent_bus |", self.store.snapshot("ORBIT.md")["content"])
         # Duplicate init-task fails closed with stale/conflict exit 3.
         dup = self.cli("init-task", "--task", "multi_agent_bus", "--goal", "Duplicate")
         self.assertEqual(dup.returncode, 3)
@@ -419,10 +419,10 @@ class CoordinationTests(unittest.TestCase):
         self.assertIn("multi_agent_bus [running]", st_text.stdout)
 
     def test_concurrent_handoffs_and_decisions_both_preserved(self):
-        coworkers = (ROOT / "toolkit/general/templates/COWORKERS.template.md").read_text()
-        self.store.update("COWORKERS.md", "missing", coworkers)
+        coworkers = (ROOT / "orbit/templates/ORBIT.template.md").read_text()
+        self.store.update("ORBIT.md", "missing", coworkers)
         self.store.init_task("parallel_ho", "Concurrent append check", "planner/agy-1")
-        board = ".coworkers/tasks/parallel_ho/state.md"
+        board = ".orbit/tasks/parallel_ho/state.md"
         procs = []
         with self.store.lock(board):
             procs.append(subprocess.Popen(
@@ -467,8 +467,8 @@ class CoordinationTests(unittest.TestCase):
             self.assertEqual(json.loads(proc.stdout)["root"], str(repo.resolve()))
 
     def test_close_task_guards_claims_and_record_then_closes_cleanly(self):
-        coworkers = (ROOT / "toolkit/general/templates/COWORKERS.template.md").read_text()
-        self.store.update("COWORKERS.md", "missing", coworkers)
+        coworkers = (ROOT / "orbit/templates/ORBIT.template.md").read_text()
+        self.store.update("ORBIT.md", "missing", coworkers)
         self.store.init_task("close_me", "End-to-end closure test", "planner/agy-1")
         self.store.init_task("keep_me", "Sibling task stays indexed", "planner/agy-1")
         claim_id = self.claim(("host/node0/device/0",), task="close_me", session="exec-1")["claim"]
@@ -477,11 +477,11 @@ class CoordinationTests(unittest.TestCase):
         blocked = self.cli("close-task", "--task", "close_me", "--by", "planner/agy-1",
                            "--verdict", "tests green")
         self.assertEqual(blocked.returncode, 3, blocked.stderr)
-        self.assertIn("| close_me |", self.store.snapshot("COWORKERS.md")["content"])
+        self.assertIn("| close_me |", self.store.snapshot("ORBIT.md")["content"])
 
         # Release claim, remove durable record -> fails closed (exit 2).
         self.store.change_claim("release", "close_me", "exec-1", claim_id=claim_id)
-        rec = self.root / ".coworkers/tasks/close_me/README.md"
+        rec = self.root / ".orbit/tasks/close_me/README.md"
         rec_text = rec.read_text()
         rec.unlink()
         missing_rec = self.cli("close-task", "--task", "close_me", "--by", "planner/agy-1",
@@ -489,7 +489,7 @@ class CoordinationTests(unittest.TestCase):
         self.assertEqual(missing_rec.returncode, 2, missing_rec.stderr)
 
         # Support linked-worktree --record path.
-        wt_rec = self.root / "wt/.coworkers/tasks/close_me/README.md"
+        wt_rec = self.root / "wt/.orbit/tasks/close_me/README.md"
         wt_rec.parent.mkdir(parents=True)
         wt_rec.write_text(rec_text)
         closed = self.cli("close-task", "--task", "close_me", "--by", "planner/agy-1",
@@ -500,11 +500,11 @@ class CoordinationTests(unittest.TestCase):
         self.assertEqual(data["outcome"], "done")
         self.assertTrue(data["index_removed"])
         self.assertTrue(data["archived"])
-        board_text = self.store.snapshot(".coworkers/tasks/close_me/state.md")["content"]
+        board_text = self.store.snapshot(".orbit/tasks/close_me/state.md")["content"]
         self.assertIn("- State: done", board_text)
         self.assertIn("closed (done): 52/52 tests pass", board_text)
         self.assertIn("scratch deleted", board_text)
-        index_text = self.store.snapshot("COWORKERS.md")["content"]
+        index_text = self.store.snapshot("ORBIT.md")["content"]
         self.assertNotIn("| close_me |", index_text)
         self.assertIn("| keep_me |", index_text)
         archive_text = self.store.snapshot(coord.TASKS_INDEX)["content"]
@@ -524,19 +524,19 @@ class CoordinationTests(unittest.TestCase):
         canc = self.cli("close-task", "--task", "keep_me", "--by", "planner/agy-1",
                         "--outcome", "cancelled", "--verdict", "superseded by design change")
         self.assertEqual(canc.returncode, 0, canc.stderr)
-        self.assertIn("- State: cancelled", self.store.snapshot(".coworkers/tasks/keep_me/state.md")["content"])
+        self.assertIn("- State: cancelled", self.store.snapshot(".orbit/tasks/keep_me/state.md")["content"])
         self.assertIn("| keep_me | cancelled |", self.store.snapshot(coord.TASKS_INDEX)["content"])
 
     def test_fork_task_keeps_origin_untouched_and_carries_context(self):
-        coworkers = (ROOT / "toolkit/general/templates/COWORKERS.template.md").read_text()
-        self.store.update("COWORKERS.md", "missing", coworkers)
+        coworkers = (ROOT / "orbit/templates/ORBIT.template.md").read_text()
+        self.store.update("ORBIT.md", "missing", coworkers)
         self.store.init_task("origin_task", "Cut cold-start latency", "planner/agy-1", workspace="/repo/main; rev 4b10e9c")
         self.store.record_entry("origin_task", "decision", "planner/agy-1", "Keep checkpoint format unchanged")
         self.store.record_entry("origin_task", "handoff", "executor/codex-1", "Baseline 18.4s on GPU 0", state="running")
         self.claim(("host/node0/device/0",), task="origin_task", session="exec-1")
 
-        origin_board_before = (self.root / ".coworkers/tasks/origin_task/state.md").read_bytes()
-        origin_readme_before = (self.root / ".coworkers/tasks/origin_task/README.md").read_bytes()
+        origin_board_before = (self.root / ".orbit/tasks/origin_task/state.md").read_bytes()
+        origin_readme_before = (self.root / ".orbit/tasks/origin_task/README.md").read_bytes()
         shared_before = (self.root / coord.SHARED).read_bytes()
 
         forked = self.cli(
@@ -554,11 +554,11 @@ class CoordinationTests(unittest.TestCase):
         self.assertEqual(data["decisions_copied"], 1)
 
         # Origin board, origin README, and shared claims must be byte-for-byte untouched.
-        self.assertEqual((self.root / ".coworkers/tasks/origin_task/state.md").read_bytes(), origin_board_before)
-        self.assertEqual((self.root / ".coworkers/tasks/origin_task/README.md").read_bytes(), origin_readme_before)
+        self.assertEqual((self.root / ".orbit/tasks/origin_task/state.md").read_bytes(), origin_board_before)
+        self.assertEqual((self.root / ".orbit/tasks/origin_task/README.md").read_bytes(), origin_readme_before)
         self.assertEqual((self.root / coord.SHARED).read_bytes(), shared_before)
 
-        board = self.store.snapshot(".coworkers/tasks/forked_plan/state.md")["content"]
+        board = self.store.snapshot(".orbit/tasks/forked_plan/state.md")["content"]
         self.assertIn("- Forked from: origin_task", board)
         self.assertIn("- State: ready", board)
         self.assertIn("- Planner: planner/claude-2", board)
@@ -567,11 +567,11 @@ class CoordinationTests(unittest.TestCase):
         self.assertIn("Baseline 18.4s at rev 4b10e9c", board)
         self.assertNotIn("Baseline 18.4s on GPU 0", board)  # handoffs are not copied
 
-        record = (self.root / ".coworkers/tasks/forked_plan/README.md").read_text()
+        record = (self.root / ".orbit/tasks/forked_plan/README.md").read_text()
         self.assertIn("Forked from: `origin_task`", record)
         self.assertIn("Baseline 18.4s at rev 4b10e9c", record)
 
-        index = self.store.snapshot("COWORKERS.md")["content"]
+        index = self.store.snapshot("ORBIT.md")["content"]
         self.assertIn("| origin_task |", index)
         self.assertIn("| forked_plan |", index)
 
@@ -585,7 +585,7 @@ class CoordinationTests(unittest.TestCase):
 
     def test_status_parses_bold_labels_backtick_state_and_status_alias(self):
         self.store.update(
-            ".coworkers/tasks/styled_board/state.md",
+            ".orbit/tasks/styled_board/state.md",
             "missing",
             "# Task: styled_board\n\n## Snapshot\n\n"
             "- **Status:** `running`\n"
@@ -594,14 +594,14 @@ class CoordinationTests(unittest.TestCase):
             "- **Purpose:** Isolate FP16 accuracy gap\n",
         )
         self.store.update(
-            ".coworkers/tasks/backtick_state/state.md",
+            ".orbit/tasks/backtick_state/state.md",
             "missing",
             "# Task: backtick_state\n\n## Snapshot\n\n"
             "- State: `review`\n"
             "- Next: **important** verify diff\n",
         )
         # Historical README-only task folder and binary runs/ must not break status().
-        only_rec = self.root / ".coworkers/tasks/archive_only"
+        only_rec = self.root / ".orbit/tasks/archive_only"
         only_rec.mkdir(parents=True)
         (only_rec / "README.md").write_bytes(b"\xffARCHIVE_ONLY")
         summary = self.store.status()
@@ -621,14 +621,14 @@ class CoordinationTests(unittest.TestCase):
         self.assertTrue(all_by_id["archive_only"].get("archived_only"))
 
     def test_init_task_and_fork_task_solo_mode(self):
-        coworkers = (ROOT / "toolkit/general/templates/COWORKERS.template.md").read_text()
-        self.store.update("COWORKERS.md", "missing", coworkers)
+        coworkers = (ROOT / "orbit/templates/ORBIT.template.md").read_text()
+        self.store.update("ORBIT.md", "missing", coworkers)
 
         # Default mode remains cowork.
         cw = self.cli("init-task", "--task", "cw_task", "--goal", "Multi-agent feature", "--planner", "planner/agy-1")
         self.assertEqual(cw.returncode, 0, cw.stderr)
         self.assertEqual(json.loads(cw.stdout)["mode"], "cowork")
-        cw_board = self.store.snapshot(".coworkers/tasks/cw_task/state.md")["content"]
+        cw_board = self.store.snapshot(".orbit/tasks/cw_task/state.md")["content"]
         self.assertIn("- Mode: cowork", cw_board)
         self.assertIn("- Executors:", cw_board)
 
@@ -637,7 +637,7 @@ class CoordinationTests(unittest.TestCase):
                         "--goal", "Fix flaky timeout in one session", "--owner", "solo/agy-1")
         self.assertEqual(solo.returncode, 0, solo.stderr)
         self.assertEqual(json.loads(solo.stdout)["mode"], "solo")
-        solo_board = self.store.snapshot(".coworkers/tasks/solo_fix/state.md")["content"]
+        solo_board = self.store.snapshot(".orbit/tasks/solo_fix/state.md")["content"]
         self.assertIn("- Mode: solo", solo_board)
         self.assertIn("- Owner: solo/agy-1", solo_board)
         self.assertNotIn("- Executors:", solo_board)
@@ -656,7 +656,7 @@ class CoordinationTests(unittest.TestCase):
                         "--mode", "cowork", "--planner", "planner/agy-1")
         self.assertEqual(f_cw.returncode, 0, f_cw.stderr)
         self.assertEqual(json.loads(f_cw.stdout)["mode"], "cowork")
-        self.assertIn("- Executors:", self.store.snapshot(".coworkers/tasks/cw_escalated/state.md")["content"])
+        self.assertIn("- Executors:", self.store.snapshot(".orbit/tasks/cw_escalated/state.md")["content"])
 
         # Solo task supports milestone logging and clean close-task.
         self.assertEqual(self.cli("handoff", "--task", "solo_fix", "--by", "solo/agy-1",
@@ -664,11 +664,11 @@ class CoordinationTests(unittest.TestCase):
         closed = self.cli("close-task", "--task", "solo_fix", "--by", "solo/agy-1",
                           "--verdict", "Self-check passed; no regressions")
         self.assertEqual(closed.returncode, 0, closed.stderr)
-        self.assertIn("- State: done", self.store.snapshot(".coworkers/tasks/solo_fix/state.md")["content"])
+        self.assertIn("- State: done", self.store.snapshot(".orbit/tasks/solo_fix/state.md")["content"])
 
     def test_handoff_warnings_and_lossless_compact_task(self):
-        coworkers = (ROOT / "toolkit/general/templates/COWORKERS.template.md").read_text()
-        self.store.update("COWORKERS.md", "missing", coworkers)
+        coworkers = (ROOT / "orbit/templates/ORBIT.template.md").read_text()
+        self.store.update("ORBIT.md", "missing", coworkers)
         self.store.init_task("long_task", "20-sprint feature", "planner/agy-1")
         self.store.record_entry("long_task", "decision", "planner/agy-1", "Binding constraint D1")
         self.store.record_entry("long_task", "decision", "planner/agy-1", "Binding constraint D2")
@@ -690,7 +690,7 @@ class CoordinationTests(unittest.TestCase):
         self.assertEqual(data["archived"], 12)
         self.assertEqual(data["remaining_handoffs"], 5)
 
-        board = self.store.snapshot(".coworkers/tasks/long_task/state.md")["content"]
+        board = self.store.snapshot(".orbit/tasks/long_task/state.md")["content"]
         self.assertIn("Binding constraint D1", board)
         self.assertIn("Binding constraint D2", board)
         self.assertNotIn("sprint_01 done", board)
@@ -698,7 +698,7 @@ class CoordinationTests(unittest.TestCase):
         self.assertIn("sprint_13 done", board)
         self.assertIn("sprint_17 done", board)
 
-        history = (self.root / ".coworkers/tasks/long_task/history.md").read_text()
+        history = (self.root / ".orbit/tasks/long_task/history.md").read_text()
         self.assertIn("sprint_01 done", history)
         self.assertIn("sprint_12 done", history)
         self.assertNotIn("sprint_13 done", history)
@@ -761,8 +761,8 @@ class CoordinationTests(unittest.TestCase):
         (v2 / ".coworkers/state/tasks").mkdir(parents=True)
         (v2 / ".coworkers/state/locks").mkdir(parents=True)
         (v2 / ".coworkers/state/locks/abc.lock").write_text("")
-        (v2 / "COWORKERS.md").write_text(
-            "# COWORKERS\nLayout: task-scoped v2.\nShared: `.coworkers/state/shared.md`\n"
+        (v2 / "ORBIT.md").write_text(
+            "# ORBIT\nLayout: task-scoped v2.\nShared: `.coworkers/state/shared.md`\n"
             "Task state lives at `.coworkers/state/tasks/<task_id>.md`.\n\n"
             "## Active task index\n\n| Added | Task ID | Purpose | State board |\n|---|---|---|---|\n"
             "| 2026-12-01 | legacy_task | Migrate me | `.coworkers/state/tasks/legacy_task.md` |\n"
@@ -799,7 +799,7 @@ class CoordinationTests(unittest.TestCase):
         self.assertTrue(dry_data["moved_shared"])
         self.assertEqual(len(dry_data["moved_boards"]), 1)
         self.assertTrue((v2 / ".coworkers/state/shared.md").exists())
-        self.assertFalse((v2 / ".coworkers/shared/README.md").exists())
+        self.assertFalse((v2 / ".orbit/shared/README.md").exists())
 
         # Apply with --move-local-tests moves shared, task boards, and local_tests cleanly.
         applied = subprocess.run(
@@ -807,34 +807,34 @@ class CoordinationTests(unittest.TestCase):
             capture_output=True, text=True, timeout=10,
         )
         self.assertEqual(applied.returncode, 0, applied.stderr)
-        self.assertTrue((v2 / ".coworkers/shared/README.md").is_file())
-        self.assertTrue((v2 / ".coworkers/tasks/README.md").is_file())
-        self.assertTrue((v2 / ".coworkers/tasks/legacy_task/state.md").is_file())
-        self.assertTrue((v2 / ".coworkers/tasks/legacy_task/stages").is_dir())
-        self.assertTrue((v2 / ".coworkers/tasks/legacy_task/runs/run_01/trace.json").is_file())
+        self.assertTrue((v2 / ".orbit/shared/README.md").is_file())
+        self.assertTrue((v2 / ".orbit/tasks/README.md").is_file())
+        self.assertTrue((v2 / ".orbit/tasks/legacy_task/state.md").is_file())
+        self.assertTrue((v2 / ".orbit/tasks/legacy_task/stages").is_dir())
+        self.assertTrue((v2 / ".orbit/tasks/legacy_task/runs/run_01/trace.json").is_file())
         self.assertFalse((v2 / ".coworkers/state").exists())
         self.assertFalse((v2 / "local_tests").exists())
-        self.assertIn(".coworkers/tasks/<task_id>/state.md", (v2 / "COWORKERS.md").read_text())
-        self.assertIn(".coworkers/tasks/legacy_task/state.md", (v2 / "COWORKERS.md").read_text())
-        migrated_board = (v2 / ".coworkers/tasks/legacy_task/state.md").read_text()
-        self.assertIn("in `.coworkers/shared/README.md` (`.coworkers/shared/README.md`)", migrated_board)
+        self.assertIn(".orbit/tasks/<task_id>/state.md", (v2 / "ORBIT.md").read_text())
+        self.assertIn(".orbit/tasks/legacy_task/state.md", (v2 / "ORBIT.md").read_text())
+        migrated_board = (v2 / ".orbit/tasks/legacy_task/state.md").read_text()
+        self.assertIn("in `.orbit/shared/README.md` (`.orbit/shared/README.md`)", migrated_board)
         self.assertNotIn("`shared.md`", migrated_board)
         st = coord.Store(v2).status()
         self.assertEqual([t["task"] for t in st["tasks"]], ["legacy_task"])
 
     def test_task_dir_scaffolding_msg_validation_and_stage_warnings(self):
-        coworkers = (ROOT / "toolkit/general/templates/COWORKERS.template.md").read_text()
-        self.store.update("COWORKERS.md", "missing", coworkers)
+        coworkers = (ROOT / "orbit/templates/ORBIT.template.md").read_text()
+        self.store.update("ORBIT.md", "missing", coworkers)
 
         init = self.cli("init-task", "--task", "stage_task", "--goal", "Multi-stage feature", "--planner", "planner/p1")
         self.assertEqual(init.returncode, 0, init.stderr)
-        self.assertTrue((self.root / ".coworkers/tasks/stage_task/stages").is_dir())
-        self.assertTrue((self.root / ".coworkers/tasks/stage_task/runs").is_dir())
+        self.assertTrue((self.root / ".orbit/tasks/stage_task/stages").is_dir())
+        self.assertTrue((self.root / ".orbit/tasks/stage_task/runs").is_dir())
 
         forked = self.cli("fork-task", "--from", "stage_task", "--task", "stage_fork", "--planner", "planner/p2")
         self.assertEqual(forked.returncode, 0, forked.stderr)
-        self.assertTrue((self.root / ".coworkers/tasks/stage_fork/stages").is_dir())
-        self.assertTrue((self.root / ".coworkers/tasks/stage_fork/runs").is_dir())
+        self.assertTrue((self.root / ".orbit/tasks/stage_fork/stages").is_dir())
+        self.assertTrue((self.root / ".orbit/tasks/stage_fork/runs").is_dir())
 
         # Bullet --msg supports >512 chars and '|' (up to 1024), and reports a clear error above 1024.
         long_ok = "A" * 600 + " | metric=ok"
@@ -846,8 +846,8 @@ class CoordinationTests(unittest.TestCase):
         self.assertNotIn("table cell", too_long.stderr)
 
         # Advancing stage with empty stages/ and older README.md emits both soft warnings.
-        readme_path = self.root / ".coworkers/tasks/stage_task/README.md"
-        board_path = self.root / ".coworkers/tasks/stage_task/state.md"
+        readme_path = self.root / ".orbit/tasks/stage_task/README.md"
+        board_path = self.root / ".orbit/tasks/stage_task/state.md"
         old_ts = board_path.stat().st_mtime - 120
         os.utime(readme_path, (old_ts, old_ts))
         adv = self.cli("handoff", "--task", "stage_task", "--by", "planner/p1",
@@ -858,7 +858,7 @@ class CoordinationTests(unittest.TestCase):
         self.assertTrue(any("README.md" in w for w in warns), warns)
 
         # Adding a stage file and refreshing README.md clears both warnings on next transition.
-        (self.root / ".coworkers/tasks/stage_task/stages/02_gpu.md").write_text("# Stage 2\n")
+        (self.root / ".orbit/tasks/stage_task/stages/02_gpu.md").write_text("# Stage 2\n")
         fresh_ts = board_path.stat().st_mtime + 10
         os.utime(readme_path, (fresh_ts, fresh_ts))
         clean = self.cli("handoff", "--task", "stage_task", "--by", "planner/p1",
@@ -867,10 +867,10 @@ class CoordinationTests(unittest.TestCase):
         self.assertNotIn("warnings", json.loads(clean.stdout))
 
     def test_guarded_handoff_and_decide_cas_and_terminal_bypass_blocked(self):
-        coworkers = (ROOT / "toolkit/general/templates/COWORKERS.template.md").read_text()
-        self.store.update("COWORKERS.md", "missing", coworkers)
+        coworkers = (ROOT / "orbit/templates/ORBIT.template.md").read_text()
+        self.store.update("ORBIT.md", "missing", coworkers)
         self.store.init_task("cas_task", "Guarded transitions", "planner/p1")
-        board = ".coworkers/tasks/cas_task/state.md"
+        board = ".orbit/tasks/cas_task/state.md"
 
         first = self.cli(
             "handoff", "--task", "cas_task", "--by", "planner/p1",
@@ -919,8 +919,8 @@ class CoordinationTests(unittest.TestCase):
             self.assertEqual(json.loads(res.stderr)["code"], "use_close_task")
 
     def test_msg_file_op_id_idempotency_and_role_updates(self):
-        coworkers = (ROOT / "toolkit/general/templates/COWORKERS.template.md").read_text()
-        self.store.update("COWORKERS.md", "missing", coworkers)
+        coworkers = (ROOT / "orbit/templates/ORBIT.template.md").read_text()
+        self.store.update("ORBIT.md", "missing", coworkers)
         init = json.loads(self.cli("init-task", "--task", "ergo_task", "--goal", "CLI ergonomics", "--planner", "planner/p1").stdout)
         rev = init["revision"]
 
@@ -967,7 +967,7 @@ class CoordinationTests(unittest.TestCase):
             "--remove-executor", "executor/codex-1", "--msg", "Approved takeover",
         )
         self.assertEqual(takeover.returncode, 0, takeover.stderr)
-        board = self.store.snapshot(".coworkers/tasks/ergo_task/state.md")["content"]
+        board = self.store.snapshot(".orbit/tasks/ergo_task/state.md")["content"]
         self.assertIn("- Planner: planner/p2", board)
         self.assertIn("- Executors: (unassigned)", board)
         self.assertIn("- Reviewer: reviewer/claude-1", board)
@@ -986,21 +986,21 @@ class CoordinationTests(unittest.TestCase):
         self.assertIn("<role>/<session>", bad_claim.stderr)
 
     def test_close_task_and_claim_serialized_post_close_guards_and_idempotent_retry(self):
-        coworkers = (ROOT / "toolkit/general/templates/COWORKERS.template.md").read_text()
-        self.store.update("COWORKERS.md", "missing", coworkers)
+        coworkers = (ROOT / "orbit/templates/ORBIT.template.md").read_text()
+        self.store.update("ORBIT.md", "missing", coworkers)
 
         # Probe 4 regression: unrelated table mentioning `| api_audit |` must not skip active index insertion.
-        snap = self.store.snapshot("COWORKERS.md")
+        snap = self.store.snapshot("ORBIT.md")
         extra_tbl = "\n| Module | Owner |\n|---|---|\n| api_audit | sec |\n\n## Roles"
-        self.store.update("COWORKERS.md", snap["revision"], snap["content"].replace("## Roles", extra_tbl, 1))
+        self.store.update("ORBIT.md", snap["revision"], snap["content"].replace("## Roles", extra_tbl, 1))
         self.assertEqual(self.cli("init-task", "--task", "api_audit", "--goal", "Audit API", "--planner", "planner/p1").returncode, 0)
-        self.assertTrue(coord._section_has_table_task(self.store.snapshot("COWORKERS.md")["content"], "## Active task index", "api_audit"))
+        self.assertTrue(coord._section_has_table_task(self.store.snapshot("ORBIT.md")["content"], "## Active task index", "api_audit"))
 
         # Multi-process concurrent close-task vs claim: never both succeed.
         for trial in range(2):
             tid = f"race_{trial}"
             self.store.init_task(tid, "Race check", "planner/p1")
-            board = f".coworkers/tasks/{tid}/state.md"
+            board = f".orbit/tasks/{tid}/state.md"
             with self.store.lock(board):
                 p_close = subprocess.Popen(
                     [sys.executable, str(HELPER), "--root", str(self.root), "close-task",
@@ -1049,11 +1049,11 @@ class CoordinationTests(unittest.TestCase):
             "--reopen", "--state", "running", "--next", "planner/p1 — follow-up", "--msg", "User approved reopen",
         )
         self.assertEqual(reopen.returncode, 0, reopen.stderr)
-        self.assertTrue(coord._section_has_table_task(self.store.snapshot("COWORKERS.md")["content"], "## Active task index", "closed_guard"))
+        self.assertTrue(coord._section_has_table_task(self.store.snapshot("ORBIT.md")["content"], "## Active task index", "closed_guard"))
 
         # Partial close timeout detected by check; retrying close-task is idempotent (1 closure entry).
         self.store.init_task("partial_retry", "Partial close", "planner/p1")
-        with self.store.lock("COWORKERS.md"):
+        with self.store.lock("ORBIT.md"):
             mid = self.cli("--timeout", "0.02", "close-task", "--task", "partial_retry", "--by", "planner/p1", "--verdict", "OK")
         self.assertEqual(mid.returncode, 4)
         chk_bad = self.cli("check", "--task", "partial_retry")
@@ -1061,13 +1061,13 @@ class CoordinationTests(unittest.TestCase):
         retry = self.cli("close-task", "--task", "partial_retry", "--by", "planner/p1", "--verdict", "OK")
         self.assertEqual(retry.returncode, 0, retry.stderr)
         self.assertTrue(json.loads(retry.stdout).get("idempotent_retry"))
-        board_final = self.store.snapshot(".coworkers/tasks/partial_retry/state.md")["content"]
+        board_final = self.store.snapshot(".orbit/tasks/partial_retry/state.md")["content"]
         self.assertEqual(board_final.count("closed (done): OK"), 1)
         self.assertEqual(self.cli("check", "--task", "partial_retry").returncode, 0)
 
     def test_scoped_task_status_worktree_paths_fault_isolation_and_attention(self):
-        coworkers = (ROOT / "toolkit/general/templates/COWORKERS.template.md").read_text()
-        self.store.update("COWORKERS.md", "missing", coworkers)
+        coworkers = (ROOT / "orbit/templates/ORBIT.template.md").read_text()
+        self.store.update("ORBIT.md", "missing", coworkers)
         self.store.init_task("alpha_scoped", "Target task", "planner/p1")
         self.store.init_task("beta_sibling", "Sibling task", "planner/other")
         self.store.record_entry(
@@ -1080,10 +1080,10 @@ class CoordinationTests(unittest.TestCase):
         # Corrupt a closed sibling board; scoped status --task AND global status must not crash.
         self.store.init_task("corrupt_closed", "Old task", "planner/old")
         self.store.close_task("corrupt_closed", "planner/old", "Done")
-        (self.root / ".coworkers/tasks/corrupt_closed/state.md").write_bytes(b"\xff\xfecorrupt")
+        (self.root / ".orbit/tasks/corrupt_closed/state.md").write_bytes(b"\xff\xfecorrupt")
 
         # Advance alpha_scoped to numbered stage 02_missing while only 01_old.md exists.
-        (self.root / ".coworkers/tasks/alpha_scoped/stages/01_old.md").write_text("# 01\n")
+        (self.root / ".orbit/tasks/alpha_scoped/stages/01_old.md").write_text("# 01\n")
         adv = self.cli(
             "handoff", "--task", "alpha_scoped", "--by", "planner/p1",
             "--stage", "02_missing", "--next", "planner/p1 — review plan",
@@ -1099,7 +1099,7 @@ class CoordinationTests(unittest.TestCase):
         self.assertEqual(st_txt.returncode, 0, st_txt.stderr)
         for secret in ("SECRET_SIBLING_NEXT", "SECRET_SIBLING_BLOCKER", "SECRET_SIBLING_JOB"):
             self.assertNotIn(secret, st_txt.stdout)
-        self.assertIn(str(self.root / ".coworkers/tasks/alpha_scoped/state.md"), st_txt.stdout)
+        self.assertIn(str(self.root / ".orbit/tasks/alpha_scoped/state.md"), st_txt.stdout)
         self.assertIn("02_missing.md [MISSING]", st_txt.stdout)
         self.assertIn("You are not the Next owner", st_txt.stdout)
         self.assertIn("plan incomplete: acceptance check still contains template placeholder", st_txt.stdout)
@@ -1124,11 +1124,11 @@ class CoordinationTests(unittest.TestCase):
         self.assertTrue(any("ping-pong" in w for w in json.loads(pp.stdout).get("warnings", [])))
 
     def test_check_links_and_install_diff_three_way(self):
-        coworkers = (ROOT / "toolkit/general/templates/COWORKERS.template.md").read_text()
-        self.store.update("COWORKERS.md", "missing", coworkers)
+        coworkers = (ROOT / "orbit/templates/ORBIT.template.md").read_text()
+        self.store.update("ORBIT.md", "missing", coworkers)
         self.store.init_task("link_task", "Link lint test", "planner/p1")
-        readme = self.root / ".coworkers/tasks/link_task/README.md"
-        (self.root / ".coworkers/tasks/link_task/runs/keep.log").write_text("ok\n")
+        readme = self.root / ".orbit/tasks/link_task/README.md"
+        (self.root / ".orbit/tasks/link_task/runs/keep.log").write_text("ok\n")
         readme.write_text(
             "# link_task\n\n"
             "[ok](runs/keep.log)\n"
@@ -1152,19 +1152,19 @@ class CoordinationTests(unittest.TestCase):
 
         # 3-way install-diff against a synthetic upstream source + base manifest.
         src = self.root / "upstream_bb"
-        (src / "toolkit/general/system-prompts").mkdir(parents=True)
-        (src / "toolkit/general/tools").mkdir(parents=True)
-        (src / "toolkit/general/skills/fork-task").mkdir(parents=True)
-        (src / "toolkit/general/system-prompts/project.md").write_text("router v1\n")
-        (src / "toolkit/general/tools/README.md").write_text("tools v2\n")
-        (src / "toolkit/general/skills/fork-task/SKILL.md").write_text("fork v2\n")
+        (src / "orbit/system-prompts").mkdir(parents=True)
+        (src / "orbit/tools").mkdir(parents=True)
+        (src / "skills/fork-task").mkdir(parents=True)
+        (src / "orbit/system-prompts/project.md").write_text("router v1\n")
+        (src / "orbit/tools/README.md").write_text("tools v2\n")
+        (src / "skills/fork-task/SKILL.md").write_text("fork v2\n")
 
         (self.root / "AGENTS.md").write_text(
             "# My project custom rules\n\n"
-            "<!-- blueberry:router:start -->\nrouter v1\n<!-- blueberry:router:end -->\n"
+            "<!-- orbit:router:start -->\nrouter v1\n<!-- orbit:router:end -->\n"
         )
-        (self.root / ".coworkers/tools").mkdir(parents=True, exist_ok=True)
-        (self.root / ".coworkers/tools/README.md").write_text("tools v1\n")
+        (self.root / ".orbit/tools").mkdir(parents=True, exist_ok=True)
+        (self.root / ".orbit/tools/README.md").write_text("tools v1\n")
         (self.root / ".agents/skills/fork-task").mkdir(parents=True, exist_ok=True)
         (self.root / ".agents/skills/fork-task/SKILL.md").write_text("fork local edit\n")
 
@@ -1174,20 +1174,20 @@ class CoordinationTests(unittest.TestCase):
         manifest = {
             "schema_version": 1,
             "files": {
-                "AGENTS.md": {"source": "toolkit/general/system-prompts/project.md", "sha256": sha("router v1\n"), "marker_block": "blueberry:router"},
-                ".coworkers/tools/README.md": {"source": "toolkit/general/tools/README.md", "sha256": sha("tools v1\n")},
-                ".agents/skills/fork-task/SKILL.md": {"source": "toolkit/general/skills/fork-task/SKILL.md", "sha256": sha("fork v1\n")},
-                ".coworkers/WORKFLOW.md": {"source": "toolkit/general/WORKFLOW.md", "sha256": sha("wf v1\n")},
+                "AGENTS.md": {"source": "orbit/system-prompts/project.md", "sha256": sha("router v1\n"), "marker_block": "orbit:router"},
+                ".orbit/tools/README.md": {"source": "orbit/tools/README.md", "sha256": sha("tools v1\n")},
+                ".agents/skills/fork-task/SKILL.md": {"source": "skills/fork-task/SKILL.md", "sha256": sha("fork v1\n")},
+                ".orbit/WORKFLOW.md": {"source": "orbit/WORKFLOW.md", "sha256": sha("wf v1\n")},
             },
         }
-        (self.root / ".coworkers/install-manifest.json").write_text(json.dumps(manifest))
+        (self.root / ".orbit/install-manifest.json").write_text(json.dumps(manifest))
         diff = self.cli("install-diff", "--source", str(src))
         self.assertEqual(diff.returncode, 0, diff.stderr)
         by_path = {item["path"]: item["status"] for item in json.loads(diff.stdout)["files"]}
         self.assertEqual(by_path["AGENTS.md"], "unchanged")
-        self.assertEqual(by_path[".coworkers/tools/README.md"], "upstream_only")
+        self.assertEqual(by_path[".orbit/tools/README.md"], "upstream_only")
         self.assertEqual(by_path[".agents/skills/fork-task/SKILL.md"], "both_modified")
-        self.assertEqual(by_path[".coworkers/WORKFLOW.md"], "missing_local")
+        self.assertEqual(by_path[".orbit/WORKFLOW.md"], "missing_local")
 
     def test_modular_coord_lib_spec_import_and_install_diff_discovery(self):
         # Verify dynamic spec_from_file_location import works without pre-populating sys.path.
@@ -1208,49 +1208,49 @@ class CoordinationTests(unittest.TestCase):
         self.assertEqual(proc.stdout.strip(), "OK")
 
         # Legacy single-file install (no coord_lib/) with v0.1.0-style manifest flags missing coord_lib/*.py.
-        tools_dir = self.root / ".coworkers/tools"
+        tools_dir = self.root / ".orbit/tools"
         tools_dir.mkdir(parents=True, exist_ok=True)
         (tools_dir / "coord.py").write_bytes(HELPER.read_bytes())
         manifest = {
             "schema_version": 1,
             "files": {
-                ".coworkers/tools/coord.py": {
-                    "source": "toolkit/general/tools/coord.py",
+                ".orbit/tools/coord.py": {
+                    "source": "orbit/tools/coord.py",
                     "sha256": hashlib.sha256(HELPER.read_bytes()).hexdigest(),
                 },
             },
         }
-        manifest_path = self.root / ".coworkers/install-manifest.json"
+        manifest_path = self.root / ".orbit/install-manifest.json"
         manifest_path.write_text(json.dumps(manifest))
 
         diff_manifest = self.cli("install-diff", "--source", str(ROOT))
         self.assertEqual(diff_manifest.returncode, 0, diff_manifest.stderr)
         by_path = {item["path"]: item["status"] for item in json.loads(diff_manifest.stdout)["files"]}
-        self.assertEqual(by_path[".coworkers/tools/coord.py"], "unchanged")
-        self.assertEqual(by_path[".coworkers/tools/coord_lib/__init__.py"], "missing_local")
-        self.assertEqual(by_path[".coworkers/tools/coord_lib/store.py"], "missing_local")
+        self.assertEqual(by_path[".orbit/tools/coord.py"], "unchanged")
+        self.assertEqual(by_path[".orbit/tools/coord_lib/__init__.py"], "missing_local")
+        self.assertEqual(by_path[".orbit/tools/coord_lib/store.py"], "missing_local")
 
         # Also check no-manifest default_pairs discovery.
         manifest_path.unlink()
         diff_no_manifest = self.cli("install-diff", "--source", str(ROOT))
         self.assertEqual(diff_no_manifest.returncode, 0, diff_no_manifest.stderr)
         by_path2 = {item["path"]: item["status"] for item in json.loads(diff_no_manifest.stdout)["files"]}
-        self.assertEqual(by_path2[".coworkers/tools/coord_lib/__init__.py"], "missing_local")
+        self.assertEqual(by_path2[".orbit/tools/coord_lib/__init__.py"], "missing_local")
 
-        # Copying full toolkit/general/tools resolves all coord_lib modules to unchanged.
+        # Copying full orbit/tools resolves all coord_lib modules to unchanged.
         import shutil
         shutil.rmtree(tools_dir)
-        shutil.copytree(ROOT / "toolkit/general/tools", tools_dir)
+        shutil.copytree(ROOT / "orbit/tools", tools_dir)
         diff_after = self.cli("install-diff", "--source", str(ROOT))
         self.assertEqual(diff_after.returncode, 0, diff_after.stderr)
         by_path3 = {item["path"]: item["status"] for item in json.loads(diff_after.stdout)["files"]}
-        self.assertEqual(by_path3[".coworkers/tools/coord.py"], "unchanged")
-        self.assertEqual(by_path3[".coworkers/tools/coord_lib/__init__.py"], "unchanged")
-        self.assertEqual(by_path3[".coworkers/tools/coord_lib/cli.py"], "unchanged")
+        self.assertEqual(by_path3[".orbit/tools/coord.py"], "unchanged")
+        self.assertEqual(by_path3[".orbit/tools/coord_lib/__init__.py"], "unchanged")
+        self.assertEqual(by_path3[".orbit/tools/coord_lib/cli.py"], "unchanged")
 
     def test_status_json_includes_schema_version_workspace_and_revision(self):
-        coworkers = (ROOT / "toolkit/general/templates/COWORKERS.template.md").read_text()
-        self.store.update("COWORKERS.md", "missing", coworkers)
+        coworkers = (ROOT / "orbit/templates/ORBIT.template.md").read_text()
+        self.store.update("ORBIT.md", "missing", coworkers)
         created = self.store.init_task(
             "wt_status_task", "Verify status schema", "planner/p1", workspace="../wt-alpha"
         )
@@ -1274,8 +1274,8 @@ class CoordinationTests(unittest.TestCase):
         self.assertEqual(scoped_data["decision_count"], 0)
 
     def test_check_board_hygiene_and_git_drift_warnings(self):
-        coworkers = (ROOT / "toolkit/general/templates/COWORKERS.template.md").read_text()
-        self.store.update("COWORKERS.md", "missing", coworkers)
+        coworkers = (ROOT / "orbit/templates/ORBIT.template.md").read_text()
+        self.store.update("ORBIT.md", "missing", coworkers)
 
         # Initialize a minimal Git repo in self.root so board-drift check exercises git status/log.
         git_env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
@@ -1285,7 +1285,7 @@ class CoordinationTests(unittest.TestCase):
             ("add", "-f", ".gitignore"),
         ):
             if args[0] == "add":
-                (self.root / ".gitignore").write_text("/.coworkers/\n/COWORKERS.md\n")
+                (self.root / ".gitignore").write_text("/.orbit/\n/ORBIT.md\n")
                 (self.root / "app.py").write_text("print('v1')\n")
                 subprocess.run(["git", "add", ".gitignore", "app.py"], cwd=self.root, env=git_env, check=True, capture_output=True)
             else:
@@ -1297,7 +1297,7 @@ class CoordinationTests(unittest.TestCase):
         )
 
         self.store.init_task("drift_task", "Hygiene & drift test", "solo/s1", mode="solo")
-        (self.root / ".coworkers/tasks/drift_task/stages/01_stage.md").write_text("# Stage 01\n")
+        (self.root / ".orbit/tasks/drift_task/stages/01_stage.md").write_text("# Stage 01\n")
         for i in range(16):
             self.store.record_entry(
                 "drift_task", "handoff", "solo/s1", f"step {i}",
@@ -1310,7 +1310,7 @@ class CoordinationTests(unittest.TestCase):
         self.assertEqual(st_data["decision_count"], 0)
 
         # Backdate state.md by 60s and edit app.py so mtime > state_mtime + 2s (zero sleep)
-        board_path = self.root / ".coworkers/tasks/drift_task/state.md"
+        board_path = self.root / ".orbit/tasks/drift_task/state.md"
         old_ts = board_path.stat().st_mtime - 60
         os.utime(board_path, (old_ts, old_ts))
         (self.root / "app.py").write_text("print('v2')\n")
@@ -1325,8 +1325,8 @@ class CoordinationTests(unittest.TestCase):
         self.assertTrue(any("board drift" in w for w in warns), warns)
 
     def test_check_detects_legacy_layout_and_v3_schema_mismatches(self):
-        coworkers = (ROOT / "toolkit/general/templates/COWORKERS.template.md").read_text()
-        self.store.update("COWORKERS.md", "missing", coworkers)
+        coworkers = (ROOT / "orbit/templates/ORBIT.template.md").read_text()
+        self.store.update("ORBIT.md", "missing", coworkers)
 
         # Create an active task via init-task, then simulate an unmigrated older-version board:
         # missing Mode/Stage/Workspace/Records, missing ## Decisions, newest-first Handoffs,
@@ -1345,25 +1345,25 @@ class CoordinationTests(unittest.TestCase):
             "- 2026-12-14 10:00 planner/p1 — newer entry at top\n"
             "- 2026-12-12 09:00 planner/p1 — older entry below\n"
         )
-        (self.root / ".coworkers/tasks/old_active/state.md").write_text(old_board, encoding="utf-8")
+        (self.root / ".orbit/tasks/old_active/state.md").write_text(old_board, encoding="utf-8")
         (self.root / ".coworkers/state").mkdir(parents=True, exist_ok=True)
         (self.root / ".coworkers/state/shared.md").write_text(self.shared, encoding="utf-8")
 
         bad = self.cli("check", "--task", "old_active", "--links")
         self.assertEqual(bad.returncode, 2)
         issues = json.loads(bad.stdout)["issues"]
-        self.assertTrue(any("legacy v2 layout" in i for i in issues), issues)
+        self.assertTrue(any("legacy" in i and ".coworkers/" in i for i in issues), issues)
         self.assertTrue(any("missing required section '## Decisions'" in i for i in issues), issues)
         for field in ("Mode", "Stage", "Workspace", "Records"):
-            self.assertTrue(any(f"missing required v3 field '{field}'" in i for i in issues), issues)
+            self.assertTrue(any(f"missing required field '{field}'" in i for i in issues), issues)
         self.assertTrue(any("bottom-latest chronological order" in i for i in issues), issues)
-        self.assertTrue(any(".coworkers/state/" in i for i in issues), issues)
+        self.assertTrue(any("still references legacy .coworkers/ paths" in i for i in issues), issues)
 
         # Closed historical task missing newer optional v3 fields (e.g., Mode) stays valid
         # as long as index/archive pointers match (never forces rewriting closed prose).
         self.store.init_task("old_closed", "Historical closed task", "planner/old")
         self.store.close_task("old_closed", "planner/old", "Done")
-        closed_path = self.root / ".coworkers/tasks/old_closed/state.md"
+        closed_path = self.root / ".orbit/tasks/old_closed/state.md"
         closed_txt = "\n".join(
             line for line in closed_path.read_text(encoding="utf-8").splitlines()
             if not line.startswith("- Mode:")
@@ -1383,15 +1383,15 @@ class CoordinationTests(unittest.TestCase):
             "- Planner: planner/p1\n"
             "- Next: executor/e1 — keep going\n"
             "- Workspace: (current workspace)\n"
-            "- Records: .coworkers/tasks/old_active/README.md\n\n"
+            "- Records: .orbit/tasks/old_active/README.md\n\n"
             "## Scope and acceptance\n\n"
-            "- Dependencies: see `.coworkers/shared/README.md`\n\n"
+            "- Dependencies: see `.orbit/shared/README.md`\n\n"
             "## Decisions\n\n"
             "## Handoffs\n\n"
             "- 2026-12-12 09:00 planner/p1 — older entry below\n"
             "- 2026-12-14 10:00 planner/p1 — migrated away from .coworkers/state/ prose mention\n"
         )
-        (self.root / ".coworkers/tasks/old_active/state.md").write_text(norm_board, encoding="utf-8")
+        (self.root / ".orbit/tasks/old_active/state.md").write_text(norm_board, encoding="utf-8")
 
         for tid in ("old_active", "old_closed"):
             ok = self.cli("check", "--task", tid, "--links")
@@ -1399,56 +1399,56 @@ class CoordinationTests(unittest.TestCase):
             self.assertTrue(json.loads(ok.stdout)["ok"])
 
     def test_install_diff_supports_fallback_routers_and_yaml_frontmatter(self):
-        router_body = (ROOT / "toolkit/general/system-prompts/project.md").read_text(encoding="utf-8").strip() + "\n"
+        router_body = (ROOT / "orbit/system-prompts/project.md").read_text(encoding="utf-8").strip() + "\n"
         router_sha = hashlib.sha256(router_body.encode("utf-8")).hexdigest()
 
-        # Upstream AGENTS.md without blueberry block must NOT be falsely flagged in no-manifest mode.
+        # Upstream AGENTS.md without orbit block must NOT be falsely flagged in no-manifest mode.
         (self.root / "AGENTS.md").write_text("# Upstream project rules only\n", encoding="utf-8")
         (self.root / ".agents/rules").mkdir(parents=True, exist_ok=True)
-        (self.root / ".agents/rules/blueberry.md").write_text(
+        (self.root / ".agents/rules/orbit.md").write_text(
             "---\ntrigger: always_on\ndescription: router\n---\n\n" + router_body,
             encoding="utf-8",
         )
         (self.root / ".pi").mkdir(parents=True, exist_ok=True)
         (self.root / ".pi/APPEND_SYSTEM.md").write_text(
-            "# Custom Pi rules\n\n<!-- blueberry:router:start -->\n" + router_body + "<!-- blueberry:router:end -->\n",
+            "# Custom Pi rules\n\n<!-- orbit:router:start -->\n" + router_body + "<!-- orbit:router:end -->\n",
             encoding="utf-8",
         )
         (self.root / ".claude/rules").mkdir(parents=True, exist_ok=True)
-        (self.root / ".claude/rules/blueberry.md").write_text(router_body, encoding="utf-8")
+        (self.root / ".claude/rules/orbit.md").write_text(router_body, encoding="utf-8")
 
         # No-manifest discovery skips unmarked upstream AGENTS.md and matches all 3 fallback routers cleanly.
         diff_no_man = self.cli("install-diff", "--source", str(ROOT))
         self.assertEqual(diff_no_man.returncode, 0, diff_no_man.stderr)
         by_path = {item["path"]: item["status"] for item in json.loads(diff_no_man.stdout)["files"]}
         self.assertNotIn("AGENTS.md", by_path)
-        self.assertEqual(by_path[".agents/rules/blueberry.md"], "unchanged")
+        self.assertEqual(by_path[".agents/rules/orbit.md"], "unchanged")
         self.assertEqual(by_path[".pi/APPEND_SYSTEM.md"], "unchanged")
-        self.assertEqual(by_path[".claude/rules/blueberry.md"], "unchanged")
+        self.assertEqual(by_path[".claude/rules/orbit.md"], "unchanged")
 
-        # Manifest mode with yaml_frontmatter marker_block tracks .agents/rules/blueberry.md accurately.
+        # Manifest mode with yaml_frontmatter marker_block tracks .agents/rules/orbit.md accurately.
         manifest = {
             "source_revision": "test",
             "files": {
-                ".agents/rules/blueberry.md": {
-                    "source": "toolkit/general/system-prompts/project.md",
+                ".agents/rules/orbit.md": {
+                    "source": "orbit/system-prompts/project.md",
                     "sha256": router_sha,
                     "marker_block": "yaml_frontmatter",
                 },
             },
         }
-        (self.root / ".coworkers/install-manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+        (self.root / ".orbit/install-manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
         diff_man = self.cli("install-diff", "--source", str(ROOT))
         self.assertEqual(diff_man.returncode, 0, diff_man.stderr)
         by_path_man = {item["path"]: item["status"] for item in json.loads(diff_man.stdout)["files"]}
-        self.assertEqual(by_path_man[".agents/rules/blueberry.md"], "unchanged")
+        self.assertEqual(by_path_man[".agents/rules/orbit.md"], "unchanged")
 
     def test_check_warns_nonstandard_task_root_items_on_active_tasks_only(self):
-        coworkers = (ROOT / "toolkit/general/templates/COWORKERS.template.md").read_text()
-        self.store.update("COWORKERS.md", "missing", coworkers)
+        coworkers = (ROOT / "orbit/templates/ORBIT.template.md").read_text()
+        self.store.update("ORBIT.md", "missing", coworkers)
 
         self.store.init_task("legacy_files", "Task with loose root files", "planner/p1")
-        tdir = self.root / ".coworkers/tasks/legacy_files"
+        tdir = self.root / ".orbit/tasks/legacy_files"
         (tdir / "rfc.md").write_text("# RFC\n", encoding="utf-8")
         (tdir / "article").mkdir()
         (tdir / "article/post.md").write_text("# Post\n", encoding="utf-8")
@@ -1465,7 +1465,7 @@ class CoordinationTests(unittest.TestCase):
         self.assertEqual(len(matching), 1, payload["warnings"])
         self.assertIn("article/", matching[0])
         self.assertIn("rfc.md", matching[0])
-        self.assertIn(".coworkers/tasks/legacy_files/assets/", matching[0])
+        self.assertIn(".orbit/tasks/legacy_files/assets/", matching[0])
         self.assertNotIn("assets/", matching[0].split("(")[1].split(")")[0])
         self.assertNotIn("history.md", matching[0])
         self.assertNotIn(".DS_Store", matching[0])
@@ -1479,27 +1479,27 @@ class CoordinationTests(unittest.TestCase):
 
     def test_install_diff_write_manifest_records_3way_base_and_guards_path(self):
         src = self.root / "upstream_bb"
-        (src / "toolkit/general/system-prompts").mkdir(parents=True)
-        (src / "toolkit/general/tools/coord_lib").mkdir(parents=True)
-        (src / "toolkit/general/skills/fork-task").mkdir(parents=True)
-        (src / "toolkit/general/system-prompts/project.md").write_text("router v1\n", encoding="utf-8")
-        (src / "toolkit/general/tools/coord.py").write_text("# coord v1\n", encoding="utf-8")
-        (src / "toolkit/general/tools/coord_lib/__init__.py").write_text("# lib v1\n", encoding="utf-8")
-        (src / "toolkit/general/skills/fork-task/SKILL.md").write_text("fork v1\n", encoding="utf-8")
+        (src / "orbit/system-prompts").mkdir(parents=True)
+        (src / "orbit/tools/coord_lib").mkdir(parents=True)
+        (src / "skills/fork-task").mkdir(parents=True)
+        (src / "orbit/system-prompts/project.md").write_text("router v1\n", encoding="utf-8")
+        (src / "orbit/tools/coord.py").write_text("# coord v1\n", encoding="utf-8")
+        (src / "orbit/tools/coord_lib/__init__.py").write_text("# lib v1\n", encoding="utf-8")
+        (src / "skills/fork-task/SKILL.md").write_text("fork v1\n", encoding="utf-8")
 
         # Install locally: AGENTS.md has custom top prose (pre_existed=True), coord.py matches upstream,
         # fork-task/SKILL.md has a local customization kept on top of upstream v1.
         (self.root / "AGENTS.md").write_text(
-            "# Project Rules\n\n<!-- blueberry:router:start -->\nrouter v1\n<!-- blueberry:router:end -->\n",
+            "# Project Rules\n\n<!-- orbit:router:start -->\nrouter v1\n<!-- orbit:router:end -->\n",
             encoding="utf-8",
         )
-        (self.root / ".coworkers/tools/coord_lib").mkdir(parents=True, exist_ok=True)
-        (self.root / ".coworkers/tools/coord.py").write_text("# coord v1\n", encoding="utf-8")
-        (self.root / ".coworkers/tools/coord_lib/__init__.py").write_text("# lib v1\n", encoding="utf-8")
+        (self.root / ".orbit/tools/coord_lib").mkdir(parents=True, exist_ok=True)
+        (self.root / ".orbit/tools/coord.py").write_text("# coord v1\n", encoding="utf-8")
+        (self.root / ".orbit/tools/coord_lib/__init__.py").write_text("# lib v1\n", encoding="utf-8")
         (self.root / ".agents/skills/fork-task").mkdir(parents=True, exist_ok=True)
         (self.root / ".agents/skills/fork-task/SKILL.md").write_text("fork v1 + local note\n", encoding="utf-8")
 
-        # Reject unsafe manifest path outside .coworkers/.
+        # Reject unsafe manifest path outside .orbit/.
         bad = self.cli("install-diff", "--source", str(src), "--manifest", "escape.json", "--write-manifest")
         self.assertEqual(bad.returncode, 2)
 
@@ -1509,42 +1509,43 @@ class CoordinationTests(unittest.TestCase):
         data = json.loads(res.stdout)
         self.assertTrue(data["manifest_found"])
         self.assertTrue(data["manifest_written"])
-        manifest_file = self.root / ".coworkers/install-manifest.json"
+        manifest_file = self.root / ".orbit/install-manifest.json"
         self.assertTrue(manifest_file.is_file())
         manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
-        self.assertEqual(manifest["schema_version"], 1)
+        self.assertEqual(manifest["schema_version"], 2)
+        self.assertEqual(manifest["components"], ["orbit"])
         self.assertTrue(manifest["files"]["AGENTS.md"]["pre_existed"])
-        self.assertEqual(manifest["files"]["AGENTS.md"]["marker_block"], "blueberry:router")
-        self.assertFalse(manifest["files"][".coworkers/tools/coord.py"]["pre_existed"])
-        self.assertIn(".coworkers/tools/coord_lib/__init__.py", manifest["files"])
+        self.assertEqual(manifest["files"]["AGENTS.md"]["marker_block"], "orbit:router")
+        self.assertFalse(manifest["files"][".orbit/tools/coord.py"]["pre_existed"])
+        self.assertIn(".orbit/tools/coord_lib/__init__.py", manifest["files"])
 
         # Base hash is upstream v1, so locally customized skill reports local_only (not unchanged).
         by_path = {item["path"]: item["status"] for item in data["files"]}
         self.assertEqual(by_path["AGENTS.md"], "unchanged")
-        self.assertEqual(by_path[".coworkers/tools/coord.py"], "unchanged")
+        self.assertEqual(by_path[".orbit/tools/coord.py"], "unchanged")
         self.assertEqual(by_path[".agents/skills/fork-task/SKILL.md"], "local_only")
 
         # Advance upstream: clean files become upstream_only; customized skill becomes both_modified.
-        (src / "toolkit/general/tools/coord.py").write_text("# coord v2\n", encoding="utf-8")
-        (src / "toolkit/general/skills/fork-task/SKILL.md").write_text("fork v2\n", encoding="utf-8")
+        (src / "orbit/tools/coord.py").write_text("# coord v2\n", encoding="utf-8")
+        (src / "skills/fork-task/SKILL.md").write_text("fork v2\n", encoding="utf-8")
         res2 = self.cli("install-diff", "--source", str(src))
         self.assertEqual(res2.returncode, 0, res2.stderr)
         by_path2 = {item["path"]: item["status"] for item in json.loads(res2.stdout)["files"]}
-        self.assertEqual(by_path2[".coworkers/tools/coord.py"], "upstream_only")
+        self.assertEqual(by_path2[".orbit/tools/coord.py"], "upstream_only")
         self.assertEqual(by_path2[".agents/skills/fork-task/SKILL.md"], "both_modified")
 
         # Text formatter mentions manifest written when --write-manifest is passed.
         txt = self.cli("install-diff", "--source", str(src), "--write-manifest", "--format", "text")
         self.assertEqual(txt.returncode, 0, txt.stderr)
-        self.assertIn("Manifest written: .coworkers/install-manifest.json", txt.stdout)
+        self.assertIn("Manifest written: .orbit/install-manifest.json", txt.stdout)
 
     def test_handoff_with_atomic_decision_and_stage_prefix_resolution(self):
-        coworkers = (ROOT / "toolkit/general/templates/COWORKERS.template.md").read_text()
-        self.store.update("COWORKERS.md", "missing", coworkers)
+        coworkers = (ROOT / "orbit/templates/ORBIT.template.md").read_text()
+        self.store.update("ORBIT.md", "missing", coworkers)
         init = self.store.init_task("arloop_case", "Test atomic decision and stage matching", "planner/p1")
         rev = init["revision"]
 
-        stage_file = self.root / ".coworkers/tasks/arloop_case/stages/05_review_kimi_attnres.md"
+        stage_file = self.root / ".orbit/tasks/arloop_case/stages/05_review_kimi_attnres.md"
         stage_file.write_text("# Stage 5\n", encoding="utf-8")
 
         # Atomically append two Decisions + one Handoff + stage_5_* naming in a single CAS-guarded command.
@@ -1566,9 +1567,9 @@ class CoordinationTests(unittest.TestCase):
         self.assertEqual(len(out["decision_entries"]), 2)
         self.assertIn("Reuse kimi_k3 attn_res on CUDA", out["decision_entries"][0])
         self.assertIn("Replace ARLoopRMSNorm with vLLM RMSNorm", out["decision_entries"][1])
-        self.assertIn(".coworkers/tasks/arloop_case/stages/05_review_kimi_attnres.md", out["pickup_prompt"])
+        self.assertIn(".orbit/tasks/arloop_case/stages/05_review_kimi_attnres.md", out["pickup_prompt"])
 
-        board_text = (self.root / ".coworkers/tasks/arloop_case/state.md").read_text(encoding="utf-8")
+        board_text = (self.root / ".orbit/tasks/arloop_case/state.md").read_text(encoding="utf-8")
         self.assertIn("Reuse kimi_k3 attn_res on CUDA", board_text)
         self.assertIn("Replace ARLoopRMSNorm with vLLM RMSNorm", board_text)
         self.assertIn("Committed review fixes and prepared Stage 5 plan", board_text)
@@ -1578,7 +1579,7 @@ class CoordinationTests(unittest.TestCase):
         self.assertEqual(st.returncode, 0, st.stderr)
         st_data = json.loads(st.stdout)
         self.assertTrue(st_data["stage_exists"])
-        self.assertTrue(st_data["stage_path"].endswith(".coworkers/tasks/arloop_case/stages/05_review_kimi_attnres.md"))
+        self.assertTrue(st_data["stage_path"].endswith(".orbit/tasks/arloop_case/stages/05_review_kimi_attnres.md"))
         self.assertFalse(any("missing active stage plan" in w for w in st_data.get("readiness_warnings", [])))
 
         # Negative case: mismatched slug must NOT falsely resolve to 05_review_kimi_attnres.md.
@@ -1597,125 +1598,140 @@ class CoordinationTests(unittest.TestCase):
         )
         self.assertEqual(bad_dec.returncode, 2)
 
-    def test_install_diff_discovers_new_general_skills_and_tracks_update_blueberry(self):
+    def test_install_diff_discovers_new_general_skills_and_tracks_update_orbit(self):
         src = self.root / "upstream_bb"
-        (src / "toolkit/general/skills/fork-task").mkdir(parents=True)
-        (src / "toolkit/general/skills/update-blueberry").mkdir(parents=True)
-        (src / "toolkit/general/skills/future-skill").mkdir(parents=True)
-        (src / "toolkit/general/skills/fork-task/SKILL.md").write_text("fork v1\n", encoding="utf-8")
-        (src / "toolkit/general/skills/update-blueberry/SKILL.md").write_text("update v1\n", encoding="utf-8")
-        (src / "toolkit/general/skills/future-skill/SKILL.md").write_text("future v1\n", encoding="utf-8")
+        (src / "skills/fork-task").mkdir(parents=True)
+        (src / "skills/update-orbit").mkdir(parents=True)
+        (src / "skills/future-skill").mkdir(parents=True)
+        (src / "skills/fork-task/SKILL.md").write_text("fork v1\n", encoding="utf-8")
+        (src / "skills/update-orbit/SKILL.md").write_text("update v1\n", encoding="utf-8")
+        (src / "skills/future-skill/SKILL.md").write_text("future v1\n", encoding="utf-8")
 
         # Older install has only .agents/skills/fork-task/ (no .claude/skills/ installed).
         (self.root / ".agents/skills/fork-task").mkdir(parents=True, exist_ok=True)
         (self.root / ".agents/skills/fork-task/SKILL.md").write_text("fork v1\n", encoding="utf-8")
 
-        # No-manifest mode surfaces new upstream skills under installed .agents/skills/ only.
+        # No-manifest mode checks installed skills and lists unchosen upstream skills in available_skills (never missing_local).
         diff_no_man = self.cli("install-diff", "--source", str(src))
         self.assertEqual(diff_no_man.returncode, 0, diff_no_man.stderr)
-        by_path = {item["path"]: item["status"] for item in json.loads(diff_no_man.stdout)["files"]}
+        parsed_no_man = json.loads(diff_no_man.stdout)
+        by_path = {item["path"]: item["status"] for item in parsed_no_man["files"]}
         self.assertEqual(by_path[".agents/skills/fork-task/SKILL.md"], "unchanged")
-        self.assertEqual(by_path[".agents/skills/update-blueberry/SKILL.md"], "missing_local")
-        self.assertEqual(by_path[".agents/skills/future-skill/SKILL.md"], "missing_local")
-        # Negative case: uninstalled .claude/skills/ root must NOT produce spurious missing_local entries.
-        self.assertNotIn(".claude/skills/update-blueberry/SKILL.md", by_path)
+        self.assertNotIn(".agents/skills/update-orbit/SKILL.md", by_path)
+        self.assertNotIn(".agents/skills/future-skill/SKILL.md", by_path)
+        self.assertNotIn(".claude/skills/update-orbit/SKILL.md", by_path)
+        avail_names = {s["name"] for s in parsed_no_man["available_skills"]}
+        self.assertIn("update-orbit", avail_names)
+        self.assertIn("future-skill", avail_names)
+        self.assertNotIn("fork-task", avail_names)
 
-        # Manifest mode with an older manifest listing only fork-task also discovers newly added upstream skills.
+        # Manifest mode with an older manifest listing only fork-task also keeps unchosen skills opt-in under available_skills.
         old_manifest = {
             "schema_version": 1,
             "files": {
                 ".agents/skills/fork-task/SKILL.md": {
-                    "source": "toolkit/general/skills/fork-task/SKILL.md",
+                    "source": "skills/fork-task/SKILL.md",
                     "sha256": hashlib.sha256(b"fork v1\n").hexdigest(),
                 },
             },
         }
-        (self.root / ".coworkers").mkdir(parents=True, exist_ok=True)
-        (self.root / ".coworkers/install-manifest.json").write_text(json.dumps(old_manifest), encoding="utf-8")
+        (self.root / ".orbit").mkdir(parents=True, exist_ok=True)
+        (self.root / ".orbit/install-manifest.json").write_text(json.dumps(old_manifest), encoding="utf-8")
         diff_man = self.cli("install-diff", "--source", str(src))
         self.assertEqual(diff_man.returncode, 0, diff_man.stderr)
-        by_path_man = {item["path"]: item["status"] for item in json.loads(diff_man.stdout)["files"]}
-        self.assertEqual(by_path_man[".agents/skills/update-blueberry/SKILL.md"], "missing_local")
-        self.assertEqual(by_path_man[".agents/skills/future-skill/SKILL.md"], "missing_local")
+        parsed_man = json.loads(diff_man.stdout)
+        by_path_man = {item["path"]: item["status"] for item in parsed_man["files"]}
+        self.assertNotIn(".agents/skills/update-orbit/SKILL.md", by_path_man)
+        self.assertIn("update-orbit", {s["name"] for s in parsed_man["available_skills"]})
 
-        # Install update-blueberry (both .agents and .claude), write manifest, and verify 3-way transitions.
+        # Negative case: deleting an already-tracked installed skill STILL flags missing_local.
+        (self.root / ".agents/skills/fork-task/SKILL.md").unlink()
+        diff_deleted = self.cli("install-diff", "--source", str(src))
+        self.assertEqual(diff_deleted.returncode, 0, diff_deleted.stderr)
+        by_path_del = {item["path"]: item["status"] for item in json.loads(diff_deleted.stdout)["files"]}
+        self.assertEqual(by_path_del[".agents/skills/fork-task/SKILL.md"], "missing_local")
+        (self.root / ".agents/skills/fork-task/SKILL.md").write_text("fork v1\n", encoding="utf-8")
+
+        # Install update-orbit (both .agents and .claude), write manifest, and verify 3-way transitions.
         for prefix in (".agents/skills", ".claude/skills"):
-            dest = self.root / prefix / "update-blueberry/SKILL.md"
+            dest = self.root / prefix / "update-orbit/SKILL.md"
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_text("update v1\n", encoding="utf-8")
         wm = self.cli("install-diff", "--source", str(src), "--write-manifest")
         self.assertEqual(wm.returncode, 0, wm.stderr)
         by_path_wm = {item["path"]: item["status"] for item in json.loads(wm.stdout)["files"]}
-        self.assertEqual(by_path_wm[".agents/skills/update-blueberry/SKILL.md"], "unchanged")
-        self.assertEqual(by_path_wm[".claude/skills/update-blueberry/SKILL.md"], "unchanged")
+        self.assertEqual(by_path_wm[".agents/skills/update-orbit/SKILL.md"], "unchanged")
+        self.assertEqual(by_path_wm[".claude/skills/update-orbit/SKILL.md"], "unchanged")
 
         # Local edit on .agents copy + upstream v2 -> both_modified on .agents, upstream_only on .claude.
-        (self.root / ".agents/skills/update-blueberry/SKILL.md").write_text("update v1 + local\n", encoding="utf-8")
-        (src / "toolkit/general/skills/update-blueberry/SKILL.md").write_text("update v2\n", encoding="utf-8")
+        (self.root / ".agents/skills/update-orbit/SKILL.md").write_text("update v1 + local\n", encoding="utf-8")
+        (src / "skills/update-orbit/SKILL.md").write_text("update v2\n", encoding="utf-8")
         diff_3way = self.cli("install-diff", "--source", str(src))
         self.assertEqual(diff_3way.returncode, 0, diff_3way.stderr)
         by_path_3 = {item["path"]: item["status"] for item in json.loads(diff_3way.stdout)["files"]}
-        self.assertEqual(by_path_3[".agents/skills/update-blueberry/SKILL.md"], "both_modified")
-        self.assertEqual(by_path_3[".claude/skills/update-blueberry/SKILL.md"], "upstream_only")
+        self.assertEqual(by_path_3[".agents/skills/update-orbit/SKILL.md"], "both_modified")
+        self.assertEqual(by_path_3[".claude/skills/update-orbit/SKILL.md"], "upstream_only")
 
-        # Verify against the real Blueberry ROOT source checkout as well.
-        real_skill = (ROOT / "toolkit/general/skills/update-blueberry/SKILL.md").read_bytes()
-        (self.root / ".agents/skills/update-blueberry/SKILL.md").write_bytes(real_skill)
-        (self.root / ".coworkers/install-manifest.json").unlink()
+        # Verify against the real Orbit ROOT source checkout as well.
+        real_skill = (ROOT / "skills/update-orbit/SKILL.md").read_bytes()
+        (self.root / ".agents/skills/update-orbit/SKILL.md").write_bytes(real_skill)
+        (self.root / ".orbit/install-manifest.json").unlink()
         diff_real = self.cli("install-diff", "--source", str(ROOT))
         self.assertEqual(diff_real.returncode, 0, diff_real.stderr)
         by_path_real = {item["path"]: item["status"] for item in json.loads(diff_real.stdout)["files"]}
-        self.assertEqual(by_path_real[".agents/skills/update-blueberry/SKILL.md"], "unchanged")
+        self.assertEqual(by_path_real[".agents/skills/update-orbit/SKILL.md"], "unchanged")
 
     def test_install_diff_tracks_learn_from_target_and_preserves_project_profile(self):
-        # Older install with fork-task + local customized .coworkers/project-profile.md.
-        coworkers = (ROOT / "toolkit/general/templates/COWORKERS.template.md").read_text(encoding="utf-8")
-        self.store.update("COWORKERS.md", "missing", coworkers)
+        # Older install with fork-task + local customized .orbit/project-profile.md.
+        coworkers = (ROOT / "orbit/templates/ORBIT.template.md").read_text(encoding="utf-8")
+        self.store.update("ORBIT.md", "missing", coworkers)
         (self.root / ".agents/skills/fork-task").mkdir(parents=True, exist_ok=True)
         (self.root / ".agents/skills/fork-task/SKILL.md").write_bytes(
-            (ROOT / "toolkit/general/skills/fork-task/SKILL.md").read_bytes()
+            (ROOT / "skills/fork-task/SKILL.md").read_bytes()
         )
-        profile_path = self.root / ".coworkers/project-profile.md"
+        profile_path = self.root / ".orbit/project-profile.md"
         profile_text = "# Project profile\n\n- Name & root: custom-app (/tmp/custom-app)\n"
         profile_path.write_text(profile_text, encoding="utf-8")
 
-        # install-diff discovers missing learn-from-target and NEVER flags project-profile.md as managed drift.
+        # install-diff lists unchosen learn-from-target under available_skills and NEVER flags project-profile.md as managed drift.
         diff_before = self.cli("install-diff", "--source", str(ROOT))
         self.assertEqual(diff_before.returncode, 0, diff_before.stderr)
-        by_path = {item["path"]: item["status"] for item in json.loads(diff_before.stdout)["files"]}
-        self.assertEqual(by_path[".agents/skills/learn-from-target/SKILL.md"], "missing_local")
-        self.assertNotIn(".coworkers/project-profile.md", by_path)
+        parsed_before = json.loads(diff_before.stdout)
+        by_path = {item["path"]: item["status"] for item in parsed_before["files"]}
+        self.assertNotIn(".agents/skills/learn-from-target/SKILL.md", by_path)
+        self.assertIn("learn-from-target", {s["name"] for s in parsed_before["available_skills"]})
+        self.assertNotIn(".orbit/project-profile.md", by_path)
 
         # Installing learn-from-target and writing manifest tracks the skill while keeping project-profile untouched.
         dest = self.root / ".agents/skills/learn-from-target/SKILL.md"
         dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes((ROOT / "toolkit/general/skills/learn-from-target/SKILL.md").read_bytes())
+        dest.write_bytes((ROOT / "skills/learn-from-target/SKILL.md").read_bytes())
         wm = self.cli("install-diff", "--source", str(ROOT), "--write-manifest")
         self.assertEqual(wm.returncode, 0, wm.stderr)
         by_path_after = {item["path"]: item["status"] for item in json.loads(wm.stdout)["files"]}
         self.assertEqual(by_path_after[".agents/skills/learn-from-target/SKILL.md"], "unchanged")
-        self.assertNotIn(".coworkers/project-profile.md", by_path_after)
+        self.assertNotIn(".orbit/project-profile.md", by_path_after)
         self.assertEqual(profile_path.read_text(encoding="utf-8"), profile_text)
-        manifest = json.loads((self.root / ".coworkers/install-manifest.json").read_text(encoding="utf-8"))
+        manifest = json.loads((self.root / ".orbit/install-manifest.json").read_text(encoding="utf-8"))
         self.assertIn(".agents/skills/learn-from-target/SKILL.md", manifest["files"])
-        self.assertNotIn(".coworkers/project-profile.md", manifest["files"])
+        self.assertNotIn(".orbit/project-profile.md", manifest["files"])
 
-        # coord.py check --task --links stays clean with .coworkers/project-profile.md present.
+        # coord.py check --task --links stays clean with .orbit/project-profile.md present.
         self.store.init_task("profile_ok", "Verify check with project profile", "planner/p1")
         chk = self.cli("check", "--task", "profile_ok", "--links", "--format", "text")
         self.assertEqual(chk.returncode, 0, chk.stdout + chk.stderr)
         self.assertIn("Check: OK", chk.stdout)
 
     def test_decide_kind_correction_prefix_idempotency_and_negative_cases(self):
-        coworkers = (ROOT / "toolkit/general/templates/COWORKERS.template.md").read_text(encoding="utf-8")
-        self.store.update("COWORKERS.md", "missing", coworkers)
+        coworkers = (ROOT / "orbit/templates/ORBIT.template.md").read_text(encoding="utf-8")
+        self.store.update("ORBIT.md", "missing", coworkers)
         self.store.init_task("dream_case", "Test correction decisions", "planner/p1")
 
         # --kind correction prefixes [correction] cleanly.
         r1 = self.cli(
             "decide", "--task", "dream_case", "--by", "planner/p1",
             "--kind", "correction", "--op-id", "corr-1",
-            "--msg", "Proposed mutating SKILL.md -> user corrected to .coworkers/project-profile.md",
+            "--msg", "Proposed mutating SKILL.md -> user corrected to .orbit/project-profile.md",
         )
         self.assertEqual(r1.returncode, 0, r1.stderr)
         d1 = json.loads(r1.stdout)
@@ -1725,7 +1741,7 @@ class CoordinationTests(unittest.TestCase):
         r1_dup = self.cli(
             "decide", "--task", "dream_case", "--by", "planner/p1",
             "--kind", "correction", "--op-id", "corr-1",
-            "--msg", "Proposed mutating SKILL.md -> user corrected to .coworkers/project-profile.md",
+            "--msg", "Proposed mutating SKILL.md -> user corrected to .orbit/project-profile.md",
         )
         self.assertEqual(r1_dup.returncode, 0, r1_dup.stderr)
         self.assertTrue(json.loads(r1_dup.stdout).get("idempotent_replay"))
@@ -1756,67 +1772,241 @@ class CoordinationTests(unittest.TestCase):
             self.store.record_entry("dream_case", "handoff", "planner/p1", "x", decision_kind="correction")
 
     def test_install_diff_isolates_learned_block_and_preserves_dream_log(self):
-        router_body = (ROOT / "toolkit/general/system-prompts/project.md").read_text(encoding="utf-8").strip() + "\n"
+        router_body = (ROOT / "orbit/system-prompts/project.md").read_text(encoding="utf-8").strip() + "\n"
         learned_block = (
-            "\n<!-- blueberry:learned:start -->\n"
+            "\n<!-- orbit:learned:start -->\n"
             "- L-01: Verify negative test cases before marking a coding stage ready.\n"
-            "<!-- blueberry:learned:end -->\n"
+            "<!-- orbit:learned:end -->\n"
         )
         (self.root / "AGENTS.md").write_text(
-            "# Project Rules\n\n<!-- blueberry:router:start -->\n"
+            "# Project Rules\n\n<!-- orbit:router:start -->\n"
             + router_body
-            + "<!-- blueberry:router:end -->\n"
+            + "<!-- orbit:router:end -->\n"
             + learned_block,
             encoding="utf-8",
         )
         (self.root / ".agents/rules").mkdir(parents=True, exist_ok=True)
-        (self.root / ".agents/rules/blueberry.md").write_text(
+        (self.root / ".agents/rules/orbit.md").write_text(
             "---\ntrigger: always_on\ndescription: router\n---\n\n" + router_body + learned_block,
             encoding="utf-8",
         )
         (self.root / ".claude/rules").mkdir(parents=True, exist_ok=True)
-        (self.root / ".claude/rules/blueberry.md").write_text(router_body + learned_block, encoding="utf-8")
+        (self.root / ".claude/rules/orbit.md").write_text(router_body + learned_block, encoding="utf-8")
 
         (self.root / ".agents/skills/dream-reflect").mkdir(parents=True, exist_ok=True)
         (self.root / ".agents/skills/dream-reflect/SKILL.md").write_bytes(
-            (ROOT / "toolkit/general/skills/dream-reflect/SKILL.md").read_bytes()
+            (ROOT / "skills/dream-reflect/SKILL.md").read_bytes()
         )
-        dream_log = self.root / ".coworkers/dream-log.md"
+        dream_log = self.root / ".orbit/dream-log.md"
         dream_log_text = "# Dream log\n\n| L-01 | 2026-12-19 | applied (tier1) | Verify negative cases | task_a@2026-12-10 | active |\n"
         dream_log.write_text(dream_log_text, encoding="utf-8")
 
-        # All 3 router files stay 'unchanged' despite sibling blueberry:learned block; dream-log.md is never managed drift.
+        # All 3 router files stay 'unchanged' despite sibling orbit:learned block; dream-log.md is never managed drift.
         wm = self.cli("install-diff", "--source", str(ROOT), "--write-manifest")
         self.assertEqual(wm.returncode, 0, wm.stderr)
         by_path = {item["path"]: item["status"] for item in json.loads(wm.stdout)["files"]}
         self.assertEqual(by_path["AGENTS.md"], "unchanged")
-        self.assertEqual(by_path[".agents/rules/blueberry.md"], "unchanged")
-        self.assertEqual(by_path[".claude/rules/blueberry.md"], "unchanged")
+        self.assertEqual(by_path[".agents/rules/orbit.md"], "unchanged")
+        self.assertEqual(by_path[".claude/rules/orbit.md"], "unchanged")
         self.assertEqual(by_path[".agents/skills/dream-reflect/SKILL.md"], "unchanged")
-        self.assertNotIn(".coworkers/dream-log.md", by_path)
+        self.assertNotIn(".orbit/dream-log.md", by_path)
         self.assertEqual(dream_log.read_text(encoding="utf-8"), dream_log_text)
-        manifest = json.loads((self.root / ".coworkers/install-manifest.json").read_text(encoding="utf-8"))
-        self.assertNotIn(".coworkers/dream-log.md", manifest["files"])
+        manifest = json.loads((self.root / ".orbit/install-manifest.json").read_text(encoding="utf-8"))
+        self.assertNotIn(".orbit/dream-log.md", manifest["files"])
 
         # Negative case: real edits inside router content ARE still detected as local_only across all 3 forms.
         (self.root / "AGENTS.md").write_text(
-            "# Project Rules\n\n<!-- blueberry:router:start -->\n"
+            "# Project Rules\n\n<!-- orbit:router:start -->\n"
             + router_body + "Extra router tamper.\n"
-            + "<!-- blueberry:router:end -->\n"
+            + "<!-- orbit:router:end -->\n"
             + learned_block,
             encoding="utf-8",
         )
-        (self.root / ".agents/rules/blueberry.md").write_text(
+        (self.root / ".agents/rules/orbit.md").write_text(
             "---\ntrigger: always_on\ndescription: router\n---\n\n" + router_body + "Tamper.\n" + learned_block,
             encoding="utf-8",
         )
-        (self.root / ".claude/rules/blueberry.md").write_text(router_body + "Tamper.\n" + learned_block, encoding="utf-8")
+        (self.root / ".claude/rules/orbit.md").write_text(router_body + "Tamper.\n" + learned_block, encoding="utf-8")
         diff_tamper = self.cli("install-diff", "--source", str(ROOT))
         self.assertEqual(diff_tamper.returncode, 0, diff_tamper.stderr)
         by_tamper = {item["path"]: item["status"] for item in json.loads(diff_tamper.stdout)["files"]}
         self.assertEqual(by_tamper["AGENTS.md"], "local_only")
-        self.assertEqual(by_tamper[".agents/rules/blueberry.md"], "local_only")
-        self.assertEqual(by_tamper[".claude/rules/blueberry.md"], "local_only")
+        self.assertEqual(by_tamper[".agents/rules/orbit.md"], "local_only")
+        self.assertEqual(by_tamper[".claude/rules/orbit.md"], "local_only")
+
+    def test_migrate_layout_v3_coworkers_to_v4_orbit_lossless_and_claim_guard(self):
+        # Build an isolated disposable v3 Blueberry installation (COWORKERS.md + .coworkers/).
+        with tempfile.TemporaryDirectory(prefix="orbit-v3-mig-") as tmp:
+            v3_root = Path(tmp).resolve()
+            (v3_root / "COWORKERS.md").write_text(
+                "# COWORKERS — project entry point\n\n"
+                "- Workflow: `.coworkers/WORKFLOW.md`\n"
+                "- Shared: `.coworkers/shared/README.md`\n\n"
+                "## Active task index\n\n"
+                "| Added | Task ID | Purpose | State board |\n"
+                "|---|---|---|---|\n"
+                "| 2026-12-10 | active_t | Active task | `.coworkers/tasks/active_t/state.md` |\n",
+                encoding="utf-8",
+            )
+            (v3_root / ".coworkers/shared").mkdir(parents=True)
+            active_claim_shared = (
+                "# Shared coordination\n\n"
+                "<!-- blueberry:claims:start -->\n"
+                "| Claim | Task | Session | Resources | Since | Job |\n"
+                "|---|---|---|---|---|---|\n"
+                "| 0123456789abcdef0123456789abcdef | active_t | executor/e1 | host/a/gpu/0 | 2026-12-10 10:00 | train |\n"
+                "<!-- blueberry:claims:end -->\n"
+            )
+            (v3_root / ".coworkers/shared/README.md").write_text(active_claim_shared, encoding="utf-8")
+            (v3_root / ".coworkers/tasks/active_t/stages").mkdir(parents=True)
+            (v3_root / ".coworkers/tasks/active_t/state.md").write_text(
+                "# Task: active_t\n\n## Current state\n\n"
+                "- Goal: Active goal\n- Mode: cowork\n- State: ready\n- Stage: single_stage\n"
+                "- Planner: planner/p1\n- Next: planner/p1 — run\n- Workspace: (current workspace)\n"
+                "- Records: .coworkers/tasks/active_t/README.md\n\n"
+                "## Decisions\n\n- 2026-12-10 10:00 planner/p1 — keep lossless\n\n"
+                "## Handoffs\n\n- 2026-12-10 10:05 planner/p1 — ready\n",
+                encoding="utf-8",
+            )
+            (v3_root / ".coworkers/tasks/active_t/README.md").write_text("# active_t\n", encoding="utf-8")
+            (v3_root / ".coworkers/tasks/closed_t").mkdir(parents=True)
+            closed_body = (
+                "# Task: closed_t\n\n## Current state\n\n"
+                "- Goal: Historical prose citing .coworkers/tasks/closed_t/runs/r1\n"
+                "- Mode: solo\n- State: done\n- Stage: single_stage\n"
+                "- Owner: solo/s1\n- Next: closed (done)\n- Workspace: (current workspace)\n"
+                "- Records: .coworkers/tasks/closed_t/README.md\n\n"
+                "## Decisions\n\n## Handoffs\n"
+            )
+            (v3_root / ".coworkers/tasks/closed_t/state.md").write_text(closed_body, encoding="utf-8")
+            (v3_root / ".coworkers/tasks/closed_t/README.md").write_text("# closed_t\n", encoding="utf-8")
+            (v3_root / ".coworkers/tasks/README.md").write_text(
+                "# Task workspaces\n\n## Closed task archive\n\n"
+                "| Closed | Task ID | Outcome | Lineage | Summary / verdict | Record |\n"
+                "|---|---|---|---|---|---|\n"
+                "| 2026-12-09 | closed_t | done | - | Done | `.coworkers/tasks/closed_t/README.md` |\n",
+                encoding="utf-8",
+            )
+            (v3_root / ".coworkers/project-profile.md").write_text("# Custom profile\n", encoding="utf-8")
+
+            v3_store = coord.Store(v3_root)
+            # Negative case: active claim blocks migration with exit code 3.
+            with self.assertRaises(coord.CoordinationError) as ctx:
+                v3_store.migrate_layout(apply=False)
+            self.assertEqual(ctx.exception.code, 3)
+
+            # Clear claim and verify --dry-run does not mutate disk.
+            empty_shared = (
+                "# Shared coordination\n\n"
+                "<!-- blueberry:claims:start -->\n"
+                "| Claim | Task | Session | Resources | Since | Job |\n"
+                "|---|---|---|---|---|---|\n"
+                "<!-- blueberry:claims:end -->\n"
+            )
+            (v3_root / ".coworkers/shared/README.md").write_text(empty_shared, encoding="utf-8")
+            dry = v3_store.migrate_layout(apply=False)
+            self.assertFalse(dry["applied"])
+            self.assertEqual(dry["from_version"], "v3")
+            self.assertEqual(dry["to_version"], "v4")
+            self.assertTrue(dry["moved_index"])
+            self.assertTrue(dry["moved_shared"])
+            self.assertFalse((v3_root / "ORBIT.md").exists())
+            self.assertTrue((v3_root / "COWORKERS.md").exists())
+
+            # Apply lossless v3 -> v4 migration.
+            res = v3_store.migrate_layout(apply=True)
+            self.assertTrue(res["applied"])
+            self.assertTrue((v3_root / "ORBIT.md").is_file())
+            self.assertFalse((v3_root / "COWORKERS.md").exists())
+            self.assertIn("# ORBIT", (v3_root / "ORBIT.md").read_text(encoding="utf-8"))
+            self.assertIn(".orbit/tasks/active_t/state.md", (v3_root / "ORBIT.md").read_text(encoding="utf-8"))
+            self.assertIn("<!-- orbit:claims:start -->", (v3_root / ".orbit/shared/README.md").read_text(encoding="utf-8"))
+            self.assertIn(".orbit/tasks/active_t/README.md", (v3_root / ".orbit/tasks/active_t/state.md").read_text(encoding="utf-8"))
+            # Closed task body must remain byte-for-byte intact!
+            self.assertEqual((v3_root / ".orbit/tasks/closed_t/state.md").read_text(encoding="utf-8"), closed_body)
+            self.assertEqual((v3_root / ".orbit/project-profile.md").read_text(encoding="utf-8"), "# Custom profile\n")
+            chk = v3_store.check(check_links=True)
+            self.assertTrue(chk["ok"], chk)
+
+    def test_install_diff_legacy_blueberry_v012_manifest_compat(self):
+        # Simulate a Blueberry v0.1.2 install with legacy toolkit/ source paths, blueberry:router marker, and update-blueberry.
+        with tempfile.TemporaryDirectory(prefix="orbit-v012-compat-") as tmp:
+            old_root = Path(tmp).resolve()
+            old_router = "# Task-local collaboration\nLegacy blueberry router v0.1.2.\n"
+            (old_root / "AGENTS.md").write_text(
+                f"<!-- blueberry:router:start -->\n{old_router}<!-- blueberry:router:end -->\n",
+                encoding="utf-8",
+            )
+            (old_root / ".coworkers/tools/coord_lib").mkdir(parents=True)
+            (old_root / ".coworkers/WORKFLOW.md").write_bytes((ROOT / "orbit/WORKFLOW.md").read_bytes())
+            (old_root / ".coworkers/tools/coord.py").write_text("# old coord v0.1.2\n", encoding="utf-8")
+            (old_root / ".agents/skills/fork-task").mkdir(parents=True)
+            (old_root / ".agents/skills/fork-task/SKILL.md").write_bytes((ROOT / "skills/fork-task/SKILL.md").read_bytes())
+            (old_root / ".agents/skills/update-blueberry").mkdir(parents=True)
+            (old_root / ".agents/skills/update-blueberry/SKILL.md").write_text("# old update-blueberry\n", encoding="utf-8")
+            (old_root / ".agents/skills/task").mkdir(parents=True)
+            (old_root / ".agents/skills/task/SKILL.md").write_text("# local modified task skill\n", encoding="utf-8")
+
+            v1_manifest = {
+                "schema_version": 1,
+                "source_root": "/old/blueberry",
+                "files": {
+                    "AGENTS.md": {
+                        "source": "toolkit/general/system-prompts/project.md",
+                        "sha256": hashlib.sha256(old_router.encode("utf-8")).hexdigest(),
+                        "marker_block": "blueberry:router",
+                    },
+                    ".coworkers/WORKFLOW.md": {
+                        "source": "toolkit/general/WORKFLOW.md",
+                        "sha256": hashlib.sha256((ROOT / "orbit/WORKFLOW.md").read_bytes()).hexdigest(),
+                    },
+                    ".coworkers/tools/coord.py": {
+                        "source": "toolkit/general/tools/coord.py",
+                        "sha256": hashlib.sha256(b"# old coord v0.1.2\n").hexdigest(),
+                    },
+                    ".agents/skills/fork-task/SKILL.md": {
+                        "source": "toolkit/general/skills/fork-task/SKILL.md",
+                        "sha256": hashlib.sha256((ROOT / "skills/fork-task/SKILL.md").read_bytes()).hexdigest(),
+                    },
+                    ".agents/skills/update-blueberry/SKILL.md": {
+                        "source": "toolkit/general/skills/update-blueberry/SKILL.md",
+                        "sha256": hashlib.sha256(b"# old update-blueberry\n").hexdigest(),
+                    },
+                    ".agents/skills/task/SKILL.md": {
+                        "source": "toolkit/specific/agent-specific/antigravity/skills/task/SKILL.md",
+                        "sha256": hashlib.sha256(b"# original task skill\n").hexdigest(),
+                    },
+                },
+            }
+            (old_root / ".coworkers/install-manifest.json").write_text(json.dumps(v1_manifest), encoding="utf-8")
+
+            old_store = coord.Store(old_root)
+            diff = old_store.install_diff(str(ROOT))
+            self.assertTrue(diff["manifest_found"])
+            by_path = {item["path"]: item for item in diff["files"]}
+            # Zero missing_upstream despite toolkit/ -> orbit/ + skills/ moves!
+            self.assertFalse([i for i in diff["files"] if i["status"] == "missing_upstream"], diff["files"])
+            self.assertEqual(by_path["AGENTS.md"]["status"], "upstream_only")
+            self.assertEqual(by_path["AGENTS.md"]["source"], "orbit/system-prompts/project.md")
+            self.assertEqual(by_path[".coworkers/WORKFLOW.md"]["status"], "unchanged")
+            self.assertEqual(by_path[".coworkers/tools/coord.py"]["status"], "upstream_only")
+            self.assertEqual(by_path[".agents/skills/fork-task/SKILL.md"]["status"], "unchanged")
+            self.assertEqual(by_path[".agents/skills/update-blueberry/SKILL.md"]["status"], "upstream_only")
+            self.assertEqual(by_path[".agents/skills/update-blueberry/SKILL.md"]["source"], "skills/update-orbit/SKILL.md")
+            self.assertEqual(by_path[".agents/skills/task/SKILL.md"]["status"], "both_modified")
+            # Uninstalled optional skills are listed in available_skills, never missing_local.
+            avail = {s["name"] for s in diff["available_skills"]}
+            self.assertEqual(avail, {"task-cleaner", "learn-from-target", "dream-reflect"})
+
+            # --write-manifest upgrades cleanly to schema_version 2 with canonical paths.
+            wm = old_store.install_diff(str(ROOT), write_manifest=True)
+            self.assertTrue(wm["manifest_written"])
+            new_manifest = json.loads((old_root / ".orbit/install-manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(new_manifest["schema_version"], 2)
+            self.assertEqual(new_manifest["components"], ["orbit"])
+            self.assertEqual(new_manifest["skills"], ["fork-task", "update-orbit"])
+            self.assertEqual(new_manifest["files"]["AGENTS.md"]["marker_block"], "orbit:router")
+            self.assertEqual(new_manifest["files"]["AGENTS.md"]["source"], "orbit/system-prompts/project.md")
 
 
 if __name__ == "__main__":

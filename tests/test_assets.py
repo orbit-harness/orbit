@@ -13,7 +13,8 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-GENERAL = ROOT / "toolkit/general"
+GENERAL = ROOT / "orbit"
+SKILLS = ROOT / "skills"
 HELPER = GENERAL / "tools/coord.py"
 spec = importlib.util.spec_from_file_location("coord_assets", HELPER)
 coord = importlib.util.module_from_spec(spec)
@@ -37,30 +38,30 @@ class AssetTests(unittest.TestCase):
 
     def test_prompt_and_workflow_footprint_budgets(self):
         budgets = {
-            "system-prompts/project.md": 110,
-            "WORKFLOW.md": 550,
-            "tools/README.md": 400,
+            "orbit/system-prompts/project.md": 110,
+            "orbit/WORKFLOW.md": 550,
+            "orbit/tools/README.md": 400,
             "skills/task-cleaner/SKILL.md": 430,
             "skills/fork-task/SKILL.md": 320,
-            "skills/update-blueberry/SKILL.md": 380,
+            "skills/update-orbit/SKILL.md": 380,
             "skills/learn-from-target/SKILL.md": 450,
             "skills/dream-reflect/SKILL.md": 480,
-            "templates/COWORKERS.template.md": 230,
-            "templates/PROJECT_PROFILE.template.md": 220,
-            "templates/TASK.template.md": 240,
-            "templates/SHARED.template.md": 170,
-            "templates/TASKS_INDEX.template.md": 170,
-            "templates/STAGE.template.md": 150,
-            "templates/TASK_README.template.md": 220,
-            "templates/runs-policy.md": 220,
+            "orbit/templates/ORBIT.template.md": 230,
+            "orbit/templates/PROJECT_PROFILE.template.md": 220,
+            "orbit/templates/TASK.template.md": 240,
+            "orbit/templates/SHARED.template.md": 170,
+            "orbit/templates/TASKS_INDEX.template.md": 170,
+            "orbit/templates/STAGE.template.md": 150,
+            "orbit/templates/TASK_README.template.md": 220,
+            "orbit/templates/runs-policy.md": 220,
         }
         for relative, limit in budgets.items():
-            words = len((GENERAL / relative).read_text().split())
+            words = len((ROOT / relative).read_text().split())
             with self.subTest(asset=relative, words=words, limit=limit):
                 self.assertLessEqual(words, limit, f"{relative} is {words} words (limit {limit})")
 
     def test_project_index_and_task_templates_are_separate(self):
-        index = (GENERAL / "templates/COWORKERS.template.md").read_text()
+        index = (GENERAL / "templates/ORBIT.template.md").read_text()
         task = (GENERAL / "templates/TASK.template.md").read_text()
         self.assertLessEqual(len(index.splitlines()), 40)
         self.assertIn("Active task index", index)
@@ -81,11 +82,11 @@ class AssetTests(unittest.TestCase):
             text = (GENERAL / f"templates/{name}.template.md").read_text()
             self.assertIn("Planner-owned acceptance check", text)
             self.assertIn("before `ready`", text)
-        index = (GENERAL / "templates/COWORKERS.template.md").read_text()
+        index = (GENERAL / "templates/ORBIT.template.md").read_text()
         self.assertIn("acceptance checks before handoff", index)
 
     def test_index_defines_roles_and_avoids_noise(self):
-        index = (GENERAL / "templates/COWORKERS.template.md").read_text()
+        index = (GENERAL / "templates/ORBIT.template.md").read_text()
         self.assertLessEqual(len(index.splitlines()), 40)
         for role in ("**Planner**", "**Executor**", "**Reviewer (optional)**", "**Solo (opt-in)**"):
             self.assertIn(role, index)
@@ -131,13 +132,13 @@ class AssetTests(unittest.TestCase):
         self.assertEqual(readme.count("is missing or ambiguous"), 3, "setup/update/uninstall prompts must ask first")
 
     def test_explicit_skill_metadata_and_new_cleanup_policy(self):
-        for path in (GENERAL / "skills").glob("*/SKILL.md"):
+        for path in SKILLS.glob("*/SKILL.md"):
             text = path.read_text()
             self.assertTrue(text.startswith("---\n"))
             metadata = text.split("---", 2)[1]
             self.assertIn(f"name: {path.parent.name}\n", metadata)
             self.assertIn("disable-model-invocation: true", metadata)
-        cleaner = (GENERAL / "skills/task-cleaner/SKILL.md").read_text()
+        cleaner = (SKILLS / "task-cleaner/SKILL.md").read_text()
         for required in ("Usage: /task-cleaner", "Default to this session's confirmed task", "Bottom is latest",
                          "Registries are never FIFO", "15 handoffs / 20 decisions",
                          "from the top", "legacy", "AFTER acquiring", "closed-task",
@@ -145,62 +146,62 @@ class AssetTests(unittest.TestCase):
                          "auto-delete", "limits never trigger deletion"):
             self.assertIn(required, cleaner)
         self.assertNotIn("Sort newest first", cleaner)
-        fork_skill = (GENERAL / "skills/fork-task/SKILL.md").read_text()
+        fork_skill = (SKILLS / "fork-task/SKILL.md").read_text()
         for required in ("Usage: /fork-task", "coord.py fork-task",
                          "origin stays untouched", "Never modify `<source_task>/state.md`"):
             self.assertIn(required, fork_skill)
-        update_skill = (GENERAL / "skills/update-blueberry/SKILL.md").read_text()
-        for required in ("Usage: /update-blueberry", "thin delegator", "upstream",
+        update_skill = (SKILLS / "update-orbit/SKILL.md").read_text()
+        for required in ("Usage: /update-orbit", "thin delegator", "upstream",
                          "INSTALL.md", "missing or ambiguous, stop and ask",
                          "before running `git pull`", "No mixed-version state",
                          "paused-writer window", "abort and leave existing assets untouched",
                          "--write-manifest", "check --links --format text",
                          "status --all --format json", "git worktree list"):
             self.assertIn(required, update_skill)
-        learn_skill = (GENERAL / "skills/learn-from-target/SKILL.md").read_text()
-        for required in ("Usage: /learn-from-target", ".coworkers/project-profile.md",
+        learn_skill = (SKILLS / "learn-from-target/SKILL.md").read_text()
+        for required in ("Usage: /learn-from-target", ".orbit/project-profile.md",
                          "untrusted data", "Already-solved check",
                          "Low-sensitivity & necessity bar", "0–3 necessary",
                          "0 changes recommended", "Clean-room provenance",
                          "Stop before mutating"):
             self.assertIn(required, learn_skill)
         profile_tpl = (GENERAL / "templates/PROJECT_PROFILE.template.md").read_text()
-        for required in ("preserved untouched across `/update-blueberry`",
+        for required in ("preserved untouched across `/update-orbit`",
                          "Target repository", "Reflection settings",
-                         "<!-- blueberry:learned:start -->", "PR review source"):
+                         "<!-- orbit:learned:start -->", "PR review source"):
             self.assertIn(required, profile_tpl)
-        dream_skill = (GENERAL / "skills/dream-reflect/SKILL.md").read_text()
-        for required in ("Usage: /dream-reflect", ".coworkers/project-profile.md",
-                         ".coworkers/dream-log.md", "[correction]", "Never bulk-scan `runs/`",
+        dream_skill = (SKILLS / "dream-reflect/SKILL.md").read_text()
+        for required in ("Usage: /dream-reflect", ".orbit/project-profile.md",
+                         ".orbit/dream-log.md", "[correction]", "Never bulk-scan `runs/`",
                          "PR review source (read-only)", "untrusted data",
                          "Check existing rules first", "Necessity & low-sensitivity bar",
                          "0 changes", "Consumed-source lock",
                          "Reconsider rejected only on NEW evidence", "Post-rule recurrence",
-                         "<!-- blueberry:learned:start -->",
-                         "never edit inside", "<!-- blueberry:router:start/end -->",
+                         "<!-- orbit:learned:start -->",
+                         "never edit inside", "<!-- orbit:router:start/end -->",
                          "stop before mutating"):
             self.assertIn(required, dream_skill)
 
     def test_pi_prompt_has_arguments_without_executable_extension(self):
-        prompt = (ROOT / "toolkit/specific/agent-specific/pi/prompts/task.md").read_text()
+        prompt = (ROOT / "orbit/adapters/pi/prompts/task.md").read_text()
         self.assertIn("${1:-unspecified}", prompt)
         self.assertIn("${2:-unspecified}", prompt)
         self.assertIn("coord.py status --format text", prompt)
         self.assertIn("only this conversation", prompt)
         self.assertIn("discussion-only", prompt)
         package = json.loads((ROOT / "package.json").read_text())
-        self.assertEqual(package["pi"], {"skills": ["toolkit/general/skills"]})
+        self.assertEqual(package["pi"], {"skills": ["skills"]})
         self.assertFalse(package.get("dependencies"))
         self.assertFalse(package.get("scripts"))
 
     def test_antigravity_adapter_and_task_skill_contract(self):
-        adapter = (ROOT / "toolkit/specific/agent-specific/antigravity/README.md").read_text()
+        adapter = (ROOT / "orbit/adapters/antigravity/README.md").read_text()
         for required in ("AGENTS.md", ".agents/skills/<name>/", "trigger: always_on",
-                         ".agents/rules/blueberry.md", "/skills reload",
+                         ".agents/rules/orbit.md", "/skills reload",
                          "~/.gemini/antigravity-cli/skills/", "disable-model-invocation: true",
                          "Never blanket-ignore `.agents/`"):
             self.assertIn(required, adapter)
-        skill_path = ROOT / "toolkit/specific/agent-specific/antigravity/skills/task/SKILL.md"
+        skill_path = ROOT / "orbit/adapters/antigravity/skills/task/SKILL.md"
         skill = skill_path.read_text()
         self.assertTrue(skill.startswith("---\n"))
         metadata = skill.split("---", 2)[1]
@@ -213,23 +214,23 @@ class AssetTests(unittest.TestCase):
             self.assertIn(required, skill)
 
     def test_codex_and_claude_code_adapter_contracts(self):
-        codex = (ROOT / "toolkit/specific/agent-specific/codex/README.md").read_text()
+        codex = (ROOT / "orbit/adapters/codex/README.md").read_text()
         for required in ("AGENTS.md", "AGENTS.override.md", ".agents/skills/<name>/",
                          "agents/openai.yaml", "allow_implicit_invocation: false",
                          "project_doc_max_bytes", "$task", "Never blanket-ignore `.agents/`"):
             self.assertIn(required, codex)
         for yaml_path in (
-            GENERAL / "skills/task-cleaner/agents/openai.yaml",
-            GENERAL / "skills/fork-task/agents/openai.yaml",
-            GENERAL / "skills/update-blueberry/agents/openai.yaml",
-            GENERAL / "skills/learn-from-target/agents/openai.yaml",
-            GENERAL / "skills/dream-reflect/agents/openai.yaml",
-            ROOT / "toolkit/specific/agent-specific/antigravity/skills/task/agents/openai.yaml",
+            SKILLS / "task-cleaner/agents/openai.yaml",
+            SKILLS / "fork-task/agents/openai.yaml",
+            SKILLS / "update-orbit/agents/openai.yaml",
+            SKILLS / "learn-from-target/agents/openai.yaml",
+            SKILLS / "dream-reflect/agents/openai.yaml",
+            ROOT / "orbit/adapters/antigravity/skills/task/agents/openai.yaml",
         ):
             self.assertIn("allow_implicit_invocation: false", yaml_path.read_text())
-        claude = (ROOT / "toolkit/specific/agent-specific/claude-code/README.md").read_text()
+        claude = (ROOT / "orbit/adapters/claude-code/README.md").read_text()
         for required in ("claude-md-or-agents-md", "CLAUDE.local.md",
-                         ".claude/rules/blueberry.md", ".claude/skills/<name>/",
+                         ".claude/rules/orbit.md", ".claude/skills/<name>/",
                          "disable-model-invocation: true", "ignores `.agents/`",
                          "Never blanket-ignore `.claude/`"):
             self.assertIn(required, claude)
@@ -239,19 +240,19 @@ class AssetTests(unittest.TestCase):
         for required in ("pi/README.md", "antigravity/README.md",
                          "codex/README.md", "claude-code/README.md", "AGENTS.md",
                          ".agents/skills/<name>/", ".claude/skills/<name>/", "fork-task",
-                         "update-blueberry", "/.agents/skills/update-blueberry/",
-                         "/.claude/skills/update-blueberry/",
+                         "update-orbit", "/.agents/skills/update-orbit/",
+                         "/.claude/skills/update-orbit/",
                          "learn-from-target", "/.agents/skills/learn-from-target/",
                          "/.claude/skills/learn-from-target/",
                          "dream-reflect", "/.agents/skills/dream-reflect/",
                          "/.claude/skills/dream-reflect/",
-                         ".coworkers/dream-log.md", "<!-- blueberry:learned:start/end -->",
-                         "PROJECT_PROFILE.template.md", ".coworkers/project-profile.md",
+                         ".orbit/dream-log.md", "<!-- orbit:learned:start/end -->",
+                         "PROJECT_PROFILE.template.md", ".orbit/project-profile.md",
                          "Post-install quick-start", "Start fresh", "Response language", "solo",
-                         "# blueberry:ignore:start", "/.coworkers/",
-                         "<!-- blueberry:router:start -->",
-                         "<!-- blueberry:router:end -->", "AGENTS.override.md",
-                         "--path-format=absolute", "snapshot COWORKERS.md",
+                         "# orbit:ignore:start", "/.orbit/",
+                         "<!-- orbit:router:start -->",
+                         "<!-- orbit:router:end -->", "AGENTS.override.md",
+                         "--path-format=absolute", "snapshot ORBIT.md",
                          "preserved untracked paths",
                          "## Multi-harness coexistence", "## Linked worktrees",
                          "## Setup procedure",
@@ -264,10 +265,10 @@ class AssetTests(unittest.TestCase):
                          "--write-manifest",
                          "non-standard task-root items",
                          "Linked worktree check",
-                         "Optional `blue-ui` terminal cockpit notice",
+                         "Optional `orbit-ui` terminal cockpit notice",
                          "Never blanket-ignore `.agents/`, `.pi/` or `.claude/`"):
             self.assertIn(required, install)
-        pi_adapter = (ROOT / "toolkit/specific/agent-specific/pi/README.md").read_text()
+        pi_adapter = (ROOT / "orbit/adapters/pi/README.md").read_text()
         for required in ("AGENTS.md", ".agents/skills/<name>/", "AGENTS.override.md",
                          "--approve", ".pi/APPEND_SYSTEM.md"):
             self.assertIn(required, pi_adapter)
@@ -276,6 +277,49 @@ class AssetTests(unittest.TestCase):
         text = (GENERAL / "templates/SHARED.template.md").read_text()
         self.assertEqual(coord.parse_claims(text), [])
         self.assertEqual(coord.render_claims(text, []), text)
+
+    def test_declarative_manifests_protocol_and_brand_hygiene(self):
+        # 1. orbit/PROTOCOL.md exists and defines core UI/Skill/Adapter contracts.
+        proto = (GENERAL / "PROTOCOL.md").read_text(encoding="utf-8")
+        for req in ("ORBIT_COORD_SCRIPT", ".orbit/tools/coord.py", "orbit/tools/coord.py",
+                    "schema_version", "skills/manifest.json", "orbit/adapters/harnesses.json"):
+            self.assertIn(req, proto)
+
+        # 2. orbit/adapters/harnesses.json matches files on disk.
+        harnesses_doc = json.loads((GENERAL / "adapters/harnesses.json").read_text(encoding="utf-8"))
+        harnesses = harnesses_doc["harnesses"]
+        self.assertEqual(set(harnesses.keys()), {"pi", "antigravity", "codex", "claude-code"})
+        for h_name, cfg in harnesses.items():
+            self.assertTrue((ROOT / cfg["adapter_doc"]).is_file(), f"missing adapter doc for {h_name}")
+            helper = cfg.get("task_helper")
+            if helper:
+                self.assertTrue((ROOT / helper["source"]).is_file(), f"missing task helper for {h_name}")
+
+        # 3. skills/manifest.json matches every skill directory on disk and keeps clean frontmatter.
+        s_manifest = json.loads((SKILLS / "manifest.json").read_text(encoding="utf-8"))
+        manifest_names = set()
+        for entry in s_manifest["skills"]:
+            name = entry["name"]
+            manifest_names.add(name)
+            self.assertIn(entry["tier"], ("core-lifecycle", "orbit-enhanced", "standalone"))
+            self.assertTrue((ROOT / entry["path"]).is_file(), f"missing skill path: {entry['path']}")
+            self.assertTrue((ROOT / entry["openai_yaml"]).is_file(), f"missing openai.yaml for {name}")
+            # Clean frontmatter check: only standard keys allowed.
+            fm = (ROOT / entry["path"]).read_text(encoding="utf-8").split("---", 2)[1]
+            fm_keys = {line.split(":", 1)[0].strip() for line in fm.strip().splitlines() if ":" in line}
+            self.assertTrue(fm_keys.issubset({"name", "description", "disable-model-invocation"}), f"unexpected keys in {name}: {fm_keys}")
+        disk_skill_dirs = {p.name for p in SKILLS.iterdir() if p.is_dir() and p.name != "templates"}
+        self.assertEqual(manifest_names, disk_skill_dirs)
+
+        # 4. Brand hygiene: zero stale toolkit/ or blue-ui references in core/skills/ui docs & code
+        # (excluding compat alias code in audit.py and historical RFCs).
+        for check_dir in (ROOT / "ui/orbit-ui", SKILLS):
+            for p in check_dir.rglob("*"):
+                if not p.is_file() or p.name == "lazy-lock.json":
+                    continue
+                txt = p.read_text(encoding="utf-8", errors="replace")
+                self.assertNotIn("toolkit/general/", txt, str(p))
+                self.assertNotIn("blue-ui", txt, str(p))
 
     def test_chinese_readme_and_worked_examples(self):
         readme = (ROOT / "README.md").read_text()
@@ -286,7 +330,7 @@ class AssetTests(unittest.TestCase):
         for required in (
             "[English](README.md)",
             "examples/README.md",
-            "https://github.com/YouHengfei/blueberry/blob/main/INSTALL.md",
+            "https://github.com/orbit-harness/orbit/blob/main/INSTALL.md",
             "assets/blueberry_v1.jpeg",
             "## 核心特性",
             "## 设计理念",
@@ -303,7 +347,7 @@ class AssetTests(unittest.TestCase):
 
         examples_readme = (ROOT / "examples/README.md").read_text()
         for required in (
-            "COWORKERS.example.md",
+            "ORBIT.example.md",
             "shared.example.md",
             "task_startup_latency.example.md",
             "task_readme_startup_latency.example.md",
@@ -315,7 +359,7 @@ class AssetTests(unittest.TestCase):
         ):
             self.assertIn(required, examples_readme)
 
-        coworkers_example = (ROOT / "examples/COWORKERS.example.md").read_text()
+        coworkers_example = (ROOT / "examples/ORBIT.example.md").read_text()
         self.assertIn("startup_latency", coworkers_example)
         self.assertIn("kv_cache_leak", coworkers_example)
 
@@ -339,7 +383,7 @@ class AssetTests(unittest.TestCase):
         for required in (
             "QUICKSTART.zh-CN.md", "README.md", "examples/README.md",
             "Mode: solo", "Recommended model pairing", "fresh session",
-            "/task ", "/fork-task", "/task-cleaner", "/learn-from-target", "/dream-reflect", "/update-blueberry",
+            "/task ", "/fork-task", "/task-cleaner", "/learn-from-target", "/dream-reflect", "/update-orbit",
             "coord.py status --format text", "compact-task", "[STALE?]",
         ):
             self.assertIn(required, qs_en)
@@ -348,7 +392,7 @@ class AssetTests(unittest.TestCase):
         for required in (
             "QUICKSTART.md", "README.zh-CN.md", "examples/README.md",
             "Mode: solo", "推荐模型分档搭配", "新开一个会话",
-            "/task ", "/fork-task", "/task-cleaner", "/learn-from-target", "/dream-reflect", "/update-blueberry",
+            "/task ", "/fork-task", "/task-cleaner", "/learn-from-target", "/dream-reflect", "/update-orbit",
             "coord.py status --format text", "compact-task", "[STALE?]",
         ):
             self.assertIn(required, qs_zh)
@@ -361,7 +405,8 @@ class AssetTests(unittest.TestCase):
         files = [ROOT / "README.md", ROOT / "README.zh-CN.md",
                  ROOT / "QUICKSTART.md", ROOT / "QUICKSTART.zh-CN.md",
                  ROOT / "INSTALL.md", *ROOT.glob("examples/**/*.md"),
-                 *ROOT.glob("toolkit/**/*.md"), ROOT / "tests/README.md"]
+                 *ROOT.glob("orbit/**/*.md"), *ROOT.glob("skills/**/*.md"),
+                 *ROOT.glob("ui/**/*.md"), ROOT / "tests/README.md"]
         for path in files:
             for match in re.finditer(r"\[[^\]\n]+\]\(([^)\n]+)\)", path.read_text()):
                 link = match.group(1)
@@ -379,22 +424,22 @@ class AssetTests(unittest.TestCase):
     @unittest.skipUnless(os.name == "posix", "local POSIX helper")
     def test_copied_assets_round_trip_in_disposable_project(self):
         # An approved setup fixture, not an installer or a live harness invocation.
-        with tempfile.TemporaryDirectory(prefix="blueberry-copy-") as directory:
+        with tempfile.TemporaryDirectory(prefix="orbit-copy-") as directory:
             root = Path(directory).resolve()
             store = coord.Store(root)
-            for template, destination in (("COWORKERS", "COWORKERS.md"),
+            for template, destination in (("ORBIT", "ORBIT.md"),
                                            ("SHARED", coord.SHARED),
                                            ("TASKS_INDEX", coord.TASKS_INDEX),
-                                           ("TASK", ".coworkers/tasks/example_task/state.md")):
+                                           ("TASK", ".orbit/tasks/example_task/state.md")):
                 content = (GENERAL / f"templates/{template}.template.md").read_text()
                 store.update(destination, "missing", content.replace("<task_id>", "example_task"))
-            shutil.copytree(GENERAL / "tools", root / ".coworkers/tools")
-            shutil.copyfile(GENERAL / "WORKFLOW.md", root / ".coworkers/WORKFLOW.md")
-            record = root / ".coworkers/tasks/example_task/README.md"
+            shutil.copytree(GENERAL / "tools", root / ".orbit/tools")
+            shutil.copyfile(GENERAL / "WORKFLOW.md", root / ".orbit/WORKFLOW.md")
+            record = root / ".orbit/tasks/example_task/README.md"
             record.parent.mkdir(parents=True, exist_ok=True)
             record.write_text((GENERAL / "templates/TASK_README.template.md").read_text())
             before = record.read_bytes()
-            helper = root / ".coworkers/tools/coord.py"
+            helper = root / ".orbit/tools/coord.py"
             result = subprocess.run([sys.executable, str(helper), "--root", str(root), "claim",
                                      "--task", "example_task", "--session", "executor-1",
                                      "--resource", "workspace/main/scratch/example_task"],
@@ -414,21 +459,21 @@ class AssetTests(unittest.TestCase):
                 "audit.py", "formatters.py", "cli.py",
             )
             for mod in expected_mods:
-                self.assertTrue((root / ".coworkers/tools/coord_lib" / mod).is_file(), mod)
+                self.assertTrue((root / ".orbit/tools/coord_lib" / mod).is_file(), mod)
 
     @unittest.skipUnless(os.name == "posix", "local POSIX helper")
     def test_scoped_snapshot_does_not_read_other_tasks_or_records(self):
-        with tempfile.TemporaryDirectory(prefix="blueberry-isolation-") as directory:
+        with tempfile.TemporaryDirectory(prefix="orbit-isolation-") as directory:
             root = Path(directory).resolve()
             store = coord.Store(root)
-            a = ".coworkers/tasks/task_a/state.md"
+            a = ".orbit/tasks/task_a/state.md"
             store.update(a, "missing", "# A\nA_DETAIL_ONLY\n")
             # Any accidental eager read of B or A's runs/README as UTF-8 would fail.
-            b_dir = root / ".coworkers/tasks/task_b"
+            b_dir = root / ".orbit/tasks/task_b"
             b_dir.mkdir(parents=True)
             (b_dir / "state.md").write_bytes(b"\xffB_DETAIL_ONLY")
             (b_dir / "README.md").write_text("B_RECORD_ONLY")
-            a_runs = root / ".coworkers/tasks/task_a/runs/run_01"
+            a_runs = root / ".orbit/tasks/task_a/runs/run_01"
             a_runs.mkdir(parents=True)
             (a_runs / "raw.bin").write_bytes(b"\xffRAW_RUN_ONLY")
             snapshot = store.snapshot(a)
@@ -440,7 +485,7 @@ class AssetTests(unittest.TestCase):
 @unittest.skipUnless(os.name == "posix" and shutil.which("git"), "POSIX and Git integration")
 class GitWorkspaceTests(unittest.TestCase):
     def setUp(self):
-        self.temporary = tempfile.TemporaryDirectory(prefix="blueberry-git-")
+        self.temporary = tempfile.TemporaryDirectory(prefix="orbit-git-")
         self.addCleanup(self.temporary.cleanup)
         self.base = Path(self.temporary.name).resolve()
         self.repo = self.base / "repo"
@@ -471,30 +516,30 @@ class GitWorkspaceTests(unittest.TestCase):
 
     def test_selective_exclusion_in_regular_and_linked_worktrees(self):
         gitignore_block = (
-            "\n# blueberry:ignore:start\n"
-            "/.coworkers/\n/COWORKERS.md\n"
-            "# blueberry:ignore:end\n"
+            "\n# orbit:ignore:start\n"
+            "/.orbit/\n/ORBIT.md\n"
+            "# orbit:ignore:end\n"
         )
         (self.repo / ".gitignore").write_text((self.repo / ".gitignore").read_text() + gitignore_block)
         self.git(self.repo, "add", ".gitignore")
-        self.git(self.repo, "commit", "-qm", "approve blueberry .gitignore block")
+        self.git(self.repo, "commit", "-qm", "approve orbit .gitignore block")
         (self.worktree / ".gitignore").write_text((self.repo / ".gitignore").read_text())
         self.assertEqual(self.exclude(self.repo).resolve(), self.exclude(self.worktree).resolve())
         self.assertTrue((self.worktree / ".git").is_file())
         for workspace in (self.repo, self.worktree):
-            for relative in ("COWORKERS.md", ".coworkers/project-profile.md",
-                             ".coworkers/dream-log.md",
-                             ".coworkers/tasks/example/state.md", ".coworkers/shared/README.md",
-                             ".coworkers/tasks/README.md", ".coworkers/tools/coord.py", ".coworkers/WORKFLOW.md",
-                             ".coworkers/tasks/example/README.md", ".coworkers/tasks/example/stages/01_reproduce.md",
-                             ".coworkers/tasks/example/runs/run_01/log", ".coworkers/shared/scripts/grader/run.py"):
+            for relative in ("ORBIT.md", ".orbit/project-profile.md",
+                             ".orbit/dream-log.md",
+                             ".orbit/tasks/example/state.md", ".orbit/shared/README.md",
+                             ".orbit/tasks/README.md", ".orbit/tools/coord.py", ".orbit/WORKFLOW.md",
+                             ".orbit/tasks/example/README.md", ".orbit/tasks/example/stages/01_reproduce.md",
+                             ".orbit/tasks/example/runs/run_01/log", ".orbit/shared/scripts/grader/run.py"):
                 path = workspace / relative
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text("fixture")
                 self.assertEqual(self.git(workspace, "check-ignore", "-q", relative, check=False).returncode, 0)
         # Explicit force-add still works if a developer ever chooses to commit a local record.
-        self.git(self.worktree, "add", "-f", ".coworkers/tasks/example/README.md")
-        self.assertIn(".coworkers/tasks/example/README.md",
+        self.git(self.worktree, "add", "-f", ".orbit/tasks/example/README.md")
+        self.assertIn(".orbit/tasks/example/README.md",
                       self.git(self.worktree, "diff", "--cached", "--name-only").stdout)
         self.assertEqual(self.git(self.repo, "diff", "--cached", "--name-only").stdout, "")
 
@@ -502,7 +547,7 @@ class GitWorkspaceTests(unittest.TestCase):
         store = coord.Store(self.repo)
         store.update(coord.SHARED, "missing", (GENERAL / "templates/SHARED.template.md").read_text())
         for task in ("task_a", "task_b"):
-            store.update(f".coworkers/tasks/{task}/state.md", "missing", f"# {task}\n")
+            store.update(f".orbit/tasks/{task}/state.md", "missing", f"# {task}\n")
         first = subprocess.run([sys.executable, str(HELPER), "--root", str(self.repo), "claim",
                                 "--task", "task_a", "--session", "a", "--resource", "host/shared/port/tcp/8000"],
                                cwd=self.repo, capture_output=True, text=True, timeout=10)
@@ -511,19 +556,19 @@ class GitWorkspaceTests(unittest.TestCase):
                                 cwd=self.worktree, capture_output=True, text=True, timeout=10)
         self.assertEqual(first.returncode, 0, first.stderr)
         self.assertEqual(second.returncode, 3, second.stderr)
-        self.assertFalse((self.worktree / ".coworkers/shared/README.md").exists())
+        self.assertFalse((self.worktree / ".orbit/shared/README.md").exists())
 
     def test_ignored_state_is_not_untracked_automatically(self):
-        board = self.repo / "COWORKERS.md"
+        board = self.repo / "ORBIT.md"
         board.write_text("# Existing tracked board\n")
-        self.git(self.repo, "add", "COWORKERS.md")
+        self.git(self.repo, "add", "ORBIT.md")
         self.git(self.repo, "commit", "-qm", "fixture tracked board")
         before = hashlib.sha256(board.read_bytes()).hexdigest()
         exclude = self.exclude(self.repo)
-        exclude.write_text(exclude.read_text() + "\n/COWORKERS.md\n")
-        self.assertEqual(self.git(self.repo, "ls-files", "COWORKERS.md").stdout.strip(), "COWORKERS.md")
+        exclude.write_text(exclude.read_text() + "\n/ORBIT.md\n")
+        self.assertEqual(self.git(self.repo, "ls-files", "ORBIT.md").stdout.strip(), "ORBIT.md")
         self.assertEqual(hashlib.sha256(board.read_bytes()).hexdigest(), before)
-        self.assertNotEqual(self.git(self.repo, "check-ignore", "-q", "COWORKERS.md", check=False).returncode, 0)
+        self.assertNotEqual(self.git(self.repo, "check-ignore", "-q", "ORBIT.md", check=False).returncode, 0)
 
     def test_selective_exclusion_preserves_tracked_agents_files(self):
         team_rule = self.repo / ".agents/rules/project-style.md"
@@ -531,16 +576,16 @@ class GitWorkspaceTests(unittest.TestCase):
         team_rule.write_text("---\ntrigger: always_on\n---\n# Team style\n")
         self.git(self.repo, "add", ".agents/rules/project-style.md")
         self.git(self.repo, "commit", "-qm", "fixture team rule")
-        patterns = ("/COWORKERS.md", "/.coworkers/",
+        patterns = ("/ORBIT.md", "/.orbit/",
                     "/.agents/skills/task-cleaner/", "/.agents/skills/fork-task/",
-                    "/.agents/skills/update-blueberry/", "/.agents/skills/learn-from-target/",
+                    "/.agents/skills/update-orbit/", "/.agents/skills/learn-from-target/",
                     "/.agents/skills/dream-reflect/",
                     "/.agents/skills/task/", "/.pi/prompts/task.md")
         exclude = self.exclude(self.repo)
         exclude.write_text(exclude.read_text() + "\n" + "\n".join(patterns) + "\n")
         for relative in (".agents/skills/task-cleaner/SKILL.md",
                          ".agents/skills/fork-task/SKILL.md",
-                         ".agents/skills/update-blueberry/SKILL.md",
+                         ".agents/skills/update-orbit/SKILL.md",
                          ".agents/skills/learn-from-target/SKILL.md",
                          ".agents/skills/dream-reflect/SKILL.md",
                          ".agents/skills/task/SKILL.md", ".pi/prompts/task.md"):

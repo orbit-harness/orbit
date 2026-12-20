@@ -53,8 +53,8 @@ python3 scripts/bench_startup.py --device 0 --runs 3
 
 | Artifact / real workspace | Retained or removed | Provenance / checksum | Purpose |
 |---|---|---|---|
-| `.coworkers/tasks/startup_latency/runs/run_001/profile.txt` | Intentionally removed (after summary) | `4b10e9c` baseline profile | Superseded by summary above |
-| `.coworkers/tasks/startup_latency/runs/run_002/bench.log` | Retained (protected in `shared/README.md`) | `8c41f2a`, 3-run GPU 0 log | PR review evidence |
+| `.orbit/tasks/startup_latency/runs/run_001/profile.txt` | Intentionally removed (after summary) | `4b10e9c` baseline profile | Superseded by summary above |
+| `.orbit/tasks/startup_latency/runs/run_002/bench.log` | Retained (protected in `shared/README.md`) | `8c41f2a`, 3-run GPU 0 log | PR review evidence |
 
 ## Limitations and follow-up
 

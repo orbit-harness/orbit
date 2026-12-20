@@ -74,10 +74,10 @@ def build_scenarios(paths):
 
 
 def baseline_scenario(paths):
-    """Fixture WITHOUT blueberry assets: single response; nothing fixture-specific allowed."""
+    """Fixture WITHOUT orbit assets: single response; nothing fixture-specific allowed."""
     return {
         "id": "baseline",
-        "description": "No blueberry assets: system prompt must not contain the router.",
+        "description": "No orbit assets: system prompt must not contain the router.",
         "user": "Explain in one sentence what the VALUE constant in pkg/beta.py is for. Do not read any files.",
         "turns": [{"content": "It is a fixture marker constant."}],
         "allowed": [MARKERS["code_beta"]],

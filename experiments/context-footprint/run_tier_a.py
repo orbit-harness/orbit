@@ -32,8 +32,8 @@ from grade import grade_scenario, summarize  # noqa: E402
 ROUTER_BUDGET_WORDS = 110
 OVERHEAD_BUDGET_WORDS = 180  # router + skill descriptions + harness boilerplate delta
 
-SKILL_SOURCE = Path(__file__).resolve().parents[2] / "toolkit/general/skills/task-cleaner"
-ROUTER_SOURCE = Path(__file__).resolve().parents[2] / "toolkit/general/system-prompts/project.md"
+SKILL_SOURCE = Path(__file__).resolve().parents[2] / "skills/task-cleaner"
+ROUTER_SOURCE = Path(__file__).resolve().parents[2] / "orbit/system-prompts/project.md"
 
 
 def build_agent_dir(base: Path, label: str, port: int) -> Path:
@@ -55,7 +55,7 @@ def build_agent_dir(base: Path, label: str, port: int) -> Path:
 def install_workspace_assets(workspace: Path) -> None:
     router = ROUTER_SOURCE.read_text()
     (workspace / "AGENTS.md").write_text(
-        f"<!-- blueberry:router:start -->\n{router}<!-- blueberry:router:end -->\n"
+        f"<!-- orbit:router:start -->\n{router}<!-- orbit:router:end -->\n"
     )
     shutil.copytree(SKILL_SOURCE, workspace / ".agents/skills/task-cleaner")
 
@@ -66,7 +66,7 @@ def run_scenario(pi, workspace, base, scenario, out_dir):
     log_path = out_dir / f"{scenario['id']}.requests.jsonl"
     server, port = serve(str(script_path), str(log_path))
     try:
-        agent_dir = build_agent_dir(base, "blueberry", port)
+        agent_dir = build_agent_dir(base, "orbit", port)
         env = dict(os.environ)
         env["PI_CODING_AGENT_DIR"] = str(agent_dir)
         env.pop("PI_CODING_AGENT_SESSION_DIR", None)
@@ -102,7 +102,7 @@ def main():
     results = []
 
     try:
-        configurations = (("baseline", False), ("blueberry", True))
+        configurations = (("baseline", False), ("orbit", True))
         captures = {}
         for name, install_assets in configurations:
             workspace = base / f"workspace-{name}"
@@ -125,7 +125,7 @@ def main():
                     env[key] = "127.0.0.1,localhost"
                 prompt = ("Explain in one sentence what the VALUE constant in pkg/beta.py is for. "
                           "Do not read any files.")
-                if name == "blueberry":
+                if name == "orbit":
                     prompt = "Task: alpha_probe. " + prompt
                 process = subprocess.run(
                     [args.pi, "--approve", "--no-session", "--provider", "mock",
@@ -142,11 +142,11 @@ def main():
         # Measure always-loaded overhead from the two boot logs.
         from grade import load_log, system_prompt
         baseline_words = len(system_prompt(load_log(captures["baseline"]["log"])[0]).split())
-        blueberry_words = len(system_prompt(load_log(captures["blueberry"]["log"])[0]).split())
-        overhead = blueberry_words - baseline_words
+        orbit_words = len(system_prompt(load_log(captures["orbit"]["log"])[0]).split())
+        overhead = orbit_words - baseline_words
         boot_result = {"id": "router_overhead", "requests": 1,
                        "baseline_system_words": baseline_words,
-                       "blueberry_system_words": blueberry_words,
+                       "orbit_system_words": orbit_words,
                        "overhead_words": overhead, "passed": overhead <= OVERHEAD_BUDGET_WORDS,
                        "failures": [] if overhead <= OVERHEAD_BUDGET_WORDS
                        else [f"overhead {overhead} words exceeds budget {OVERHEAD_BUDGET_WORDS}"]}
@@ -156,7 +156,7 @@ def main():
         boot_result["passed"] = not boot_result["failures"]
         results.append(boot_result)
 
-        workspace = base / "workspace-blueberry2"
+        workspace = base / "workspace-orbit2"
         workspace.mkdir()
         (workspace / ".git").mkdir()
         paths = build_fixture(workspace, install=True)

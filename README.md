@@ -1,4 +1,4 @@
-# blueberry
+# orbit
 
 [English](README.md) | [简体中文](README.zh-CN.md) | [Quick Start](QUICKSTART.md) | [Examples](examples/README.md)
 
@@ -9,15 +9,15 @@ faster, lower-cost Executors collaborate across harnesses over minimal, on-deman
 context—it ships as reusable prompts, explicit skills, and a zero-daemon CLI rather than
 another agent runtime.
 
-![blueberry architecture overview](assets/blueberry_v1.jpeg)
+![orbit architecture overview](assets/blueberry_v1.jpeg)
 
 ## Features
 
 - **Task-centric co-located workspaces:** Every task lives in one folder
-  (`.coworkers/tasks/<id>/`) containing its human overview & deliverable manifest
+  (`.orbit/tasks/<id>/`) containing its human overview & deliverable manifest
   (`README.md`), live board (`state.md`), optional stage plans/reviews (`stages/`), and
   run scripts/traces/logs (`runs/`)—while cross-task claims and reusable eval
-  harnesses/baselines live cleanly in `.coworkers/shared/`.
+  harnesses/baselines live cleanly in `.orbit/shared/`.
 - **Cowork (default) & Solo modes:** Coordinate `Planner ↔ Executor (+ Reviewer)` across
   multiple sessions/harnesses, or opt into `Solo` mode when one session owns a task
   end-to-end on its own traceable board.
@@ -36,22 +36,22 @@ another agent runtime.
   (`status`, `init-task`, `handoff`, `decide`, `compact-task`, `close-task`,
   `migrate-layout`) providing atomic updates, board-size warnings, and exclusive
   GPU/port/workspace claims with advisory `--pid`/`--ttl` stale hints.
-- **Explicit lifecycle, cleanup, synthesis, reflection & update skills (`/task`, `/fork-task`, `/task-cleaner`, `/learn-from-target`, `/dream-reflect`, `/update-blueberry`):** Bind
+- **Explicit lifecycle, cleanup, synthesis, reflection & update skills (`/task`, `/fork-task`, `/task-cleaner`, `/learn-from-target`, `/dream-reflect`, `/update-orbit`):** Bind
   any session to one task without loading unrelated boards, branch parallel tracks cleanly
-  without touching the origin task, archive closed tasks in `.coworkers/tasks/README.md`,
+  without touching the origin task, archive closed tasks in `.orbit/tasks/README.md`,
   clean `runs/` scratch explicitly while protecting registered `shared/` baselines,
-  synthesize external skills/repos against your local `.coworkers/project-profile.md`,
+  synthesize external skills/repos against your local `.orbit/project-profile.md`,
   reflect on task corrections & PR reviews with a provenance ledger, and update
   installations without copy-pasting prompts.
-- **Optional isolated Neovim cockpit (`blue-ui`):** Inspect multiple tasks, rendered
+- **Optional isolated Neovim cockpit (`orbit-ui`):** Inspect multiple tasks, rendered
   `state.md` / `stages/*.md`, live `runs/*.log` tails, and side-by-side Git diffs over SSH
   in either a plain terminal or a `tmux >= 3.2` popup—completely sandboxed via
-  `NVIM_APPNAME=blue` with zero impact on your personal Neovim config or adopting repos.
+  `NVIM_APPNAME=orbit` with zero impact on your personal Neovim config or adopting repos.
 
 ## Design philosophy
 
 - **Low contextual aggressiveness:** Keep a tiny always-on router (`≤110` words) and load
-  only `COWORKERS.md`, `tasks/<id>/state.md`, and the active stage on entry—reading
+  only `ORBIT.md`, `tasks/<id>/state.md`, and the active stage on entry—reading
   specific `runs/`, prior stages, `history.md`, or `shared/` files on demand when needed,
   never bulk-loading every board, stage, or raw log into every request.
 - **Human-in-the-loop at real gates:** Ask on ambiguity, scope/risk changes, ownership
@@ -70,7 +70,7 @@ explicit merge → validation. Do not infer permanent rules silently.
 
 Heavy multi-agent frameworks often inject thousands of words of role manuals, historical
 logs, and sibling task state into every turn—inflating token spend, degrading KV/prompt-cache
-hit rates, and causing cross-task context rot. `blueberry` enforces **minimal entry loading +
+hit rates, and causing cross-task context rot. `orbit` enforces **minimal entry loading +
 targeted on-demand reads** and verifies payload assembly mechanically in
 [experiments/context-footprint](experiments/context-footprint/README.md):
 
@@ -87,8 +87,8 @@ targeted on-demand reads** and verifies payload assembly mechanically in
 ```text
 AGENTS.md                            # Shared router entry point (marked additive merge)
 .agents/skills/<name>/SKILL.md       # Shared explicit skills (Pi + Antigravity + Codex)
-COWORKERS.md                         # Small project entry point & Active Task Index
-.coworkers/
+ORBIT.md                         # Small project entry point & Active Task Index
+.orbit/
   WORKFLOW.md                        # On-demand workflow/user guide
   project-profile.md                 # Local repo profile customizing generic skills (preserved on update)
   dream-log.md                       # Optional Reflection Provenance Ledger created by /dream-reflect
@@ -109,30 +109,30 @@ COWORKERS.md                         # Small project entry point & Active Task I
   .locks/                            # Hidden persistent helper flock files
 ```
 
-Adoption claims no existing project directory; everything generated by `blueberry` lives
-inside `COWORKERS.md` and `.coworkers/`. Preserve existing evidence paths instead of
+Adoption claims no existing project directory; everything generated by `orbit` lives
+inside `ORBIT.md` and `.orbit/`. Preserve existing evidence paths instead of
 moving them for aesthetics. Across worktrees, share one canonical coordination root.
 
 ## Supported harnesses
 
 Pi, Antigravity and Codex share `AGENTS.md` and `.agents/skills/`; Claude Code shares
-`AGENTS.md` when no `CLAUDE.md` exists (otherwise uses `.claude/rules/blueberry.md`) and
+`AGENTS.md` when no `CLAUDE.md` exists (otherwise uses `.claude/rules/orbit.md`) and
 uses `.claude/skills/`. Full rules and lifecycle steps live in [INSTALL.md](INSTALL.md)
-and [harness notes](toolkit/specific/agent-specific/README.md):
+and [harness notes](orbit/adapters/README.md):
 
 | Harness | Router entry point | Skills | Optional `/task` | Adapter |
 |---|---|---|---|---|
-| **Pi (`1.6.x`)** | `AGENTS.md` (marked merge) | `.agents/skills/<name>/` | `.pi/prompts/task.md` (`/task`) | [pi/README.md](toolkit/specific/agent-specific/pi/README.md) |
-| **Antigravity (`1.5.x`)** | `AGENTS.md` (marked merge) | `.agents/skills/<name>/` | `.agents/skills/task/` (`/task`) | [antigravity/README.md](toolkit/specific/agent-specific/antigravity/README.md) |
-| **Codex CLI** | `AGENTS.md` (marked merge) | `.agents/skills/<name>/` (`openai.yaml`) | `.agents/skills/task/` (`$task`) | [codex/README.md](toolkit/specific/agent-specific/codex/README.md) |
-| **Claude Code (`v2.1.277+`)** | `AGENTS.md` or `.claude/rules/blueberry.md` | `.claude/skills/<name>/` | `.claude/skills/task/SKILL.md` (`/task`) | [claude-code/README.md](toolkit/specific/agent-specific/claude-code/README.md) |
-| **Other harnesses** | Verify official docs first | Verify explicit discovery | Optional | [agent-specific/README.md](toolkit/specific/agent-specific/README.md) |
+| **Pi (`1.6.x`)** | `AGENTS.md` (marked merge) | `.agents/skills/<name>/` | `.pi/prompts/task.md` (`/task`) | [pi/README.md](orbit/adapters/pi/README.md) |
+| **Antigravity (`1.5.x`)** | `AGENTS.md` (marked merge) | `.agents/skills/<name>/` | `.agents/skills/task/` (`/task`) | [antigravity/README.md](orbit/adapters/antigravity/README.md) |
+| **Codex CLI** | `AGENTS.md` (marked merge) | `.agents/skills/<name>/` (`openai.yaml`) | `.agents/skills/task/` (`$task`) | [codex/README.md](orbit/adapters/codex/README.md) |
+| **Claude Code (`v2.1.277+`)** | `AGENTS.md` or `.claude/rules/orbit.md` | `.claude/skills/<name>/` | `.claude/skills/task/SKILL.md` (`/task`) | [claude-code/README.md](orbit/adapters/claude-code/README.md) |
+| **Other harnesses** | Verify official docs first | Verify explicit discovery | Optional | [agent-specific/README.md](orbit/adapters/README.md) |
 
 ## User guide
 
-New to `blueberry`? Follow the **[5-minute Quick Start](QUICKSTART.md)**, read the
-[workflow guide](toolkit/general/WORKFLOW.md), or browse the
-[populated multi-task examples](examples/README.md) (sample `COWORKERS.md`, `shared/README.md`
+New to `orbit`? Follow the **[5-minute Quick Start](QUICKSTART.md)**, read the
+[workflow guide](orbit/WORKFLOW.md), or browse the
+[populated multi-task examples](examples/README.md) (sample `ORBIT.md`, `shared/README.md`
 claims, multi-agent `state.md` handoff log, and closed task `README.md`). Typical requests:
 
 | Intent | Request / behavior |
@@ -147,9 +147,9 @@ claims, multi-agent `state.md` handoff log, and closed task `README.md`). Typica
 | Execute/review | Update changed state, record verbatim deliverable paths in `stages/` & `README.md`; never silently change acceptance. |
 | Finish | Reconcile `tasks/<id>/README.md`, release claims, and run `coord.py close-task` (archives in `tasks/README.md`). |
 | Clean | Explicit `/task-cleaner` for `tasks/<id>/runs/` and board compaction; project-wide only on a separate explicit request. |
-| Learn / adapt | Explicit `/learn-from-target <targetA> [targetB]` (proposal-first, necessity-gated synthesis tailored to `.coworkers/project-profile.md`). |
-| Reflect / evolve | Explicit `/dream-reflect [tasks\|--pr <num>]` (evidence-based reflection over task `[correction]`s & optional PR reviews with `.coworkers/dream-log.md` provenance ledger and human approval gate). |
-| Update | Explicit `/update-blueberry [source]` (thin delegator reading upstream `INSTALL.md` + `coord.py`), or the copy-paste fallback prompt below for older installs. |
+| Learn / adapt | Explicit `/learn-from-target <targetA> [targetB]` (proposal-first, necessity-gated synthesis tailored to `.orbit/project-profile.md`). |
+| Reflect / evolve | Explicit `/dream-reflect [tasks\|--pr <num>]` (evidence-based reflection over task `[correction]`s & optional PR reviews with `.orbit/dream-log.md` provenance ledger and human approval gate). |
+| Update | Explicit `/update-orbit [source]` (thin delegator reading upstream `INSTALL.md` + `coord.py`), or the copy-paste fallback prompt below for older installs. |
 | Publish | Preserve local history, prepare coherent reviewed commits, validate, then ask before push. |
 
 Planner assumes Executor may be a faster/weaker model with narrower comprehension and
@@ -162,16 +162,16 @@ human may fill any role, and one session may fill several. Several Executors nee
 work items. At meaningful request boundaries reconcile state and next action; do not write
 no-op logs or rewrite the plan just because a message ended.
 
-The [coordination helper guide](toolkit/general/tools/README.md) covers revision-checked
+The [coordination helper guide](orbit/tools/README.md) covers revision-checked
 updates, claims, layout migration, contention and recovery. It is cooperative, local-POSIX
 coordination, not a security boundary or a replacement for live availability checks.
 
-## Terminal Cockpit (`blue-ui`)
+## Terminal Cockpit (`orbit-ui`)
 
-For developers juggling several agents over SSH, `blueberry` includes an optional,
-zero-pollution Neovim `0.10+` terminal cockpit ([bin/blue-ui](bin/blue-ui),
-[RFC 0001](docs/rfcs/0001-modular-coord-and-panel.md)). It runs under `NVIM_APPNAME=blue`
-(never touching `~/.config/nvim` or your project's `.coworkers/`), works in both plain
+For developers juggling several agents over SSH, `orbit` includes an optional,
+zero-pollution Neovim `0.10+` terminal cockpit ([ui/orbit-ui/bin/orbit-ui](ui/orbit-ui/bin/orbit-ui),
+[RFC 0001](docs/rfcs/0001-modular-coord-and-panel.md)). It runs under `NVIM_APPNAME=orbit`
+(never touching `~/.config/nvim` or your project's `.orbit/`), works in both plain
 terminals and `tmux >= 3.2` popups, and routes every board mutation through `coord.py`
 with `flock` + CAS revision checks.
 
@@ -179,41 +179,41 @@ with `flock` + CAS revision checks.
 
 ```bash
 # Prerequisites: Neovim >= 0.10, Python 3.10+, git (tmux >= 3.2 optional)
-/path/to/blueberry/bin/blue-ui --install   # symlinks ~/.local/bin/blue-ui
+/path/to/orbit/ui/orbit-ui/bin/orbit-ui --install   # symlinks ~/.local/ui/orbit-ui/bin/orbit-ui
 
 # One-time deterministic plugin install (render-markdown, diffview, mini.pick, treesitter)
-blue-ui --sync
+orbit-ui --sync
 
-# Optional: generate ~/.config/blue/config.toml to customize defaults (popup, icons, diff, keymaps)
-blue-ui --init-config
+# Optional: generate ~/.config/orbit/config.toml to customize defaults (popup, icons, diff, keymaps)
+orbit-ui --init-config
 
 # Verify environment (nvim, python3, git, tmux popup target & OSC 52)
-blue-ui --checkhealth
+orbit-ui --checkhealth
 ```
 
-*(Zero-config by default; works offline via `blue-ui --no-plugins`, or ASCII-only via `blue-ui --ascii`.)*
+*(Zero-config by default; works offline via `orbit-ui --no-plugins`, or ASCII-only via `orbit-ui --ascii`.)*
 
 ### Launching
 
 ```bash
-blue-ui                          # Open cockpit for the current project (works from any repo path)
-blue-ui --root /path/to/repo     # Target another blueberry-enabled repository
-blue-ui --task startup_latency   # Jump straight to a specific task
-blue-ui --popup                  # Open in a tmux >= 3.2 popup on the current client (falls back outside tmux)
-blue-ui --readonly               # Read-only inspection (no coord.py mutations or file edits)
+orbit-ui                          # Open cockpit for the current project (works from any repo path)
+orbit-ui --root /path/to/repo     # Target another orbit-enabled repository
+orbit-ui --task startup_latency   # Jump straight to a specific task
+orbit-ui --popup                  # Open in a tmux >= 3.2 popup on the current client (falls back outside tmux)
+orbit-ui --readonly               # Read-only inspection (no coord.py mutations or file edits)
 ```
 
 Optional `~/.tmux.conf` one-key popup binding (calls `display-popup` directly so it always targets your current `tmux` client):
 
 ```tmux
-bind-key B display-popup -E -w 92% -h 90% -d "#{pane_current_path}" "~/.local/bin/blue-ui"
+bind-key B display-popup -E -w 92% -h 90% -d "#{pane_current_path}" "~/.local/ui/orbit-ui/bin/orbit-ui"
 ```
 
 ### Viewer-First keymaps
 
-`blue-ui` opens in **Viewer-First (`[VIEW]`)** mode with minimal daily defaults (`j/k`,
+`orbit-ui` opens in **Viewer-First (`[VIEW]`)** mode with minimal daily defaults (`j/k`,
 `Enter`/`Space`, `1/2/3`, `e`, `q`, `?` for full cheatsheet). Advanced defaults and
-keymaps can be customized in `~/.config/blue/config.toml`:
+keymaps can be customized in `~/.config/orbit/config.toml`:
 
 | Key | Action |
 |---|---|
@@ -229,7 +229,7 @@ keymaps can be customized in `~/.config/blue/config.toml`:
 
 ### Daily use case: auditing a multi-agent run over SSH
 
-1. Run `blue-ui` (or press `prefix + B` in `tmux`) in your project root.
+1. Run `orbit-ui` (or press `prefix + B` in `tmux`) in your project root.
 2. Check **Needs you** in the left rail—tasks in `blocked` or `review` float to the top;
    click a task or expand `stages/` to read the rendered `state.md` and active stage plan.
 3. Press `l` to tail the latest `runs/<id>/*.log` in a bottom split while keeping the plan
@@ -244,35 +244,35 @@ keymaps can be customized in `~/.config/blue/config.toml`:
 ## Give this prompt to your agent
 
 ```text
-Read https://github.com/YouHengfei/blueberry/blob/main/INSTALL.md (or a local blueberry checkout if already cloned) and follow its Setup procedure.
-Set up blueberry in the current project for the current agent harness (or specify pi / antigravity / codex / claude-code).
+Read https://github.com/orbit-harness/orbit/blob/main/INSTALL.md (or a local orbit checkout if already cloned) and follow its Setup procedure.
+Set up orbit in the current project for the current agent harness (or specify pi / antigravity / codex / claude-code).
 If the source, current project root, or target harness is missing or ambiguous, ask first; never guess or proceed.
 Preserve existing instructions, boards, running work, reservations and evidence,
 including unrelated harness resources in AGENTS.md, CLAUDE.md, .agents/, .pi/ and .claude/.
 Ask before editing a Git-tracked AGENTS.md, CLAUDE.md or .gitignore, resolving conflicts, creating tasks or migrating.
-Use local copies (including full .coworkers/tools/{coord.py,coord_lib/}), not symlinks. Do not change global settings (or install ~/.local/bin/blue-ui without my approval), run workloads/cleanup, or commit/push.
-Validate (including coord.py snapshot, coord.py check --links --format text, coord.py install-diff --source <blueberry-checkout> --write-manifest, and git check-ignore -v), report created/preserved/skipped items, explain reload requirements, and include a short quick-start guide.
-Also ask whether I want to install the optional blue-ui terminal cockpit for my current user; if I agree, ask my preferred default launch mode (plain terminal vs. tmux popup) and optional command name (default blue-ui, or e.g. blue via --name), run --install, --sync, --init-config and --checkhealth, and point out ~/.config/blue/config.toml (noting defaults work great out of the box for new users).
+Use local copies (including full .orbit/tools/{coord.py,coord_lib/}), not symlinks. Do not change global settings (or install ~/.local/ui/orbit-ui/bin/orbit-ui without my approval), run workloads/cleanup, or commit/push.
+Validate (including coord.py snapshot, coord.py check --links --format text, coord.py install-diff --source <orbit-checkout> --write-manifest, and git check-ignore -v), report created/preserved/skipped items, explain reload requirements, and include a short quick-start guide.
+Also ask whether I want to install the optional orbit-ui terminal cockpit for my current user; if I agree, ask my preferred default launch mode (plain terminal vs. tmux popup) and optional command name (default orbit-ui, or e.g. orbit via --name), run --install, --sync, --init-config and --checkhealth, and point out ~/.config/orbit/config.toml (noting defaults work great out of the box for new users).
 ```
 
 ## Update an installation
 
 Installed copies change only through the explicit [update procedure](INSTALL.md#update-procedure);
-`git pull` never updates them. If `/update-blueberry` is already installed in your
-project, simply invoke `/update-blueberry` (Pi: `/skill:update-blueberry`, Codex:
-`$update-blueberry`); for older installations without the skill, paste this prompt:
+`git pull` never updates them. If `/update-orbit` is already installed in your
+project, simply invoke `/update-orbit` (Pi: `/skill:update-orbit`, Codex:
+`$update-orbit`); for older installations without the skill, paste this prompt:
 
 ```text
-Read https://github.com/YouHengfei/blueberry/blob/main/INSTALL.md (or a local blueberry checkout if already cloned) and follow its Update procedure for
+Read https://github.com/orbit-harness/orbit/blob/main/INSTALL.md (or a local orbit checkout if already cloned) and follow its Update procedure for
 the current project and its installed harness(es).
 If the source, project root, or harness is missing or ambiguous, or no installation exists, ask first.
-First audit both installed blueberry assets (coord.py install-diff, including .coworkers/tools/coord_lib/) and all existing task assets (run the latest coord.py check --links --format text read-only).
+First audit both installed orbit assets (coord.py install-diff, including .orbit/tools/coord_lib/) and all existing task assets (run the latest coord.py check --links --format text read-only).
 Compare each installed asset with the source; propose an additive merge that preserves
 local modifications, unrelated instructions and other harness resources (including
 clean migration from legacy .pi/APPEND_SYSTEM.md, .pi/skills/, or local-tests-cleaner copies after approval).
 If any existing task layout, active state.md schema/chronological order, or index/archive entry mismatches the latest version, do NOT leave a mixed-version installation: require my approval for a paused-writer window + backup, then transfer incompatible active task assets losslessly (coord.py migrate-layout + additive v3 field/section/bottom-latest normalization without dropping or fabricating timestamps, attribution, or evidence paths; keep closed/archived task prose byte-for-byte intact and reconcile index/archive pointers only). If coord.py check reports legacy non-standard task-root files or custom subfolders on active tasks, ask whether I want to keep them in place or relocate them into tasks/<id>/assets/ with synchronized link updates. If writers cannot pause or transfer is declined, abort and keep the old version untouched.
-After applying updates and any approved transfer, run coord.py install-diff --source <blueberry-checkout> --write-manifest to refresh .coworkers/install-manifest.json, and you MUST run coord.py check --links --format text (must pass Check: OK with zero structural/schema/link issues) and coord.py status --all --format json to verify self-consistency. Check git worktree list and note if any active linked worktrees also need local router/skill refreshes. Do not run workloads, cleanup, global blue-ui installs without approval, or commit/push.
-Report applied, transferred, skipped and conflicting changes with required reload steps. For blue-ui: if already installed, check its symlink target and ask whether to run --sync / --checkhealth (and note any new optional keys in ~/.config/blue/config.toml without overwriting my edits); if not yet installed, ask whether I want to install it for my current user (and if approved, ask plain terminal vs. tmux popup default and optional --name command, run --install / --sync / --init-config / --checkhealth, and point out ~/.config/blue/config.toml while noting the defaults are already great for new users).
+After applying updates and any approved transfer, run coord.py install-diff --source <orbit-checkout> --write-manifest to refresh .orbit/install-manifest.json, and you MUST run coord.py check --links --format text (must pass Check: OK with zero structural/schema/link issues) and coord.py status --all --format json to verify self-consistency. Check git worktree list and note if any active linked worktrees also need local router/skill refreshes. Do not run workloads, cleanup, global orbit-ui installs without approval, or commit/push.
+Report applied, transferred, skipped and conflicting changes with required reload steps. For orbit-ui: if already installed, check its symlink target and ask whether to run --sync / --checkhealth (and note any new optional keys in ~/.config/orbit/config.toml without overwriting my edits); if not yet installed, ask whether I want to install it for my current user (and if approved, ask plain terminal vs. tmux popup default and optional --name command, run --install / --sync / --init-config / --checkhealth, and point out ~/.config/orbit/config.toml while noting the defaults are already great for new users).
 ```
 
 ## Uninstall
@@ -281,12 +281,12 @@ Removal follows the [uninstall procedure](INSTALL.md#uninstall-procedure) and re
 only installed assets; coordination data and evidence are project history.
 
 ```text
-Read https://github.com/YouHengfei/blueberry/blob/main/INSTALL.md (or a local blueberry checkout if already cloned) and follow its Uninstall procedure to remove the
-blueberry installation from the current project for the requested harness(es).
+Read https://github.com/orbit-harness/orbit/blob/main/INSTALL.md (or a local orbit checkout if already cloned) and follow its Uninstall procedure to remove the
+orbit installation from the current project for the requested harness(es).
 If the source, project root, or harness is missing or ambiguous, ask first; inventory installed pieces before deleting.
-Remove only installed blueberry router blocks, skills, prompts, helper and workflow;
-revert only blueberry-added ignore rules for deleted assets (keeping preserved state excluded). Restore anything ambiguous by asking.
-Preserve COWORKERS.md, .coworkers/ records, state and runs, legacy local_tests and evidence by
+Remove only installed orbit router blocks, skills, prompts, helper and workflow;
+revert only orbit-added ignore rules for deleted assets (keeping preserved state excluded). Restore anything ambiguous by asking.
+Preserve ORBIT.md, .orbit/ records, state and runs, legacy local_tests and evidence by
 default; deleting them requires explicit approval. Never stop jobs or delete evidence.
 Validate and report removed, preserved and leftover items.
 ```
@@ -296,31 +296,31 @@ Validate and report removed, preserved and leftover items.
 Full step-by-step instructions, multi-harness coexistence rules, selective `info/exclude`
 patterns and migration gates are in [INSTALL.md](INSTALL.md):
 
-1. **Inspect:** verify the blueberry source, current project root and target harness
-   adapter ([pi](toolkit/specific/agent-specific/pi/README.md),
-   [antigravity](toolkit/specific/agent-specific/antigravity/README.md),
-   [codex](toolkit/specific/agent-specific/codex/README.md),
-   [claude-code](toolkit/specific/agent-specific/claude-code/README.md)); stop if an
+1. **Inspect:** verify the orbit source, current project root and target harness
+   adapter ([pi](orbit/adapters/pi/README.md),
+   [antigravity](orbit/adapters/antigravity/README.md),
+   [codex](orbit/adapters/codex/README.md),
+   [claude-code](orbit/adapters/claude-code/README.md)); stop if an
    unmigrated board or active writer would be affected.
-2. **Select and explain:** map generic assets ([toolkit/README.md](toolkit/README.md)),
+2. **Select and explain:** map generic assets ([orbit/README.md](orbit/README.md)),
    shared `AGENTS.md` + `.agents/skills/` (or `.claude/` for Claude Code), optional
    `/task` helper and one local POSIX coordination root across worktrees.
 3. **Create or preserve:** copy regular files, merge `AGENTS.md` inside
-   `<!-- blueberry:router:start -->` / `<!-- blueberry:router:end -->` markers (asking
-   first if `AGENTS.md` is Git-tracked), record setup provenance in `COWORKERS.md`, add
-   `/.coworkers/` and `/COWORKERS.md` to a marked `.gitignore` block (without listing
-   `.coworkers/` subdirs; ask first if `.gitignore` is tracked, with `info/exclude` as
+   `<!-- orbit:router:start -->` / `<!-- orbit:router:end -->` markers (asking
+   first if `AGENTS.md` is Git-tracked), record setup provenance in `ORBIT.md`, add
+   `/.orbit/` and `/ORBIT.md` to a marked `.gitignore` block (without listing
+   `.orbit/` subdirs; ask first if `.gitignore` is tracked, with `info/exclude` as
    fallback), and selectively exclude local harness copies in `info/exclude` without
    blanket-ignoring `.agents/`, `.pi/` or `.claude/`.
 4. **Verify and report:** verify links, skill frontmatter, `coord.py snapshot`,
    `coord.py check --links --format text`, duplicate discovery, and `git check-ignore -v`
-   (confirming `/.coworkers/` and local harness copies are ignored while tracked
+   (confirming `/.orbit/` and local harness copies are ignored while tracked
    harness/project files stay unignored), then report changes and harness reload commands.
 
 For publication, local-only task records must be absent from the entire published
 history when not approved—not merely removed in its last commit (see
-[WORKFLOW.md](toolkit/general/WORKFLOW.md)). The optional `package.json` exports only
-general skills for Pi; it neither initializes `.coworkers/` nor authorizes upgrading a
+[WORKFLOW.md](orbit/WORKFLOW.md)). The optional `package.json` exports only
+general skills for Pi; it neither initializes `.orbit/` nor authorizes upgrading a
 legacy live installation.
 
 ## Validation and compatibility

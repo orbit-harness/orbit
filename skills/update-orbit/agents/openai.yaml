@@ -1,0 +1,5 @@
+interface:
+  display_name: "Update Orbit"
+  short_description: "Audit and safely update an existing Orbit (or legacy Blueberry) installation using the upstream update procedure."
+policy:
+  allow_implicit_invocation: false

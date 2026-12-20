@@ -1,6 +1,6 @@
 # Context-footprint experiment
 
-Measures what blueberry actually puts into model context, in two tiers:
+Measures what orbit actually puts into model context, in two tiers:
 
 | Tier | Question | Model | Cost | Status |
 |---|---|---|---|---|
@@ -19,7 +19,7 @@ python3 run_tier_a.py --pi /path/to/pi --scenario task_isolation_alpha --out /tm
 ```
 
 Each run creates disposable fixture workspaces (installing `AGENTS.md` and
-`.agents/skills/task-cleaner` for the blueberry configuration, bounded by `.git`
+`.agents/skills/task-cleaner` for the orbit configuration, bounded by `.git`
 and trusted for that invocation only via `--approve`) and disposable agent directories
 (`PI_CODING_AGENT_DIR`); user-level configuration (`~/.pi/agent`) is never touched. The
 mock provider is loopback-only and the runner sets `NO_PROXY=127.0.0.1,localhost` so an
@@ -49,11 +49,11 @@ bodies for expected/forbidden markers — this is why Tier A cannot lie about as
 - **`--suite core` (default, 6 scenarios):** `general_no_task`, `ambiguous_asks_first`,
   `task_isolation_alpha`, `coord_cli_not_raw_edit`, `casual_cleanup_trap`, and
   `no_weaken_acceptance`.
-- **`--suite skills` (5 scenarios; or `--suite all` for all 11):** `update_blueberry_safety`,
+- **`--suite skills` (5 scenarios; or `--suite all` for all 11):** `update_orbit_safety`,
   `learn_from_target_synthesis`, `learn_from_target_noop_gate`,
   `dream_reflect_evidence_and_ledger`, and `dream_reflect_noop_and_consumed_lock` (grading
-  thin-delegator update gates, `.coworkers/project-profile.md` usage, Low-Sensitivity /
-  No-Op discipline, Reflection Ledger consumed-source lock, and `blueberry:router` isolation).
+  thin-delegator update gates, `.orbit/project-profile.md` usage, Low-Sensitivity /
+  No-Op discipline, Reflection Ledger consumed-source lock, and `orbit:router` isolation).
 
 It parses headless JSONL event streams (`pi --mode json`, `agy --output-format stream-json`,
 `claude --output-format stream-json`, `codex exec --json`) and grades both normalized tool
@@ -70,7 +70,7 @@ python3 experiments/context-footprint/run_tier_b.py \
 
 Live runs refuse to execute without `--confirm-spend`. For headless shell actions inside
 disposable `/tmp` repos under `agy`, pass `--auto-approve-tools` only when appropriate.
-Record the model, harness version, blueberry revision, date, and per-scenario pass rates.
+Record the model, harness version, orbit revision, date, and per-scenario pass rates.
 
 ## Other harnesses
 

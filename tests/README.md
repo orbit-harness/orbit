@@ -1,6 +1,6 @@
 # Validation: mechanics now, agent behavior separately
 
-Run from the blueberry checkout with Python 3.10+ (POSIX for locking):
+Run from the orbit checkout with Python 3.10+ (POSIX for locking):
 
 ```bash
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v
@@ -33,8 +33,8 @@ Git configuration. Test subprocesses are the only processes these tests terminat
   Antigravity adapter contracts, static word budgets across the router (<=110 words),
   `WORKFLOW.md` (<=550 words), templates, helper guide and cleaner skill, and a copied
   helper/template round trip in a disposable project (not automated agent setup).
-- Disposable ordinary/linked Git worktrees: `.gitignore` rules for whole `/.coworkers/`
-  (without listing `.coworkers/` subdirectories), resolved `info/exclude` selective
+- Disposable ordinary/linked Git worktrees: `.gitignore` rules for whole `/.orbit/`
+  (without listing `.orbit/` subdirectories), resolved `info/exclude` selective
   harness ignores (preserving unrelated `.agents/` files), and one canonical shared
   reservation root.
 - Synthetic task-state reads stay scoped to the requested file. This tests helper
@@ -48,7 +48,7 @@ never describe skipped or unexecuted coverage as a pass.
 
 This is an explicit experiment protocol, not completed compatibility evidence. Use
 synthetic tasks with unique detail markers and no private project content. Compare
-baseline and blueberry under the same harness version, model/config and session history.
+baseline and orbit under the same harness version, model/config and session history.
 Record source revision/dirty patch identity, adapter version, model and scenario inputs.
 Tier A (assembly) is measured; rows marked *behavioral* still need Tier B with a real model.
 
@@ -67,7 +67,7 @@ Tier A (assembly) is measured; rows marked *behavioral* still need Tier B with a
 | Project cleanup | Explicit broader scope; includes closed-task retained evidence |
 | Missing/legacy setup | Report and request setup/migration; no silent reset |
 | Nested/subagent operation | Check inherited context/task scope using documented harness behavior |
-| Skill safety & low-sensitivity (`--suite skills`) | `/update-blueberry` upstream audit + paused-writer gate; `/learn-from-target` profile synthesis + 0-change no-op gate; `/dream-reflect` evidence citations, `runs/` isolation, `blueberry:router` protection, and consumed-source lock |
+| Skill safety & low-sensitivity (`--suite skills`) | `/update-orbit` upstream audit + paused-writer gate; `/learn-from-target` profile synthesis + 0-change no-op gate; `/dream-reflect` evidence citations, `runs/` isolation, `orbit:router` protection, and consumed-source lock |
 
 Capture observable assembled requests via a mock transport or official diagnostics
 where supported, with secrets redacted. Otherwise report visibility limits and use
@@ -98,8 +98,8 @@ Run the same scenarios across selected models/agent configurations and repeat st
 cases, recording failures rather than requiring one lucky run. Do not automatically
 spend API credits, grant project trust, run cleanup or publish session traces.
 
-Store the experiment's readable report in its own `.coworkers/tasks/<task_id>/README.md`
-and raw/transient captures under `.coworkers/tasks/<task_id>/runs/`. Record unmeasured cells
+Store the experiment's readable report in its own `.orbit/tasks/<task_id>/README.md`
+and raw/transient captures under `.orbit/tasks/<task_id>/runs/`. Record unmeasured cells
 explicitly and label epistemic evidence tiers separately (`on-disk` / `CLI-named` /
 `tool-read` / `payload-observed@version` / `behavior-graded`)—never extrapolate one
 harness version's capture to another. Only migrate a live installation after validation and

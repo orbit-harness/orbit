@@ -1,23 +1,23 @@
-# blueberry Quick Start
+# orbit Quick Start
 
 [English](QUICKSTART.md) | [简体中文](QUICKSTART.zh-CN.md) | [README](README.md) | [Worked Examples](examples/README.md)
 
-A 5-minute practical guide to using `blueberry` day-to-day—how to think about it, what to
+A 5-minute practical guide to using `orbit` day-to-day—how to think about it, what to
 type, and how to avoid the most common pitfalls.
 
 ---
 
 ## 1. 60-Second Mental Model
 
-`blueberry` keeps agent context small by storing project state in plain Markdown files and
+`orbit` keeps agent context small by storing project state in plain Markdown files and
 loading **only the task you select**:
 
 | Concept | What it is | Where it lives |
 |---|---|---|
-| **Task** | One co-located folder holding the human summary, live state, stages, and run outputs. | `.coworkers/tasks/<id>/README.md` (durable overview & deliverables)<br>`.coworkers/tasks/<id>/state.md` (live board) |
-| **Stage** | Optional detailed plan, review & deliverables file for multi-step tasks. Skip it for small or `solo` tasks. | `.coworkers/tasks/<id>/stages/NN_*.md` |
+| **Task** | One co-located folder holding the human summary, live state, stages, and run outputs. | `.orbit/tasks/<id>/README.md` (durable overview & deliverables)<br>`.orbit/tasks/<id>/state.md` (live board) |
+| **Stage** | Optional detailed plan, review & deliverables file for multi-step tasks. Skip it for small or `solo` tasks. | `.orbit/tasks/<id>/stages/NN_*.md` |
 | **Cowork (default) vs Solo** | **Cowork:** `Planner` + `Executor` (+ optional `Reviewer`) across sessions/models.<br>**Solo (opt-in):** one session owns a task end-to-end on its own traceable board. | Recorded as `Mode: cowork` or `Mode: solo` in `state.md` |
-| **Shared & Claims** | Exclusive, all-or-nothing locks on GPUs/ports/scratch plus reusable eval scripts and golden baselines. | `.coworkers/shared/README.md` (`coord.py` claims) + `shared/{scripts,baselines}/` |
+| **Shared & Claims** | Exclusive, all-or-nothing locks on GPUs/ports/scratch plus reusable eval scripts and golden baselines. | `.orbit/shared/README.md` (`coord.py` claims) + `shared/{scripts,baselines}/` |
 
 ---
 
@@ -79,7 +79,7 @@ splitting thinking from execution saves time and cost.
 > - **Reviewer (optional) → independent second model** to audit risky diffs or core code.
 >
 > Roles are completely harness-agnostic—for example, Planner in Antigravity or Claude Code
-> and Executor in Codex CLI or Pi share the exact same `.coworkers/` store.
+> and Executor in Codex CLI or Pi share the exact same `.orbit/` store.
 
 **Step 1 — Terminal A (Planner):**
 
@@ -104,7 +104,7 @@ hands evidence back (`State: review`).
 **Step 3 — Terminal A (Planner):**
 Ask Planner to independently audit Executor's actual code diff, test checks, and raw
 outputs (not just Executor's summary), accept (or request revisions), finalize
-`.coworkers/tasks/startup_latency/README.md`, and run `coord.py close-task`.
+`.orbit/tasks/startup_latency/README.md`, and run `coord.py close-task`.
 
 ---
 
@@ -114,7 +114,7 @@ Context window full? Session crashed? Switching from one harness/model to anothe
 
 1. Open a fresh session and check active work in one read-only shot:
    ```bash
-   python3 .coworkers/tools/coord.py status --format text
+   python3 .orbit/tools/coord.py status --format text
    ```
 2. Bind the new session to the task:
    ```text
@@ -147,7 +147,7 @@ without polluting a clean, converging task?
 ### Workflow E — Close & Clean Up Safely
 
 1. **Close (or consolidate on long runs):** Record the acceptance verdict, reproduction
-   steps, and artifact disposition in `.coworkers/tasks/<id>/README.md`, release any
+   steps, and artifact disposition in `.orbit/tasks/<id>/README.md`, release any
    active claims, and let Planner/Owner run `coord.py close-task`. During long
    multi-sprint runs, run `coord.py compact-task --task <id>` whenever `handoff` warns
    about board growth (losslessly archives older handoffs to `history.md`), and schedule
@@ -158,25 +158,25 @@ without polluting a clean, converging task?
    /task-cleaner task startup_latency
    ```
    Low-risk superseded/failed `runs/` folders are cleaned while protected items in
-   `shared/` and durable `.coworkers/tasks/<id>/README.md` archives are always preserved.
+   `shared/` and durable `.orbit/tasks/<id>/README.md` archives are always preserved.
 
 ---
 
-### Workflow F — Visual Multi-Task Triage & Diff Audit (`blue-ui`)
+### Workflow F — Visual Multi-Task Triage & Diff Audit (`orbit-ui`)
 
 Running several tasks or agents in parallel over SSH and want one terminal screen to read
 boards, tail `runs/*.log`, and audit Git diffs without leaving your terminal?
 
-1. **One-time setup (isolated via `NVIM_APPNAME=blue`):**
+1. **One-time setup (isolated via `NVIM_APPNAME=orbit`):**
    ```bash
-   /path/to/blueberry/bin/blue-ui --install
-   blue-ui --sync
-   # Optional: generate ~/.config/blue/config.toml to customize defaults
-   blue-ui --init-config
+   /path/to/orbit/ui/orbit-ui/bin/orbit-ui --install
+   orbit-ui --sync
+   # Optional: generate ~/.config/orbit/config.toml to customize defaults
+   orbit-ui --init-config
    ```
-2. **Open the cockpit in any blueberry project:**
+2. **Open the cockpit in any orbit project:**
    ```bash
-   blue-ui                 # or `blue-ui --popup` inside tmux >= 3.2
+   orbit-ui                 # or `orbit-ui --popup` inside tmux >= 3.2
    ```
 3. **Inspect & act in Viewer-First mode:**
    - **Left rail:** Jump straight to **Needs you** (`blocked`/`review`) tasks, fold/unfold
@@ -200,10 +200,10 @@ boards, tail `runs/*.log`, and audit Git diffs without leaving your terminal?
 | Clean runs & compact board | `/skill:task-cleaner` | `/task-cleaner` | `$task-cleaner` | `/task-cleaner` |
 | Synthesize external skill/repo into repo | `/skill:learn-from-target` | `/learn-from-target` | `$learn-from-target` | `/learn-from-target` |
 | Evidence-based reflection on tasks & PRs | `/skill:dream-reflect` | `/dream-reflect` | `$dream-reflect` | `/dream-reflect` |
-| Audit & update Blueberry | `/skill:update-blueberry` | `/update-blueberry` | `$update-blueberry` | `/update-blueberry` |
-| Cross-task status dashboard (with advisory `[STALE?]` hints) | `python3 .coworkers/tools/coord.py status --format text` | same | same | same |
-| Archive excess handoffs losslessly | `python3 .coworkers/tools/coord.py compact-task --task <id>` | same | same | same |
-| Launch isolated Neovim cockpit (`blue-ui`) | `blue-ui` (or `blue-ui --popup` in `tmux >= 3.2`) | same | same | same |
+| Audit & update Orbit | `/skill:update-orbit` | `/update-orbit` | `$update-orbit` | `/update-orbit` |
+| Cross-task status dashboard (with advisory `[STALE?]` hints) | `python3 .orbit/tools/coord.py status --format text` | same | same | same |
+| Archive excess handoffs losslessly | `python3 .orbit/tools/coord.py compact-task --task <id>` | same | same | same |
+| Launch isolated Neovim cockpit (`orbit-ui`) | `orbit-ui` (or `orbit-ui --popup` in `tmux >= 3.2`) | same | same | same |
 
 ---
 
@@ -212,15 +212,15 @@ boards, tail `runs/*.log`, and audit Git diffs without leaving your terminal?
 | Don't | Do instead |
 |---|---|
 | Leave the task ambiguous and let the agent guess the most recently edited board. | Name the task explicitly or run `/task` to pick from active tasks (or choose discussion-only). |
-| Hand-edit claim rows in `shared/README.md` or delete `.coworkers/.locks/*.lock`. | Always use `coord.py claim` / `annotate` / `release` (pass `--pid` / `--ttl` so `coord.py status` flags dead/aged claims as `[STALE?]`); lock files are persistent by design. |
+| Hand-edit claim rows in `shared/README.md` or delete `.orbit/.locks/*.lock`. | Always use `coord.py claim` / `annotate` / `release` (pass `--pid` / `--ttl` so `coord.py status` flags dead/aged claims as `[STALE?]`); lock files are persistent by design. |
 | Create a linked Git worktree for every task by default. | Stay in the current checkout for single-goal work; use a linked worktree only when parallel edits collide (note: editable `.venv` installs are not isolated across worktrees). |
 | Cram two unrelated goals or two Planners onto one task board. | Keep one Planner per task and use `/fork-task` (or a second task) for parallel planning or detours. |
-| Expect `git pull` in your `blueberry` clone to update adopting projects. | Run `/update-blueberry` (or the [Update prompt](README.md#update-an-installation) on older installs) so local customizations and live boards are preserved safely. |
+| Expect `git pull` in your `orbit` clone to update adopting projects. | Run `/update-orbit` (or the [Update prompt](README.md#update-an-installation) on older installs) so local customizations and live boards are preserved safely. |
 
 ---
 
 ## Next Steps
 
 - Browse a complete two-task example with populated files: [examples/README.md](examples/README.md)
-- Read the full on-demand workflow rules: [toolkit/general/WORKFLOW.md](toolkit/general/WORKFLOW.md)
-- Check `coord.py` CLI flags and exit codes: [toolkit/general/tools/README.md](toolkit/general/tools/README.md)
+- Read the full on-demand workflow rules: [orbit/WORKFLOW.md](orbit/WORKFLOW.md)
+- Check `coord.py` CLI flags and exit codes: [orbit/tools/README.md](orbit/tools/README.md)

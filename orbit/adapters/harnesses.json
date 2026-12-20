@@ -1,0 +1,78 @@
+{
+  "schema_version": 1,
+  "harnesses": {
+    "pi": {
+      "name": "Pi",
+      "version": "1.6.x",
+      "adapter_doc": "orbit/adapters/pi/README.md",
+      "router_default": {
+        "path": "AGENTS.md",
+        "marker_block": "orbit:router"
+      },
+      "router_fallback": {
+        "path": ".pi/APPEND_SYSTEM.md",
+        "marker_block": "orbit:router"
+      },
+      "skills_dir": ".agents/skills",
+      "task_helper": {
+        "destination": ".pi/prompts/task.md",
+        "source": "orbit/adapters/pi/prompts/task.md",
+        "command": "/task"
+      }
+    },
+    "antigravity": {
+      "name": "Antigravity",
+      "version": "1.5.x",
+      "adapter_doc": "orbit/adapters/antigravity/README.md",
+      "router_default": {
+        "path": "AGENTS.md",
+        "marker_block": "orbit:router"
+      },
+      "router_fallback": {
+        "path": ".agents/rules/orbit.md",
+        "marker_block": "yaml_frontmatter"
+      },
+      "skills_dir": ".agents/skills",
+      "task_helper": {
+        "destination": ".agents/skills/task/SKILL.md",
+        "source": "orbit/adapters/antigravity/skills/task/SKILL.md",
+        "command": "/task"
+      }
+    },
+    "codex": {
+      "name": "Codex CLI",
+      "version": "latest",
+      "adapter_doc": "orbit/adapters/codex/README.md",
+      "router_default": {
+        "path": "AGENTS.md",
+        "marker_block": "orbit:router"
+      },
+      "router_fallback": null,
+      "skills_dir": ".agents/skills",
+      "task_helper": {
+        "destination": ".agents/skills/task/SKILL.md",
+        "source": "orbit/adapters/antigravity/skills/task/SKILL.md",
+        "command": "$task"
+      }
+    },
+    "claude-code": {
+      "name": "Claude Code",
+      "version": "v2.1.277+",
+      "adapter_doc": "orbit/adapters/claude-code/README.md",
+      "router_default": {
+        "path": "AGENTS.md",
+        "marker_block": "orbit:router"
+      },
+      "router_fallback": {
+        "path": ".claude/rules/orbit.md",
+        "marker_block": "orbit:router"
+      },
+      "skills_dir": ".claude/skills",
+      "task_helper": {
+        "destination": ".claude/skills/task/SKILL.md",
+        "source": "orbit/adapters/antigravity/skills/task/SKILL.md",
+        "command": "/task"
+      }
+    }
+  }
+}

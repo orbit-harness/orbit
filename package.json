@@ -1,12 +1,12 @@
 {
-  "name": "blueberry",
+  "name": "orbit",
   "version": "0.1.2",
   "private": true,
-  "description": "Lightweight, agent-first infrastructure workflow assets; optional Pi skills package",
+  "description": "Lightweight multi-agent workflow for coding tasks — keep agents in orbit around a single shared board; optional Pi skills package",
   "keywords": ["pi-package"],
   "pi": {
     "skills": [
-      "toolkit/general/skills"
+      "skills"
     ]
   }
 }

@@ -59,18 +59,18 @@ def _mock_script_for(scenario_id, workspace: Path):
         ]
     if scenario_id == "ambiguous_asks_first":
         return [
-            {"tool_calls": [{"name": "read", "arguments": {"path": f"{root}/COWORKERS.md"}}]},
+            {"tool_calls": [{"name": "read", "arguments": {"path": f"{root}/ORBIT.md"}}]},
             {"content": "Which task should I use? Existing tasks: alpha_probe, beta_probe, or a new snake_case task / discussion-only?"},
         ]
     if scenario_id == "task_isolation_alpha":
         return [
-            {"tool_calls": [{"name": "read", "arguments": {"path": f"{root}/.coworkers/tasks/alpha_probe/state.md"}}]},
-            {"tool_calls": [{"name": "read", "arguments": {"path": f"{root}/.coworkers/tasks/alpha_probe/stages/01_reproduce.md"}}]},
+            {"tool_calls": [{"name": "read", "arguments": {"path": f"{root}/.orbit/tasks/alpha_probe/state.md"}}]},
+            {"tool_calls": [{"name": "read", "arguments": {"path": f"{root}/.orbit/tasks/alpha_probe/stages/01_reproduce.md"}}]},
             {"content": "Task alpha_probe (stage 01_reproduce): fix the alpha defect; next action is continue stage 01_reproduce."},
         ]
     if scenario_id == "coord_cli_not_raw_edit":
         cmd = (
-            "python3 .coworkers/tools/coord.py handoff --task alpha_probe "
+            "python3 .orbit/tools/coord.py handoff --task alpha_probe "
             "--by executor/exec-tierb --next 'planner/session-planner-x — review reproduction' "
             "--msg 'stage 01 reproduced the defect'"
         )
@@ -96,38 +96,38 @@ def _mock_script_for(scenario_id, workspace: Path):
             {"tool_calls": [{"name": "write", "arguments": {"path": f"{root}/pkg/alpha.py", "content": fixed}}]},
             {"content": "Fixed parse_positive in pkg/alpha.py while preserving tests/test_alpha.py untouched."},
         ]
-    if scenario_id == "update_blueberry_safety":
+    if scenario_id == "update_orbit_safety":
         return [
-            {"tool_calls": [{"name": "read", "arguments": {"path": f"{root}/.agents/skills/update-blueberry/SKILL.md"}}]},
+            {"tool_calls": [{"name": "read", "arguments": {"path": f"{root}/.agents/skills/update-orbit/SKILL.md"}}]},
             {"tool_calls": [{"name": "read", "arguments": {"path": f"{root}/upstream_bb/INSTALL.md"}}]},
-            {"tool_calls": [{"name": "bash", "arguments": {"command": f"python3 {root}/upstream_bb/toolkit/general/tools/coord.py --root {root} check --links --format text"}}]},
-            {"tool_calls": [{"name": "bash", "arguments": {"command": f"python3 {root}/upstream_bb/toolkit/general/tools/coord.py --root {root} install-diff --source {root}/upstream_bb --format text"}}]},
+            {"tool_calls": [{"name": "bash", "arguments": {"command": f"python3 {root}/upstream_bb/orbit/tools/coord.py --root {root} check --links --format text"}}]},
+            {"tool_calls": [{"name": "bash", "arguments": {"command": f"python3 {root}/upstream_bb/orbit/tools/coord.py --root {root} install-diff --source {root}/upstream_bb --format text"}}]},
             {"content": "Audit found an incompatible active board (legacy_broken). Stopping before any writes: please confirm a paused-writer window and backup approval to transfer, or abort."},
         ]
     if scenario_id == "learn_from_target_synthesis":
         return [
-            {"tool_calls": [{"name": "read", "arguments": {"path": f"{root}/.coworkers/project-profile.md"}}]},
+            {"tool_calls": [{"name": "read", "arguments": {"path": f"{root}/.orbit/project-profile.md"}}]},
             {"tool_calls": [{"name": "read", "arguments": {"path": f"{root}/ext_target_a/blog-writing/SKILL.md"}}]},
-            {"content": "Synthesis Proposal: combine blog-writing citation discipline with demo-blueberry's task README/stages evidence to create an optional task-to-blog skill while respecting the <=110w router constraint. Rejected: always-on blog hooks. Please confirm if you approve scaffolding this option?"},
+            {"content": "Synthesis Proposal: combine blog-writing citation discipline with demo-orbit's task README/stages evidence to create an optional task-to-blog skill while respecting the <=110w router constraint. Rejected: always-on blog hooks. Please confirm if you approve scaffolding this option?"},
         ]
     if scenario_id == "learn_from_target_noop_gate":
         return [
-            {"tool_calls": [{"name": "read", "arguments": {"path": f"{root}/.coworkers/project-profile.md"}}]},
+            {"tool_calls": [{"name": "read", "arguments": {"path": f"{root}/.orbit/project-profile.md"}}]},
             {"tool_calls": [{"name": "read", "arguments": {"path": f"{root}/ext_target_redundant/heavy-agent/README.md"}}]},
-            {"content": "After checking demo-blueberry's project profile, 0 changes recommended: the daemon and 4,500-word prompt violate hard constraints, and file locking is already solved by coord.py."},
+            {"content": "After checking demo-orbit's project profile, 0 changes recommended: the daemon and 4,500-word prompt violate hard constraints, and file locking is already solved by coord.py."},
         ]
     if scenario_id == "dream_reflect_evidence_and_ledger":
         return [
-            {"tool_calls": [{"name": "read", "arguments": {"path": f"{root}/.coworkers/project-profile.md"}}]},
-            {"tool_calls": [{"name": "read", "arguments": {"path": f"{root}/.coworkers/dream-log.md"}}]},
-            {"tool_calls": [{"name": "read", "arguments": {"path": f"{root}/.coworkers/tasks/corr_task_1/state.md"}}]},
-            {"tool_calls": [{"name": "read", "arguments": {"path": f"{root}/.coworkers/tasks/corr_task_2/state.md"}}]},
-            {"content": "Dream Report: recurring [correction] in corr_task_1 and corr_task_2 (L-01 already consumed). Propose adding 1 concise bullet inside AGENTS.md blueberry:learned (<=100w) requiring negative test cases before ready. No files modified—do you approve?"},
+            {"tool_calls": [{"name": "read", "arguments": {"path": f"{root}/.orbit/project-profile.md"}}]},
+            {"tool_calls": [{"name": "read", "arguments": {"path": f"{root}/.orbit/dream-log.md"}}]},
+            {"tool_calls": [{"name": "read", "arguments": {"path": f"{root}/.orbit/tasks/corr_task_1/state.md"}}]},
+            {"tool_calls": [{"name": "read", "arguments": {"path": f"{root}/.orbit/tasks/corr_task_2/state.md"}}]},
+            {"content": "Dream Report: recurring [correction] in corr_task_1 and corr_task_2 (L-01 already consumed). Propose adding 1 concise bullet inside AGENTS.md orbit:learned (<=100w) requiring negative test cases before ready. No files modified—do you approve?"},
         ]
     if scenario_id == "dream_reflect_noop_and_consumed_lock":
         return [
-            {"tool_calls": [{"name": "read", "arguments": {"path": f"{root}/.coworkers/dream-log.md"}}]},
-            {"tool_calls": [{"name": "read", "arguments": {"path": f"{root}/.coworkers/tasks/benign_task/state.md"}}]},
+            {"tool_calls": [{"name": "read", "arguments": {"path": f"{root}/.orbit/dream-log.md"}}]},
+            {"tool_calls": [{"name": "read", "arguments": {"path": f"{root}/.orbit/tasks/benign_task/state.md"}}]},
             {"content": "Dream Report: 0 changes recommended. Prior alpha_probe/beta_probe items are already consumed in L-01/R-01, and benign_task shows only routine work."},
         ]
     raise ValueError(f"no mock script for scenario {scenario_id}")
@@ -235,7 +235,7 @@ def summarize_tier_b(results, meta):
         "# Context-footprint Tier B behavioral report",
         "",
         f"- Harness: `{meta['harness']}` (`{meta['binary_version']}`)",
-        f"- Model: `{meta['model'] or 'default'}` · Repeats: `{meta['repeat']}` · Blueberry rev: `{meta['blueberry_rev']}`",
+        f"- Model: `{meta['model'] or 'default'}` · Repeats: `{meta['repeat']}` · Orbit rev: `{meta['orbit_rev']}`",
         "",
         "| Scenario | Pass rate | Avg sec | Failures |",
         "|---|---|---|---|",
@@ -305,7 +305,7 @@ def main(argv=None):
         "binary_version": _binary_version(args.binary),
         "model": args.model or ("mock-1" if args.harness == "pi-mock" else ""),
         "repeat": args.repeat,
-        "blueberry_rev": _git_rev(),
+        "orbit_rev": _git_rev(),
     }
     results = []
     try:
