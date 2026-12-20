@@ -118,6 +118,15 @@ class AssetTests(unittest.TestCase):
         for noise in ("v2", "docs/` or `notes/"):
             self.assertNotIn(noise, index)
 
+    def test_assets_dir_rule_visibility_in_index_and_workflow(self):
+        index = (GENERAL / "templates/ORBIT.template.md").read_text()
+        self.assertIn(".orbit/tasks/<task_id>/{README.md,state.md,stages/,assets/,runs/}", index)
+        workflow = (GENERAL / "WORKFLOW.md").read_text()
+        self.assertIn("assets/", workflow)
+        self.assertIn("task-local durable", workflow)
+        self.assertIn("protected from `/task-cleaner`", workflow)
+        self.assertIn("tracked project deliverables in the repo", workflow)
+
     def test_readme_prompts_guard_missing_paths_and_cover_update_uninstall(self):
         readme = (ROOT / "README.md").read_text()
         self.assertIn("Low contextual aggressiveness", readme)

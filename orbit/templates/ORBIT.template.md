@@ -21,7 +21,7 @@ An index, not a global current task.
 - **Reviewer (optional)** — independent audit of risky diffs, core code or disputed evidence.
 - **Solo (opt-in)** — single session owns a task end-to-end (cowork is default).
 
-Roles are harness-agnostic; each task lives under `.orbit/tasks/<task_id>/{README.md,state.md,stages/,runs/}`.
+Roles are harness-agnostic; each task lives under `.orbit/tasks/<task_id>/{README.md,state.md,stages/,assets/,runs/}`.
 
 ## Active task index
 
