@@ -628,7 +628,15 @@ class AuditMixin:
                     profile_text = ""
                 stale_tokens = [
                     tok
-                    for tok in ("COWORKERS.md", ".coworkers/", "blueberry:learned", "blueberry:router", "update-blueberry")
+                    for tok in (
+                        "COWORKERS.md",
+                        ".coworkers/tools/",
+                        ".coworkers/LESSONS.md",
+                        ".coworkers/shared/",
+                        "blueberry:learned",
+                        "blueberry:router",
+                        "update-blueberry",
+                    )
                     if tok in profile_text
                 ]
                 if stale_tokens:
