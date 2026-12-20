@@ -137,6 +137,46 @@ class AssetTests(unittest.TestCase):
         self.assertIn("experiments/context-footprint/README.md", readme)
         self.assertEqual(readme.count("is missing or ambiguous"), 3, "setup/update/uninstall prompts must ask first")
 
+    def test_skill_and_prompt_frontmatter_valid_yaml(self):
+        """All shipped SKILL.md and prompt files must have strict-YAML-valid frontmatter."""
+        try:
+            import yaml  # type: ignore
+        except ImportError:
+            yaml = None
+
+        targets = sorted(
+            list(SKILLS.glob("*/SKILL.md"))
+            + [SKILLS / "templates/SKILL.template.md"]
+            + list((GENERAL / "adapters").glob("*/skills/*/SKILL.md"))
+            + list((GENERAL / "adapters").glob("*/prompts/*.md"))
+        )
+        self.assertGreaterEqual(len(targets), 7)
+        for path in targets:
+            rel = path.relative_to(ROOT).as_posix()
+            text = path.read_text(encoding="utf-8")
+            self.assertTrue(text.startswith("---\n"), f"{rel}: missing YAML frontmatter start")
+            parts = text.split("\n---\n", 1)
+            self.assertEqual(len(parts), 2, f"{rel}: missing YAML frontmatter closing fence")
+            fm = parts[0][4:]
+            # Zero-dependency check: reject unquoted ': ' inside single-line plain scalars.
+            for lineno, line in enumerate(fm.splitlines(), start=2):
+                stripped = line.strip()
+                if not stripped or stripped.startswith("#") or line.startswith((" ", "\t")):
+                    continue
+                if ":" in line:
+                    _, raw_val = line.split(":", 1)
+                    val = raw_val.split(" #", 1)[0].strip()
+                    if val and not val.startswith(('"', "'", ">", "|")):
+                        self.assertNotIn(
+                            ": ",
+                            val,
+                            f"{rel}:{lineno}: unquoted ': ' in YAML scalar breaks strict parsers: {line!r}",
+                        )
+            if yaml is not None:
+                parsed = yaml.safe_load(fm)
+                self.assertIsInstance(parsed, dict, f"{rel}: frontmatter did not parse to a mapping")
+                self.assertIsInstance(parsed.get("description"), str, f"{rel}: description must be a string")
+
     def test_explicit_skill_metadata_and_new_cleanup_policy(self):
         for path in SKILLS.glob("*/SKILL.md"):
             text = path.read_text()

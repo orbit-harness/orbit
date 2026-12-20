@@ -1,6 +1,6 @@
 ---
 name: dream-reflect
-description: Usage: /dream-reflect [task_ids|--pr <num>]. Reflect on task history, user corrections, and optional PR review comments to propose evidence-based prompt/rule refinements.
+description: "Usage: /dream-reflect [task_ids|--pr <num>]. Reflect on task history, user corrections, and optional PR review comments to propose evidence-based prompt/rule refinements."
 disable-model-invocation: true
 ---
 

@@ -1,6 +1,6 @@
 ---
 name: learn-from-target
-description: Usage: /learn-from-target <targetA> [targetB]. Study Target A (skill, repo, tool, or doc) and synthesize only necessary, high-leverage adaptations tailored to Target B's native features.
+description: "Usage: /learn-from-target <targetA> [targetB]. Study Target A (skill, repo, tool, or doc) and synthesize only necessary, high-leverage adaptations tailored to Target B's native features."
 disable-model-invocation: true
 ---
 

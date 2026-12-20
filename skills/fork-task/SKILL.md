@@ -1,6 +1,6 @@
 ---
 name: fork-task
-description: Usage: /fork-task [source_task] [new_task] [goal]. Fork context from an existing task into a new task while leaving the original task clean.
+description: "Usage: /fork-task [source_task] [new_task] [goal]. Fork context from an existing task into a new task while leaving the original task clean."
 disable-model-invocation: true
 ---
 

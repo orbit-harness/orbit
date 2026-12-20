@@ -1,6 +1,6 @@
 ---
 name: update-orbit
-description: Usage: /update-orbit [source_path_or_url]. Audit and update an existing Orbit (or legacy Blueberry) installation safely using the upstream update procedure.
+description: "Usage: /update-orbit [source_path_or_url]. Audit and update an existing Orbit (or legacy Blueberry) installation safely using the upstream update procedure."
 disable-model-invocation: true
 ---
 
