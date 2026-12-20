@@ -74,23 +74,46 @@ def _normalize_marker(marker):
 
 
 def _rewrite_index_to_v4(text):
-    out = text
-    out = re.sub(r"^# COWORKERS\b", "# ORBIT", out, count=1, flags=re.MULTILINE)
-    out = (
-        out.replace("Layout: task-scoped v2.", "Layout: task-centric v4.")
-        .replace("Layout: task-centric v3.", "Layout: task-centric v4.")
-        .replace(".coworkers/state/shared.md", SHARED)
-        .replace(".coworkers/state/tasks/<task_id>.md", f"{STATE_DIR}/tasks/<task_id>/state.md")
-        .replace(".coworkers/state/tasks/<id>.md", f"{STATE_DIR}/tasks/<id>/state.md")
-    )
-    out = re.sub(
-        r"\.coworkers/state/tasks/([a-z][a-z0-9]*(?:_[a-z0-9]+)*)\.md",
-        rf"{STATE_DIR}/tasks/\1/state.md",
-        out,
-    )
-    out = out.replace(f"{LEGACY_STATE_DIR}/", f"{STATE_DIR}/")
-    out = out.replace(LEGACY_ROOT_INDEX, ROOT_INDEX)
-    return out
+    out_lines = []
+    in_active_index = False
+    in_provenance = False
+    for idx, line in enumerate(text.splitlines(keepends=True)):
+        stripped = line.strip()
+        if stripped.startswith("## "):
+            in_active_index = stripped == "## Active task index"
+            in_provenance = stripped == "## Setup provenance"
+            out_lines.append(line)
+            continue
+        if idx == 0 and re.match(r"^# COWORKERS\b", line):
+            out_lines.append(re.sub(r"^# COWORKERS\b", "# ORBIT", line, count=1))
+            continue
+        if stripped.startswith("- Local constraints:"):
+            # Preserve user-authored local constraints verbatim (e.g. Git-tracked legacy records).
+            out_lines.append(line)
+            continue
+        new_line = (
+            line.replace("Layout: task-scoped v2.", "Layout: task-centric v4.")
+            .replace("Layout: task-centric v3.", "Layout: task-centric v4.")
+            .replace(".coworkers/state/shared.md", SHARED)
+            .replace(".coworkers/state/tasks/<task_id>.md", f"{STATE_DIR}/tasks/<task_id>/state.md")
+            .replace(".coworkers/state/tasks/<id>.md", f"{STATE_DIR}/tasks/<id>/state.md")
+        )
+        new_line = re.sub(
+            r"\.coworkers/state/tasks/([a-z][a-z0-9]*(?:_[a-z0-9]+)*)\.md",
+            rf"{STATE_DIR}/tasks/\1/state.md",
+            new_line,
+        )
+        structural_index_line = (
+            in_active_index
+            or in_provenance
+            or stripped.startswith(("- Workflow:", "- Helper:", "- Shared ", "- Task workspaces", "- Checks:", "Roles are harness-agnostic;", "Append on creation;"))
+            or stripped.startswith(("Shared:", "Task state lives at"))
+        )
+        if structural_index_line:
+            new_line = new_line.replace(f"{LEGACY_STATE_DIR}/", f"{STATE_DIR}/")
+            new_line = new_line.replace(LEGACY_ROOT_INDEX, ROOT_INDEX)
+        out_lines.append(new_line)
+    return "".join(out_lines)
 
 
 def _rewrite_shared_to_v4(text):
@@ -104,13 +127,91 @@ def _rewrite_shared_to_v4(text):
 
 
 def _rewrite_active_board_to_v4(text):
-    return (
-        text.replace(LEGACY_SHARED, SHARED)
-        .replace("in `shared.md`", f"in `{SHARED}`")
-        .replace("(`shared.md`)", f"(`{SHARED}`)")
-        .replace(f"{LEGACY_STATE_DIR}/", f"{STATE_DIR}/")
-        .replace(LEGACY_ROOT_INDEX, ROOT_INDEX)
-    )
+    """Rewrite only structural path/pointer fields in active state.md; never mutate prose or append-only history."""
+    out_lines = []
+    cur_sec = None
+    structural_prefixes = ("- Records:", "- Plan:", "- Dependencies:")
+    for line in text.splitlines(keepends=True):
+        stripped = line.strip()
+        if stripped.startswith("## "):
+            cur_sec = stripped
+            out_lines.append(line)
+            continue
+        if cur_sec in (None, "## Current state", "## Scope and acceptance") and stripped.startswith(structural_prefixes):
+            new_line = (
+                line.replace(LEGACY_SHARED, SHARED)
+                .replace("in `shared.md`", f"in `{SHARED}`")
+                .replace("(`shared.md`)", f"(`{SHARED}`)")
+            )
+            new_line = re.sub(
+                r"\.coworkers/state/tasks/([a-z][a-z0-9]*(?:_[a-z0-9]+)*)\.md",
+                rf"{STATE_DIR}/tasks/\1/state.md",
+                new_line,
+            )
+            new_line = new_line.replace(f"{LEGACY_STATE_DIR}/", f"{STATE_DIR}/").replace(LEGACY_ROOT_INDEX, ROOT_INDEX)
+            out_lines.append(new_line)
+        else:
+            out_lines.append(line)
+    return "".join(out_lines)
+
+
+def _git_tracked_paths(root, rel_paths):
+    """Return POSIX repo-relative paths tracked by Git under rel_paths (empty set outside Git)."""
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(root), "ls-files", "-z", "--", *rel_paths],
+            capture_output=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return set()
+    if proc.returncode != 0 or not proc.stdout:
+        return set()
+    tracked = set()
+    for raw in proc.stdout.split(b"\x00"):
+        if raw:
+            tracked.add(raw.decode("utf-8", errors="replace").replace("\\", "/"))
+    return tracked
+
+
+def _remove_untracked_tree(root, rel_dir, tracked_files):
+    """Remove untracked files under root/rel_dir and prune empty dirs, preserving any Git-tracked files."""
+    target = root / rel_dir
+    if not target.exists() or target.is_symlink() or not target.is_dir():
+        return
+    for entry in sorted(target.iterdir()):
+        rel_entry = entry.relative_to(root).as_posix()
+        if entry.is_dir() and not entry.is_symlink():
+            _remove_untracked_tree(root, rel_entry, tracked_files)
+        elif not entry.is_symlink():
+            if rel_entry not in tracked_files:
+                entry.unlink()
+    try:
+        if not any(target.iterdir()):
+            target.rmdir()
+    except OSError:
+        pass
+
+
+def _is_tree_already_migrated_tracked(root, src_rel, dst_rel, tracked_files):
+    """Return True if every file under src_rel is Git-tracked and already copied identically to dst_rel."""
+    src_dir = root / src_rel
+    dst_dir = root / dst_rel
+    if not src_dir.is_dir() or not dst_dir.is_dir():
+        return False
+    saw_file = False
+    for fp in sorted(src_dir.rglob("*")):
+        if fp.is_symlink() or fp.is_dir():
+            continue
+        saw_file = True
+        rel_from_root = fp.relative_to(root).as_posix()
+        if rel_from_root not in tracked_files:
+            return False
+        dst_fp = dst_dir / fp.relative_to(src_dir)
+        if not dst_fp.is_file() or dst_fp.read_bytes() != fp.read_bytes():
+            return False
+    return saw_file
 
 
 def _rewrite_tasks_index_to_v4(text):
@@ -207,6 +308,8 @@ class AuditMixin:
         if has_legacy_dir and (legacy_dir.is_symlink() or not legacy_dir.is_dir()):
             raise CoordinationError(f"unsafe legacy {LEGACY_STATE_DIR} directory")
 
+        tracked_legacy = _git_tracked_paths(self.root, [LEGACY_ROOT_INDEX, LEGACY_STATE_DIR])
+
         # Fail closed if any legacy shared registry holds active claims (paused-writer gate).
         legacy_v2_shared = self.root / LEGACY_SHARED
         legacy_v3_shared = self.root / LEGACY_V3_SHARED
@@ -289,16 +392,20 @@ class AuditMixin:
                 dest_dir = self.root / f"{STATE_DIR}/tasks/{tid}"
                 if dest_dir.exists() and (dest_dir.is_symlink() or not dest_dir.is_dir()):
                     raise CoordinationError(f"unsafe destination task dir: {STATE_DIR}/tasks/{tid}")
+                src_rel = f"{LEGACY_STATE_DIR}/tasks/{tid}"
+                dst_rel = f"{STATE_DIR}/tasks/{tid}"
+                if _is_tree_already_migrated_tracked(self.root, src_rel, dst_rel, tracked_legacy):
+                    continue
                 moved_task_dirs.append({
                     "task": tid,
-                    "from": f"{LEGACY_STATE_DIR}/tasks/{tid}",
-                    "to": f"{STATE_DIR}/tasks/{tid}",
+                    "from": src_rel,
+                    "to": dst_rel,
                     "closed_verbatim": is_closed,
                 })
                 if state_src.is_file():
                     moved_boards.append({
                         "task": tid,
-                        "from": f"{LEGACY_STATE_DIR}/tasks/{tid}/state.md",
+                        "from": f"{src_rel}/state.md",
                         "to": task_board_rel(tid),
                     })
 
@@ -367,15 +474,16 @@ class AuditMixin:
                 with self.lock(SHARED):
                     if self.read(SHARED) is None:
                         self.replace(SHARED, shared_rewritten.encode("utf-8"))
-                source_shared_path.unlink()
-                if legacy_v2_shared.exists() and legacy_v2_shared != source_shared_path:
+                if source_shared_rel not in tracked_legacy:
+                    source_shared_path.unlink()
+                if legacy_v2_shared.exists() and legacy_v2_shared != source_shared_path and LEGACY_SHARED not in tracked_legacy:
                     legacy_v2_shared.unlink()
 
             for sub_item in moved_shared_subdirs:
                 src_sub = self.root / sub_item["from"]
                 dst_sub = self.root / sub_item["to"]
                 _copy_tree_safe(src_sub, dst_sub)
-                shutil.rmtree(src_sub)
+                _remove_untracked_tree(self.root, sub_item["from"], tracked_legacy)
 
             # Apply legacy v2 boards
             for item in moved_boards:
@@ -387,9 +495,10 @@ class AuditMixin:
                     if self.read(item["to"]) is None:
                         self.replace(item["to"], rewritten.encode("utf-8"))
                 self._ensure_task_dirs(item["task"])
-                src_path.unlink()
+                if item["from"] not in tracked_legacy:
+                    src_path.unlink()
 
-            # Apply legacy v3 task directories
+            # Apply legacy v3 task directories (preserve any Git-tracked originals in place)
             for t_item in moved_task_dirs:
                 src_tdir = self.root / t_item["from"]
                 dst_tdir = self.root / t_item["to"]
@@ -402,13 +511,14 @@ class AuditMixin:
                         with self.lock(dst_board_rel):
                             self.replace(dst_board_rel, rewritten.encode("utf-8"))
                     self._ensure_task_dirs(t_item["task"])
-                shutil.rmtree(src_tdir)
+                _remove_untracked_tree(self.root, t_item["from"], tracked_legacy)
 
             if moved_tasks_index:
                 with self.lock(TASKS_INDEX):
                     if self.read(TASKS_INDEX) is None:
                         self.replace(TASKS_INDEX, tasks_index_rewritten.encode("utf-8"))
-                (legacy_v3_tasks_dir / "README.md").unlink()
+                if f"{LEGACY_STATE_DIR}/tasks/README.md" not in tracked_legacy:
+                    (legacy_v3_tasks_dir / "README.md").unlink()
             elif tasks_index_needed:
                 self._ensure_tasks_index()
 
@@ -418,12 +528,13 @@ class AuditMixin:
                 dst_f.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
                 if not dst_f.exists():
                     shutil.copy2(src_f, dst_f)
-                src_f.unlink()
+                if f_item["from"] not in tracked_legacy:
+                    src_f.unlink()
 
             if moved_index or updated_index:
                 with self.lock(ROOT_INDEX):
                     self.replace(ROOT_INDEX, index_after.encode("utf-8"))
-                if moved_index and legacy_index_path.exists():
+                if moved_index and legacy_index_path.exists() and LEGACY_ROOT_INDEX not in tracked_legacy:
                     legacy_index_path.unlink()
 
             for item in moved_runs:
@@ -443,10 +554,19 @@ class AuditMixin:
             if legacy_dir.exists():
                 _prune_empty_dirs(legacy_dir)
 
+        has_unmigrated_v3 = bool(
+            moved_index
+            or moved_shared
+            or moved_boards
+            or moved_task_dirs
+            or moved_files
+            or moved_tasks_index
+            or moved_shared_subdirs
+        )
         from_version = "v4"
         if legacy_v2_shared.exists() or legacy_v2_tasks_dir.exists():
             from_version = "v2"
-        elif has_legacy_index or has_legacy_dir:
+        elif has_unmigrated_v3:
             from_version = "v3"
 
         return {
@@ -459,6 +579,7 @@ class AuditMixin:
             "moved_task_dirs": moved_task_dirs,
             "moved_files": moved_files,
             "moved_runs": moved_runs,
+            "preserved_tracked_files": sorted(tracked_legacy),
             "tasks_index_created": tasks_index_needed or moved_tasks_index,
             "updated_index": updated_index,
             "updated_coworkers": updated_index,
@@ -477,8 +598,44 @@ class AuditMixin:
             warnings.append(f"{ROOT_INDEX} missing")
         else:
             index_text = idx_root_raw.decode()
-            if ".coworkers/state/" in index_text or ".coworkers/" in index_text:
+            in_active_tbl = False
+            legacy_index_ref = False
+            for line in index_text.splitlines():
+                stripped = line.strip()
+                if stripped.startswith("## "):
+                    in_active_tbl = stripped == "## Active task index"
+                    continue
+                if stripped.startswith("- Local constraints:"):
+                    continue
+                if ".coworkers/state/" in stripped:
+                    legacy_index_ref = True
+                    break
+                if (
+                    in_active_tbl
+                    or stripped.startswith(("- Workflow:", "- Helper:", "- Shared ", "- Task workspaces", "Roles are harness-agnostic;", "Append on creation;"))
+                ) and ".coworkers/" in stripped:
+                    legacy_index_ref = True
+                    break
+            if legacy_index_ref:
                 issues.append(f"{ROOT_INDEX} still references legacy .coworkers/ paths; migrate to v4 layout")
+
+        if task is None:
+            profile_path = self.root / STATE_DIR / "project-profile.md"
+            if profile_path.is_file() and not profile_path.is_symlink():
+                try:
+                    profile_text = profile_path.read_text(encoding="utf-8")
+                except (OSError, UnicodeDecodeError):
+                    profile_text = ""
+                stale_tokens = [
+                    tok
+                    for tok in ("COWORKERS.md", ".coworkers/", "blueberry:learned", "blueberry:router", "update-blueberry")
+                    if tok in profile_text
+                ]
+                if stale_tokens:
+                    warnings.append(
+                        f"{STATE_DIR}/project-profile.md still references legacy Blueberry paths/markers "
+                        f"({', '.join(stale_tokens)}); review and update for Orbit v4 (ORBIT.md, .orbit/, <!-- orbit:learned:start/end -->)"
+                    )
 
         legacy_state_dir = self.root / ".coworkers/state"
         legacy_v3_dir = self.root / LEGACY_STATE_DIR
@@ -576,12 +733,14 @@ class AuditMixin:
                     )
                 structural_lines = []
                 cur_sec = None
+                structural_prefixes = ("- Records:", "- Plan:", "- Dependencies:")
                 for line in lines:
-                    if line.startswith("## "):
-                        cur_sec = line.strip()
+                    stripped = line.strip()
+                    if stripped.startswith("## "):
+                        cur_sec = stripped
                         continue
-                    if cur_sec in (None, "## Current state", "## Scope and acceptance"):
-                        structural_lines.append(line)
+                    if cur_sec in (None, "## Current state", "## Scope and acceptance") and stripped.startswith(structural_prefixes):
+                        structural_lines.append(stripped)
                 if any(".coworkers/state/" in line or ".coworkers/" in line for line in structural_lines):
                     issues.append(f"{tid}: {rel} still references legacy .coworkers/ paths")
 

@@ -215,8 +215,14 @@ Installed copies change only through this explicit comparison, compatibility-aud
      mismatches, **do not deploy new rules/tools onto unaligned active boards**. Require an
      explicit user-approved **paused-writer window** (zero active claims/writers) + backup:
      - Run `coord.py migrate-layout --dry-run` → `--apply` (losslessly migrates
-       `COWORKERS.md` + `.coworkers/` → `ORBIT.md` + `.orbit/`, converts active boards &
-       `claims` markers, and preserves closed task prose byte-for-byte).
+       `COWORKERS.md` + `.coworkers/` → `ORBIT.md` + `.orbit/`, converts active board
+       pointers & `claims` markers without mutating append-only `Decisions`/`Handoffs`
+       prose, preserves closed task bodies byte-for-byte, and copies any Git-tracked
+       `.coworkers/` files into `.orbit/` without deleting tracked originals).
+     - On `v3 -> v4` upgrades, if `.orbit/project-profile.md` still references legacy
+       Blueberry paths/markers (`COWORKERS.md`, `.coworkers/`, `blueberry:learned`),
+       surface the `coord.py check` warning and ask before updating those paths/markers
+       while keeping user-authored repository context intact.
      - Normalize any active `state.md` missing required fields/sections or using legacy
        newest-first ordering additively without dropping or fabricating history.
      - Ask before relocating any legacy non-standard task-root files into `assets/`.
@@ -290,9 +296,12 @@ human-approved operation—never a silent side effect:
    if work cannot pause, defer migration and keep existing assets untouched.
 2. Inspect `python3 <orbit-checkout>/orbit/tools/coord.py migrate-layout --dry-run` first,
    then run `coord.py migrate-layout --apply` after approval (pass `--move-local-tests`
-   only if explicitly requested). Closed task bodies remain byte-for-byte intact.
+   only if explicitly requested). Closed task bodies and append-only `Decisions`/`Handoffs`
+   prose remain intact, and any Git-tracked files under `.coworkers/` are copied into
+   `.orbit/` without deleting the tracked originals (`git status` stays clean).
 3. Convert any legacy newest-first active board history into bottom-latest order once
-   without fabricating timestamps.
+   without fabricating timestamps, and review `.orbit/project-profile.md` (asking before
+   updating any stale `COWORKERS.md` / `.coworkers/` / `blueberry:learned` references).
 4. Deploy updated router (`<!-- orbit:router:start/end -->`), `.orbit/tools/` (`coord.py` +
    `coord_lib/`), and opted-in skills (`update-orbit`, etc.), run
    `coord.py install-diff --source <orbit-checkout> --write-manifest`,

@@ -2008,6 +2008,113 @@ class CoordinationTests(unittest.TestCase):
             self.assertEqual(new_manifest["files"]["AGENTS.md"]["marker_block"], "orbit:router")
             self.assertEqual(new_manifest["files"]["AGENTS.md"]["source"], "orbit/system-prompts/project.md")
 
+    def test_migrate_layout_preserves_git_tracked_legacy_files_and_immutable_history(self):
+        with tempfile.TemporaryDirectory(prefix="orbit-v3-git-mig-") as tmp:
+            repo = Path(tmp).resolve()
+            env = {**os.environ, "GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "t@example.com",
+                   "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "t@example.com"}
+            subprocess.run(["git", "init", "-q"], cwd=repo, check=True, env=env)
+
+            # Create a Git-tracked historical record under .coworkers/tasks/ (like orbit's own repo).
+            (repo / ".coworkers/tasks/tracked_rec").mkdir(parents=True)
+            tracked_body = "# tracked_rec\n\nHistorical record committed in Git.\n"
+            (repo / ".coworkers/tasks/tracked_rec/README.md").write_text(tracked_body, encoding="utf-8")
+            subprocess.run(["git", "add", ".coworkers/tasks/tracked_rec/README.md"], cwd=repo, check=True, env=env)
+            subprocess.run(["git", "commit", "-q", "-m", "add tracked historical record"], cwd=repo, check=True, env=env)
+
+            # Add untracked v3 workspace state (COWORKERS.md, shared, active task with prose citing .coworkers/,
+            # and a legacy project-profile.md citing blueberry:learned).
+            (repo / "COWORKERS.md").write_text(
+                "# COWORKERS — project entry point\n\n"
+                "- Workflow: `.coworkers/WORKFLOW.md`\n"
+                "- Helper: `.coworkers/tools/coord.py`\n"
+                "- Shared claims: `.coworkers/shared/README.md`\n\n"
+                "## Project context\n\n"
+                "- Local constraints: Preserve the tracked record in `.coworkers/tasks/tracked_rec/`.\n\n"
+                "## Active task index\n\n"
+                "| Added | Task ID | Purpose | State board |\n"
+                "|---|---|---|---|\n"
+                "| 2026-12-20 | mig_t | Test migration | `.coworkers/tasks/mig_t/state.md` |\n",
+                encoding="utf-8",
+            )
+            (repo / ".coworkers/shared").mkdir(parents=True)
+            (repo / ".coworkers/shared/README.md").write_text(
+                "# Shared coordination\n\n<!-- blueberry:claims:start -->\n"
+                "| Claim | Task | Session | Resources | Since | Job |\n|---|---|---|---|---|---|\n"
+                "<!-- blueberry:claims:end -->\n",
+                encoding="utf-8",
+            )
+            (repo / ".coworkers/tasks/mig_t/stages").mkdir(parents=True)
+            (repo / ".coworkers/tasks/mig_t/README.md").write_text("# mig_t\n", encoding="utf-8")
+            (repo / ".coworkers/tasks/mig_t/state.md").write_text(
+                "# Task: mig_t\n\n## Current state\n\n"
+                "- Goal: Test lossless v3 -> v4\n"
+                "- Mode: solo\n- State: review\n- Stage: single_stage\n"
+                "- Owner: solo/s1\n- Next: user — review\n- Workspace: (current workspace)\n"
+                "- Records: .coworkers/tasks/mig_t/README.md\n"
+                "- Plan: .coworkers/tasks/mig_t/README.md\n\n"
+                "## Scope and acceptance\n\n"
+                "- Acceptance: lossless `v3 (.coworkers/) -> v4 (.orbit/)` migration.\n"
+                "- Dependencies: see `.coworkers/shared/README.md`\n\n"
+                "## Decisions\n\n"
+                "- 2026-12-20 10:00 solo/s1 — Keep v3 (.coworkers/) -> v4 (.orbit/) lossless.\n\n"
+                "## Handoffs\n\n"
+                "- 2026-12-20 10:05 solo/s1 — Audited .coworkers/dream-log.md provenance.\n",
+                encoding="utf-8",
+            )
+            (repo / ".coworkers/tasks/README.md").write_text("# Task workspaces\n\n## Closed task archive\n", encoding="utf-8")
+            (repo / ".coworkers/project-profile.md").write_text(
+                "# Project profile\n\n- Target: `COWORKERS.md` and `<!-- blueberry:learned:start -->`\n",
+                encoding="utf-8",
+            )
+
+            st = coord.Store(repo)
+            dry = st.migrate_layout(apply=False)
+            self.assertEqual(dry["preserved_tracked_files"], [".coworkers/tasks/tracked_rec/README.md"])
+
+            res = st.migrate_layout(apply=True)
+            self.assertTrue(res["applied"])
+            self.assertEqual(res["preserved_tracked_files"], [".coworkers/tasks/tracked_rec/README.md"])
+
+            # 1. Tracked legacy file is copied to .orbit/ AND preserved in place (git status stays clean for tracked files).
+            self.assertEqual((repo / ".orbit/tasks/tracked_rec/README.md").read_text(encoding="utf-8"), tracked_body)
+            self.assertEqual((repo / ".coworkers/tasks/tracked_rec/README.md").read_text(encoding="utf-8"), tracked_body)
+            diff_tracked = subprocess.run(["git", "diff", "--name-only"], cwd=repo, capture_output=True, text=True, check=True)
+            self.assertEqual(diff_tracked.stdout.strip(), "")
+
+            # 2. Re-running migrate-layout dry-run is now idempotent (v4 -> v4, nothing left to move).
+            dry2 = st.migrate_layout(apply=False)
+            self.assertEqual(dry2["from_version"], "v4")
+            self.assertEqual(dry2["moved_task_dirs"], [])
+            self.assertEqual(dry2["preserved_tracked_files"], [".coworkers/tasks/tracked_rec/README.md"])
+
+            # 3. Structural pointers rewritten, while Local constraints + Scope prose + Decisions + Handoffs stay unmutated!
+            orbit_idx = (repo / "ORBIT.md").read_text(encoding="utf-8")
+            self.assertIn("- Workflow: `.orbit/WORKFLOW.md`", orbit_idx)
+            self.assertIn("- Local constraints: Preserve the tracked record in `.coworkers/tasks/tracked_rec/`.", orbit_idx)
+
+            board = (repo / ".orbit/tasks/mig_t/state.md").read_text(encoding="utf-8")
+            self.assertIn("- Records: .orbit/tasks/mig_t/README.md", board)
+            self.assertIn("- Plan: .orbit/tasks/mig_t/README.md", board)
+            self.assertIn("- Dependencies: see `.orbit/shared/README.md`", board)
+            self.assertIn("lossless `v3 (.coworkers/) -> v4 (.orbit/)` migration.", board)
+            self.assertIn("Keep v3 (.coworkers/) -> v4 (.orbit/) lossless.", board)
+            self.assertIn("Audited .coworkers/dream-log.md provenance.", board)
+
+            # 4. check() passes (zero false-positive issues on prose/Local constraints) AND warns on stale project-profile.md.
+            chk = st.check(check_links=True)
+            self.assertTrue(chk["ok"], chk)
+            self.assertTrue(any("project-profile.md still references legacy Blueberry" in w for w in chk["warnings"]), chk["warnings"])
+
+            # Updating project-profile.md clears the legacy warning cleanly.
+            (repo / ".orbit/project-profile.md").write_text(
+                "# Project profile\n\n- Target: `ORBIT.md` and `<!-- orbit:learned:start -->`\n",
+                encoding="utf-8",
+            )
+            chk2 = st.check(check_links=True)
+            self.assertTrue(chk2["ok"], chk2)
+            self.assertFalse(any("project-profile.md" in w for w in chk2["warnings"]), chk2["warnings"])
+
 
 if __name__ == "__main__":
     unittest.main()
