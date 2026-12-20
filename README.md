@@ -10,7 +10,7 @@ models**—pairing high-reasoning Planners with faster, lower-cost Executors ove
 on-demand Markdown context—Orbit ships as modular local assets and a zero-daemon stdlib
 CLI rather than another agent runtime.
 
-![Orbit architecture overview](assets/orbit_v1.jpeg)
+![Orbit architecture overview](assets/orbit-arch.jpg)
 
 ## Modular architecture — pick only what you need
 

@@ -6,7 +6,7 @@
 
 一套面向编码任务、轻量且低成本的多 Agent 与人机协同工作流，打通 **Pi、Antigravity、Codex CLI、Claude Code** 之间的跨 Harness 协作。围绕**面向分层模型的分层规则**设计——以极低上下文按需加载，让高推理 Planner 与低成本 Executor 围绕纯 Markdown 状态库安全接力；以模块化本地资产与零守护进程标准库 CLI 交付，而**不是**另一套重型 Agent 运行时。
 
-![Orbit 架构概览](assets/orbit_v1.jpeg)
+![Orbit 架构概览](assets/orbit-arch.jpg)
 
 ## 模块化架构 — 按需选用，轻装上阵
 

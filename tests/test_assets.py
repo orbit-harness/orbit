@@ -123,9 +123,10 @@ class AssetTests(unittest.TestCase):
         self.assertIn("Low contextual aggressiveness", readme)
         self.assertNotIn("Low prompt intrusion", readme)
         self.assertNotIn("No ownership of a project's", readme)
-        self.assertIn("assets/orbit_v1.jpeg", readme)
-        self.assertTrue((ROOT / "assets/orbit_v1.jpeg").is_file())
+        self.assertIn("assets/orbit-arch.jpg", readme)
+        self.assertTrue((ROOT / "assets/orbit-arch.jpg").is_file())
         self.assertFalse((ROOT / "assets/blueberry_v1.jpeg").exists())
+        self.assertFalse((ROOT / "assets/orbit_v1.jpeg").exists())
         self.assertLessEqual(len(readme.splitlines()), 185, "root README should stay concise via progressive disclosure")
         for section in ("Modular architecture — pick only what you need", "Features", "Design philosophy",
                         "Low-cost context footprint & selective isolation"):
@@ -375,7 +376,7 @@ class AssetTests(unittest.TestCase):
             "[English](README.md)",
             "examples/README.md",
             "https://github.com/orbit-harness/orbit/blob/main/INSTALL.md",
-            "assets/orbit_v1.jpeg",
+            "assets/orbit-arch.jpg",
             "## 模块化架构",
             "## 核心特性",
             "## 设计理念",
