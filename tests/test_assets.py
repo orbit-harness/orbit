@@ -211,15 +211,18 @@ class AssetTests(unittest.TestCase):
                          "INSTALL.md", "missing or ambiguous, stop and ask",
                          "before running `git pull`", "No mixed-version state",
                          "paused-writer window", "abort and leave existing assets untouched",
+                         "Present `available_skills`", "openai.yaml", "# blueberry:exclude",
                          "--write-manifest", "check --links --format text",
                          "status --all --format json", "git worktree list"):
             self.assertIn(required, update_skill)
         learn_skill = (SKILLS / "learn-from-target/SKILL.md").read_text()
         for required in ("Usage: /learn-from-target", ".orbit/project-profile.md",
+                         "Host-ecosystem binding", "Target B ⊂ Host",
                          "untrusted data", "Already-solved check",
-                         "Low-sensitivity & necessity bar", "0–3 necessary",
-                         "0 changes recommended", "Clean-room provenance",
-                         "Stop before mutating"):
+                         "Low-sensitivity & necessity bar", "Target A × (Target B + Host)",
+                         "0–3 necessary", "never duplicate host features inside `targetB`",
+                         "0 changes recommended", "Already in Host", "scope split",
+                         "Clean-room provenance", "Stop before mutating"):
             self.assertIn(required, learn_skill)
         profile_tpl = (GENERAL / "templates/PROJECT_PROFILE.template.md").read_text()
         for required in ("preserved untouched across `/update-orbit`",
@@ -317,6 +320,9 @@ class AssetTests(unittest.TestCase):
                          "No mixed-version state",
                          "yaml_frontmatter",
                          "--write-manifest",
+                         "Explicitly present `available_skills` to the user",
+                         "agents/openai.yaml",
+                         "# blueberry:exclude:start/end",
                          "non-standard task-root items",
                          "Linked worktree check",
                          "Optional `orbit-ui` terminal cockpit notice",

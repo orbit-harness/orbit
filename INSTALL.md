@@ -207,10 +207,14 @@ Installed copies change only through this explicit comparison, compatibility-aud
    ```
 2. **Compare and classify:** `install-diff` reads `orbit/adapters/harnesses.json` and
    `skills/manifest.json`, automatically aliases legacy Blueberry `toolkit/` / `blueberry`
-   paths in v1 manifests (zero `missing_upstream`), classifies installed assets
-   (`unchanged`, `upstream_only`, `local_only`, `both_modified`, `missing_local`), and lists
-   unchosen skills separately under `available_skills` (never forcing unchosen skills).
-   Surface any `non-standard task-root items` warnings as optional `assets/` tidy items.
+   paths in v1 manifests (zero `missing_upstream`), classifies installed assets (including
+   skill `agents/openai.yaml` companions) as `unchanged`, `upstream_only`, `local_only`,
+   `both_modified`, or `missing_local`, and lists unchosen skills separately under
+   `available_skills`. **Explicitly present `available_skills` to the user** (highlighting
+   new `core-lifecycle` skills such as `update-orbit`, plus optional `learn-from-target` /
+   `dream-reflect`) and ask which new skills to opt into—never forcing unchosen skills
+   silently, and never skipping asking. Surface any `non-standard task-root items`
+   warnings as optional `assets/` tidy items.
 3. **Apply, transfer incompatible task assets, and record:**
    - **No mixed-version state:** if Step 1 found incompatible layouts (including legacy
      Blueberry v2/v3 `.coworkers/` → Orbit v4 `.orbit/`) or active board schema/order
@@ -229,10 +233,15 @@ Installed copies change only through this explicit comparison, compatibility-aud
        newest-first ordering additively without dropping or fabricating history.
      - Ask before relocating any legacy non-standard task-root files into `assets/`.
      - If writers cannot pause or transfer is declined, **abort untouched**.
-   - Copy updated files (including full `coord_lib/`), preserve `ORBIT.md` index entries,
+   - Copy updated files (including full `coord_lib/`, any newly opted-in skills and their
+     `agents/openai.yaml` companions), preserve `ORBIT.md` index entries,
      `.orbit/project-profile.md`, `.orbit/dream-log.md`, any `<!-- orbit:learned:start/end -->`
-     block, boards/claims, and unrelated harness files; refresh provenance & ignore rules;
-     and run `coord.py install-diff --source <orbit-checkout> --write-manifest --format text`
+     block, boards/claims, and unrelated harness files; refresh provenance & ignore rules
+     (**consolidating any `# blueberry:exclude:start/end` or `# blueberry:ignore:start/end`
+     block into `# orbit:exclude:start/end` / `# orbit:ignore:start/end`** on `v3 -> v4`
+     migration—migrating active Orbit-managed harness excludes and dropping dead
+     `/COWORKERS.md` / `/.coworkers/` lines once no untracked legacy files remain); and run
+     `coord.py install-diff --source <orbit-checkout> --write-manifest --format text`
      (records `schema_version: 2`, `components`, `skills`, `pre_existed`, and
      `marker_block`: `"orbit:router"` or `"yaml_frontmatter"`).
 4. **Mandatory post-transfer recheck and report:**

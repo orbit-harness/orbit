@@ -2115,6 +2115,91 @@ class CoordinationTests(unittest.TestCase):
             self.assertTrue(chk2["ok"], chk2)
             self.assertFalse(any("project-profile.md" in w for w in chk2["warnings"]), chk2["warnings"])
 
+    def test_install_diff_tracks_skill_openai_yaml_companions(self):
+        with tempfile.TemporaryDirectory(prefix="orbit-openai-yaml-") as tmp:
+            root = Path(tmp).resolve()
+            (root / ".orbit").mkdir()
+            # Install two skills + task helper, with stale openai.yaml companions on task & fork-task
+            # and an up-to-date companion on task-cleaner.
+            for local_rel, src_rel, stale in (
+                (".agents/skills/task/SKILL.md", "orbit/adapters/antigravity/skills/task/SKILL.md", False),
+                (".agents/skills/task/agents/openai.yaml", "orbit/adapters/antigravity/skills/task/agents/openai.yaml", True),
+                (".agents/skills/fork-task/SKILL.md", "skills/fork-task/SKILL.md", False),
+                (".agents/skills/fork-task/agents/openai.yaml", "skills/fork-task/agents/openai.yaml", True),
+                (".agents/skills/task-cleaner/SKILL.md", "skills/task-cleaner/SKILL.md", False),
+                (".agents/skills/task-cleaner/agents/openai.yaml", "skills/task-cleaner/agents/openai.yaml", False),
+            ):
+                dst = root / local_rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                if stale:
+                    dst.write_text("interface:\n  display_name: Old Blueberry\n", encoding="utf-8")
+                else:
+                    dst.write_bytes((ROOT / src_rel).read_bytes())
+
+            st = coord.Store(root)
+
+            # 1. Without a manifest, default discovery includes companion agents/openai.yaml files.
+            diff_nom = st.install_diff(str(ROOT))
+            by_path = {item["path"]: item for item in diff_nom["files"]}
+            self.assertEqual(by_path[".agents/skills/task/agents/openai.yaml"]["status"], "unmanaged_no_base")
+            self.assertEqual(by_path[".agents/skills/fork-task/agents/openai.yaml"]["status"], "unmanaged_no_base")
+            self.assertEqual(by_path[".agents/skills/task-cleaner/agents/openai.yaml"]["status"], "unchanged")
+
+            # 2. With an older manifest that only recorded SKILL.md (not openai.yaml),
+            #    install_diff back-fills existing companion openai.yaml files on disk.
+            old_manifest = {
+                "schema_version": 2,
+                "components": ["orbit"],
+                "skills": ["fork-task", "task-cleaner"],
+                "files": {
+                    ".agents/skills/task/SKILL.md": {
+                        "source": "orbit/adapters/antigravity/skills/task/SKILL.md",
+                        "sha256": hashlib.sha256((ROOT / "orbit/adapters/antigravity/skills/task/SKILL.md").read_bytes()).hexdigest(),
+                    },
+                    ".agents/skills/fork-task/SKILL.md": {
+                        "source": "skills/fork-task/SKILL.md",
+                        "sha256": hashlib.sha256((ROOT / "skills/fork-task/SKILL.md").read_bytes()).hexdigest(),
+                    },
+                    ".agents/skills/task-cleaner/SKILL.md": {
+                        "source": "skills/task-cleaner/SKILL.md",
+                        "sha256": hashlib.sha256((ROOT / "skills/task-cleaner/SKILL.md").read_bytes()).hexdigest(),
+                    },
+                },
+            }
+            (root / ".orbit/install-manifest.json").write_text(json.dumps(old_manifest), encoding="utf-8")
+            diff_m = st.install_diff(str(ROOT))
+            by_path_m = {item["path"]: item for item in diff_m["files"]}
+            self.assertEqual(by_path_m[".agents/skills/task/agents/openai.yaml"]["status"], "unmanaged_no_base")
+            self.assertEqual(by_path_m[".agents/skills/fork-task/agents/openai.yaml"]["status"], "unmanaged_no_base")
+            self.assertEqual(by_path_m[".agents/skills/task-cleaner/agents/openai.yaml"]["status"], "unchanged")
+
+            # 3. Once tracked in the manifest with a matching base hash, stale companions classify as upstream_only.
+            stale_sha = hashlib.sha256(b"interface:\n  display_name: Old Blueberry\n").hexdigest()
+            old_manifest["files"][".agents/skills/fork-task/agents/openai.yaml"] = {
+                "source": "skills/fork-task/agents/openai.yaml",
+                "sha256": stale_sha,
+            }
+            (root / ".orbit/install-manifest.json").write_text(json.dumps(old_manifest), encoding="utf-8")
+            diff_3way = st.install_diff(str(ROOT))
+            by_path_3way = {item["path"]: item for item in diff_3way["files"]}
+            self.assertEqual(by_path_3way[".agents/skills/fork-task/agents/openai.yaml"]["status"], "upstream_only")
+
+            # 4. After refreshing stale companions and writing the manifest, they are tracked and unchanged.
+            (root / ".agents/skills/task/agents/openai.yaml").write_bytes(
+                (ROOT / "orbit/adapters/antigravity/skills/task/agents/openai.yaml").read_bytes()
+            )
+            (root / ".agents/skills/fork-task/agents/openai.yaml").write_bytes(
+                (ROOT / "skills/fork-task/agents/openai.yaml").read_bytes()
+            )
+            wm = st.install_diff(str(ROOT), write_manifest=True)
+            self.assertTrue(wm["manifest_written"])
+            saved = json.loads((root / ".orbit/install-manifest.json").read_text(encoding="utf-8"))
+            self.assertIn(".agents/skills/task/agents/openai.yaml", saved["files"])
+            self.assertIn(".agents/skills/fork-task/agents/openai.yaml", saved["files"])
+            self.assertIn(".agents/skills/task-cleaner/agents/openai.yaml", saved["files"])
+            diff_clean = st.install_diff(str(ROOT))
+            self.assertTrue(all(item["status"] == "unchanged" for item in diff_clean["files"]), diff_clean["files"])
+
 
 if __name__ == "__main__":
     unittest.main()

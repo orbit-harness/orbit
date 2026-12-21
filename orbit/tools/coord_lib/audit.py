@@ -1011,12 +1011,20 @@ class AuditMixin:
                 if helper["destination"] not in seen_defaults:
                     default_pairs.append((helper["destination"], helper["source"], None))
                     seen_defaults.add(helper["destination"])
+                if helper["destination"].endswith("/SKILL.md") and helper["source"].endswith("/SKILL.md"):
+                    oyaml_dst = helper["destination"][: -len("/SKILL.md")] + "/agents/openai.yaml"
+                    oyaml_src = helper["source"][: -len("/SKILL.md")] + "/agents/openai.yaml"
+                    if oyaml_dst not in seen_defaults:
+                        default_pairs.append((oyaml_dst, oyaml_src, None))
+                        seen_defaults.add(oyaml_dst)
         if not skill_prefixes:
             skill_prefixes = [".agents/skills", ".claude/skills"]
         for fallback_helper in (
             (".agents/skills/task/SKILL.md", "orbit/adapters/antigravity/skills/task/SKILL.md", None),
+            (".agents/skills/task/agents/openai.yaml", "orbit/adapters/antigravity/skills/task/agents/openai.yaml", None),
             (".pi/prompts/task.md", "orbit/adapters/pi/prompts/task.md", None),
             (".claude/skills/task/SKILL.md", "orbit/adapters/antigravity/skills/task/SKILL.md", None),
+            (".claude/skills/task/agents/openai.yaml", "orbit/adapters/antigravity/skills/task/agents/openai.yaml", None),
         ):
             if fallback_helper[0] not in seen_defaults:
                 default_pairs.append(fallback_helper)
@@ -1030,10 +1038,18 @@ class AuditMixin:
                 if lrel not in seen_defaults:
                     default_pairs.append((lrel, spath, None))
                     seen_defaults.add(lrel)
-            legacy_upd = f"{prefix}/update-blueberry/SKILL.md"
-            if legacy_upd not in seen_defaults:
-                default_pairs.append((legacy_upd, "skills/update-orbit/SKILL.md", None))
-                seen_defaults.add(legacy_upd)
+                oyaml_src = item.get("openai_yaml") or f"skills/{sname}/agents/openai.yaml"
+                oyaml_rel = f"{prefix}/{sname}/agents/openai.yaml"
+                if oyaml_rel not in seen_defaults:
+                    default_pairs.append((oyaml_rel, oyaml_src, None))
+                    seen_defaults.add(oyaml_rel)
+            for legacy_rel, canonical_src in (
+                (f"{prefix}/update-blueberry/SKILL.md", "skills/update-orbit/SKILL.md"),
+                (f"{prefix}/update-blueberry/agents/openai.yaml", "skills/update-orbit/agents/openai.yaml"),
+            ):
+                if legacy_rel not in seen_defaults:
+                    default_pairs.append((legacy_rel, canonical_src, None))
+                    seen_defaults.add(legacy_rel)
 
         def _strip_yaml_frontmatter(text):
             if text.startswith("---\n"):
@@ -1229,6 +1245,16 @@ class AuditMixin:
                     for local_rel, src_rel, marker in _coord_lib_pairs_for(state_prefix):
                         if local_rel not in manifest_files:
                             entries.append((local_rel, src_rel, None, marker))
+            for local_rel, meta in sorted(manifest_files.items()):
+                if not local_rel.endswith("/SKILL.md") or not isinstance(meta, dict):
+                    continue
+                norm_skill_src = _normalize_source_path(meta.get("source"))
+                if not norm_skill_src or not norm_skill_src.endswith("/SKILL.md"):
+                    continue
+                oyaml_local = local_rel[: -len("/SKILL.md")] + "/agents/openai.yaml"
+                oyaml_src = norm_skill_src[: -len("/SKILL.md")] + "/agents/openai.yaml"
+                if oyaml_local not in manifest_files and (self.root / oyaml_local).is_file():
+                    entries.append((oyaml_local, oyaml_src, None, None))
         else:
             for local_rel, src_rel, marker in default_pairs:
                 cand = self.root / local_rel

@@ -33,17 +33,17 @@ never run stale migration rules.
 
 3. **Apply approved updates with safety gates:**
    - Propose additive merges for `upstream_only`, `local_only`, `both_modified`, and
-     `missing_local` assets (`coord_lib/`, installed skills, self-updating `update-orbit`),
-     preserving unrelated instructions and harness configs. Never force unchosen
-     `available_skills` without approval.
-   - **No mixed-version state:** On incompatible layouts (incl. `.coworkers/` → `.orbit/`),
-     board schema/order mismatches, or index/archive drift, require an approved
-     **paused-writer window** (zero active claims/writers) + backup before lossless
-     transfer (`coord.py migrate-layout --dry-run` → `--apply`); if declined or writers
-     cannot pause, abort and leave existing assets untouched.
-   - Ask before editing Git-tracked `AGENTS.md`, `CLAUDE.md`, or `.gitignore`, or running
-     user-global `orbit-ui` commands (`--install`/`--sync`/`--init-config`/`--checkhealth`).
-     Never run workloads, cleanup, or `git commit`/`git push`.
+     `missing_local` assets (`coord_lib/`, skills + `openai.yaml`), keeping unrelated
+     configs. Present `available_skills` (e.g. `update-orbit`, `learn-from-target`,
+     `dream-reflect`) and ask which to opt into; never force unchosen skills. On v3→v4,
+     consolidate `# blueberry:exclude`/`ignore` into `# orbit:exclude`/`ignore`.
+   - **No mixed-version state:** On incompatible layouts (`.coworkers/` → `.orbit/`),
+     board schema/order mismatches, or index drift, require an approved
+     **paused-writer window** (zero active claims/writers) + backup before
+     `coord.py migrate-layout --dry-run` → `--apply`; if declined or busy,
+     abort and leave existing assets untouched.
+   - Ask before editing tracked `AGENTS.md`, `CLAUDE.md`, `.gitignore`, or running
+     user-global `orbit-ui` commands. Never run workloads, cleanup, or `git commit`/`push`.
 
 4. **Refresh manifest, recheck, and report:**
    - Run `coord.py install-diff --source <orbit-checkout> --write-manifest` (skip on clean
