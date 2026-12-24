@@ -103,25 +103,91 @@ pub fn parse_osc_prompt_state(stream: &str) -> OscPromptState {
     state
 }
 
-/// Strip ANSI CSI/OSC escape sequences and check whether the bottom prompt line
-/// contains unsent human draft text (Tier 2 `draft_wait` safety check).
+/// Strip ANSI CSI/OSC escape sequences and check whether the visible prompt line
+/// (including prompts placed above TUI status footers such as `agy`/`pi`) contains
+/// unsent human draft text (Tier 2 `draft_wait` safety check).
 pub fn has_unsent_draft(pane_text: &str) -> bool {
     let cleaned = strip_ansi_sequences(pane_text);
-    let Some(last) = cleaned
+    for line in cleaned
         .lines()
         .rev()
         .map(str::trim_end)
-        .find(|line| !line.trim().is_empty())
-    else {
-        return false;
-    };
-    let trimmed = last.trim_start();
-    for prefix in ["> ", "❯ ", "$ ", "pi> ", "orbit> ", "codex> ", "claude> "] {
-        if let Some(after) = trimmed.strip_prefix(prefix) {
-            return !after.trim().is_empty();
+        .filter(|line| !line.trim().is_empty())
+        .take(8)
+    {
+        let trimmed = line.trim_start();
+        if is_tui_footer_chrome(trimmed) {
+            continue;
         }
+        for prefix in ["> ", "❯ ", "$ ", "pi> ", "orbit> ", "codex> ", "claude> "] {
+            if let Some(after) = trimmed.strip_prefix(prefix) {
+                return !after.trim().is_empty();
+            }
+        }
+        if matches!(trimmed, ">" | "❯" | "$") {
+            return false;
+        }
+        // Reached non-footer, non-prompt output line — stop scanning upward.
+        break;
     }
     false
+}
+
+/// Detect active TUI footer busy indicators (e.g., `agy` `╭─ ⚙ WORKING`).
+fn has_tui_busy_footer(pane_text: &str) -> bool {
+    let cleaned = strip_ansi_sequences(pane_text);
+    cleaned
+        .lines()
+        .rev()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .take(4)
+        .any(|line| line.contains("⚙ WORKING") || line.contains("Running command..."))
+}
+
+fn is_tui_footer_chrome(trimmed: &str) -> bool {
+    if trimmed.is_empty() {
+        return true;
+    }
+    let first = trimmed.chars().next().unwrap_or(' ');
+    if matches!(first, '─' | '━' | '═' | '╭' | '╰' | '│' | '├' | '└') {
+        return true;
+    }
+    trimmed.starts_with("ctx ")
+}
+
+/// Collapse whitespace/newlines and truncate safely on UTF-8 char boundaries so
+/// terminal wake injections stay single-line and well below OS PTY input buffer limits.
+pub fn truncate_single_line(raw: &str, max_chars: usize) -> String {
+    let compact = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if compact.chars().count() <= max_chars {
+        return compact;
+    }
+    let keep = max_chars.saturating_sub(3);
+    let mut out: String = compact.chars().take(keep).collect();
+    out.push_str("...");
+    out
+}
+
+/// Build a compact, bounded single-line wake prompt pointing the target role to `state.md`.
+pub fn build_wake_prompt(
+    task_id: &str,
+    role: &str,
+    from_actor: &str,
+    summary: &str,
+    board_revision: &str,
+) -> String {
+    let rev_short: String = board_revision.chars().take(8).collect();
+    let rev_tag = if rev_short.is_empty() {
+        String::new()
+    } else {
+        format!(" (rev {rev_short})")
+    };
+    let short_summary = truncate_single_line(summary, 120);
+    let prompt = format!(
+        "[Orbit wake task={task_id} role={role} from={from_actor}] Read .orbit/tasks/{task_id}/state.md{rev_tag} — {short_summary}"
+    );
+    truncate_single_line(&prompt, 240)
 }
 
 fn strip_ansi_sequences(input: &str) -> String {
@@ -916,6 +982,24 @@ impl WakeTransport for AcpTransport {
     }
 }
 
+async fn run_tmux_with_timeout(
+    tmux_bin: &str,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<std::process::Output, String> {
+    let mut cmd = Command::new(tmux_bin);
+    cmd.args(args).kill_on_drop(true);
+    match tokio::time::timeout(timeout, cmd.output()).await {
+        Ok(Ok(out)) => Ok(out),
+        Ok(Err(e)) => Err(format!("failed to run '{tmux_bin}': {e}")),
+        Err(_) => Err(format!(
+            "tmux {} timed out after {:.1}s",
+            args.first().copied().unwrap_or(""),
+            timeout.as_secs_f64()
+        )),
+    }
+}
+
 /// Tier 2A: `tmux` pane wake injection with `OSC 7501`/`7577` and `draft_wait` safety.
 pub struct TmuxPaneTransport;
 
@@ -943,11 +1027,14 @@ impl WakeTransport for TmuxPaneTransport {
                 };
             };
             let tmux_bin = std::env::var("ORBIT_TMUX_BIN").unwrap_or_else(|_| "tmux".to_string());
+            let tmux_timeout = Duration::from_secs_f64(ctx.timeout_secs.clamp(0.5, 10.0));
 
-            let capture = match Command::new(&tmux_bin)
-                .args(["capture-pane", "-p", "-e", "-t", pane])
-                .output()
-                .await
+            let capture = match run_tmux_with_timeout(
+                &tmux_bin,
+                &["capture-pane", "-p", "-e", "-t", pane],
+                tmux_timeout,
+            )
+            .await
             {
                 Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).to_string(),
                 Ok(out) => {
@@ -969,9 +1056,9 @@ impl WakeTransport for TmuxPaneTransport {
                         transport: TransportKind::TmuxPane,
                         status: DeliveryStatus::FailedClosed {
                             reason: "tmux_unavailable".to_string(),
-                            detail: format!("failed to run '{tmux_bin}': {e}"),
+                            detail: e.clone(),
                         },
-                        detail: format!("tmux spawn failed: {e}"),
+                        detail: e,
                         response_payload: None,
                     };
                 }
@@ -979,7 +1066,8 @@ impl WakeTransport for TmuxPaneTransport {
 
             let osc = parse_osc_prompt_state(&capture);
             let draft_detected = osc.draft_non_empty || has_unsent_draft(&capture);
-            let busy_detected = osc.saw_ready_signal && !osc.ready;
+            let busy_detected =
+                (osc.saw_ready_signal && !osc.ready) || has_tui_busy_footer(&capture);
             if draft_detected || busy_detected {
                 return DeliveryReceipt {
                     transport: TransportKind::TmuxPane,
@@ -996,16 +1084,25 @@ impl WakeTransport for TmuxPaneTransport {
                 };
             }
 
-            let send_literal = Command::new(&tmux_bin)
-                .args(["send-keys", "-t", pane, "-l", &ctx.prompt_text])
-                .output()
-                .await;
+            // Defense-in-depth: keep tmux literal keystrokes single-line and bounded well
+            // below OS PTY canonical input limits (~1024 bytes on macOS).
+            let safe_prompt = truncate_single_line(&ctx.prompt_text, 280);
+            let send_literal = run_tmux_with_timeout(
+                &tmux_bin,
+                &["send-keys", "-t", pane, "-l", &safe_prompt],
+                tmux_timeout,
+            )
+            .await;
             let send_enter = match send_literal {
                 Ok(out) if out.status.success() => {
-                    Command::new(&tmux_bin)
-                        .args(["send-keys", "-t", pane, "Enter"])
-                        .output()
-                        .await
+                    // Brief settle delay so interactive TUIs (agy/pi) absorb the text before Enter.
+                    tokio::time::sleep(Duration::from_millis(80)).await;
+                    run_tmux_with_timeout(
+                        &tmux_bin,
+                        &["send-keys", "-t", pane, "Enter"],
+                        tmux_timeout,
+                    )
+                    .await
                 }
                 Ok(out) => {
                     return DeliveryReceipt {
@@ -1021,10 +1118,8 @@ impl WakeTransport for TmuxPaneTransport {
                 Err(e) => {
                     return DeliveryReceipt {
                         transport: TransportKind::TmuxPane,
-                        status: DeliveryStatus::TransportError(format!(
-                            "tmux send-keys error: {e}"
-                        )),
-                        detail: format!("send-keys error: {e}"),
+                        status: DeliveryStatus::TransportError(e.clone()),
+                        detail: e,
                         response_payload: None,
                     };
                 }
@@ -1050,10 +1145,8 @@ impl WakeTransport for TmuxPaneTransport {
                 },
                 Err(e) => DeliveryReceipt {
                     transport: TransportKind::TmuxPane,
-                    status: DeliveryStatus::TransportError(format!(
-                        "tmux send-keys Enter error: {e}"
-                    )),
-                    detail: format!("send-keys Enter error: {e}"),
+                    status: DeliveryStatus::TransportError(e.clone()),
+                    detail: e,
                     response_payload: None,
                 },
             }
@@ -1479,5 +1572,32 @@ mod tests {
                 Some(vec!["agy".to_string(), "acp".to_string()])
             );
         }
+    }
+
+    #[test]
+    fn footer_aware_draft_wait_and_bounded_wake_prompt() {
+        let agy_idle = "done\n────────\n>\n────────\n╭─ READY ╱ agy\n╰─ ctx 60%";
+        assert!(!has_unsent_draft(agy_idle));
+        assert!(!has_tui_busy_footer(agy_idle));
+
+        let agy_draft =
+            "done\n────────\n> typing half a sentence\n────────\n╭─ READY ╱ agy\n╰─ ctx 60%";
+        assert!(has_unsent_draft(agy_draft));
+
+        let agy_working = "done\n────────\n>\n────────\n╭─ ⚙ WORKING [auto] ╱ agy\n╰─ ctx 60%";
+        assert!(!has_unsent_draft(agy_working));
+        assert!(has_tui_busy_footer(agy_working));
+
+        let long_summary = "Completed Slice 2C\n".repeat(80);
+        let prompt = build_wake_prompt(
+            "orbit_opt",
+            "planner",
+            "executor/pi-1",
+            &long_summary,
+            "de94020b194595a0b46f3845",
+        );
+        assert!(!prompt.contains('\n'));
+        assert!(prompt.chars().count() <= 240);
+        assert!(prompt.contains("Read .orbit/tasks/orbit_opt/state.md (rev de94020b)"));
     }
 }

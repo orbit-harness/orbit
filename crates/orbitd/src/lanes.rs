@@ -19,7 +19,8 @@ use crate::effect_log::{EffectJournal, EffectRecord, EffectStatus};
 use crate::hooks::{HookEvent, run_transition_hooks};
 use crate::remote::{RemoteWakePayload, execute_remote_wake};
 use crate::transport::{
-    DeliveryStatus, WakeContext, WakeTransport, default_transport_for, split_shell_words,
+    DeliveryStatus, WakeContext, WakeTransport, build_wake_prompt, default_transport_for,
+    split_shell_words,
 };
 
 pub const ROLE_LANES: [&str; 4] = ["planner", "executor", "reviewer", "solo"];
@@ -314,9 +315,12 @@ async fn process_single_ticket(
         .await;
     };
 
-    let prompt_text = format!(
-        "[Orbit wake task={} role={} from={}] {}",
-        ticket.task_id, role, ticket.from_actor, ticket.summary
+    let prompt_text = build_wake_prompt(
+        &ticket.task_id,
+        role,
+        &ticket.from_actor,
+        &ticket.summary,
+        &ticket.board_revision,
     );
 
     // Handle remote/unverifiable seats via capability-gated wire handshake when explicitly configured;
