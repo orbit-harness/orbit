@@ -1064,6 +1064,7 @@ fn guide_topics_match_embedded_sources() {
         ("tools", "orbit/tools/README.md"),
         ("router", "orbit/system-prompts/project.md"),
         ("runs", "orbit/templates/runs-policy.md"),
+        ("trust", "SECURITY.md"),
     ];
     for (topic, source) in topics {
         let out = run_orbit(None, None, &["guide", topic]);
