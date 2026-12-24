@@ -1,0 +1,569 @@
+//! `.orbit/sessions.json` human-bound seat registry with anti-hijack `--replace`
+//! protection and atomic sync into `TaskStateV5::seats` + `events.jsonl`.
+
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, json};
+
+use crate::OrbitError;
+use crate::lock::AdvisoryLock;
+use crate::root::{safe_relative_path, validate_canonical_root};
+use crate::storage::{EventQuery, JsonlDirStorage, OpenMode, Storage};
+use crate::v4::reader::{check_task, sha256_hex};
+use crate::v5::policy::require_trusted_for_automation;
+use crate::v5::projector::render_hot_state_md;
+use crate::v5::schema::{
+    EventKind, ExecutionMode, LivenessState, OrbitEvent, RoleSeat, TaskStateV5, V5_EVENTS_FILE,
+    V5_SCHEMA_VERSION, V5_SESSIONS_REL, V5_STATE_FILE, check_actor,
+};
+use crate::v5::{evaluate_pid_liveness, now_board_timestamp};
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TransportKind {
+    PiRpc,
+    Acp,
+    OrbitPty,
+    TmuxPane,
+    ColdResume,
+    #[default]
+    ExternalCard,
+}
+
+impl TransportKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::PiRpc => "pi_rpc",
+            Self::Acp => "acp",
+            Self::OrbitPty => "orbit_pty",
+            Self::TmuxPane => "tmux_pane",
+            Self::ColdResume => "cold_resume",
+            Self::ExternalCard => "external_card",
+        }
+    }
+
+    pub fn parse_str(value: &str) -> Result<Self, OrbitError> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "pi_rpc" | "pi-rpc" | "rpc" => Ok(Self::PiRpc),
+            "acp" => Ok(Self::Acp),
+            "orbit_pty" | "orbit-pty" | "pty" => Ok(Self::OrbitPty),
+            "tmux_pane" | "tmux-pane" | "tmux" => Ok(Self::TmuxPane),
+            "cold_resume" | "cold-resume" | "resume" => Ok(Self::ColdResume),
+            "external_card" | "external-card" | "card" => Ok(Self::ExternalCard),
+            other => Err(OrbitError::invalid(format!(
+                "invalid transport '{other}'; expected pi_rpc, acp, orbit_pty, tmux_pane, cold_resume, or external_card"
+            ))),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SessionRecord {
+    pub task_id: String,
+    pub role: String,
+    pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
+    #[serde(default)]
+    pub transport: TransportKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handle: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
+    #[serde(default)]
+    pub liveness: LivenessState,
+    pub bound_at: String,
+    pub updated_at: String,
+}
+
+impl SessionRecord {
+    pub fn to_role_seat(&self) -> RoleSeat {
+        RoleSeat {
+            role: self.role.clone(),
+            session_id: self.session_id.clone(),
+            harness: self.harness.clone(),
+            transport: Some(self.transport.as_str().to_string()),
+            liveness: self.liveness,
+            host: self.host.clone(),
+            pid: self.pid,
+            handle: self.handle.clone(),
+            updated_at: self.updated_at.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SessionsFileV5 {
+    pub schema_version: u32,
+    pub revision: String,
+    pub sessions: Vec<SessionRecord>,
+}
+
+impl Default for SessionsFileV5 {
+    fn default() -> Self {
+        let mut f = Self {
+            schema_version: V5_SCHEMA_VERSION,
+            revision: String::new(),
+            sessions: Vec::new(),
+        };
+        let _ = f.recompute_revision();
+        f
+    }
+}
+
+impl SessionsFileV5 {
+    pub fn recompute_revision(&mut self) -> Result<String, OrbitError> {
+        self.revision.clear();
+        let bytes = serde_json::to_vec(self)
+            .map_err(|e| OrbitError::invalid(format!("serialize sessions.json: {e}")))?;
+        let hash = sha256_hex(&bytes);
+        self.revision = hash.clone();
+        Ok(hash)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct BindRoleRequest {
+    pub task_id: String,
+    pub role: String,
+    pub session_id: String,
+    pub harness: Option<String>,
+    pub transport: TransportKind,
+    pub handle: Option<String>,
+    pub host: Option<String>,
+    pub pid: Option<u32>,
+    pub replace: bool,
+    pub liveness_override: Option<LivenessState>,
+}
+
+#[derive(Debug, Clone)]
+pub struct UnbindRoleRequest {
+    pub task_id: String,
+    pub role: String,
+    pub session_id: Option<String>,
+    pub force: bool,
+}
+
+fn check_bindable_role(role: &str) -> Result<String, OrbitError> {
+    let lower = role.trim().to_ascii_lowercase();
+    match lower.as_str() {
+        "planner" | "executor" | "reviewer" | "solo" => Ok(lower),
+        other => Err(OrbitError::invalid(format!(
+            "invalid bindable role '{other}'; expected planner, executor, reviewer, or solo"
+        ))),
+    }
+}
+
+fn read_sessions_file(root: &Path) -> Result<SessionsFileV5, OrbitError> {
+    let path = safe_relative_path(root, V5_SESSIONS_REL, false)?;
+    if !path.exists() {
+        return Ok(SessionsFileV5::default());
+    }
+    let bytes = fs::read(&path)?;
+    serde_json::from_slice(&bytes)
+        .map_err(|e| OrbitError::invalid(format!("corrupt sessions.json: {e}")))
+}
+
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), OrbitError> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| OrbitError::invalid("missing parent dir"))?;
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("orbit-tmp");
+    let tmp = parent.join(format!(".{name}.tmp.{}", std::process::id()));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(&tmp)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+/// Strictly read-only listing of bound seats with freshly evaluated 3-valued liveness.
+pub fn list_sessions(
+    root: &Path,
+    task_filter: Option<&str>,
+) -> Result<Vec<SessionRecord>, OrbitError> {
+    let canonical = validate_canonical_root(root)?;
+    if let Some(tid) = task_filter {
+        check_task(tid)?;
+    }
+    let file = read_sessions_file(&canonical)?;
+    let mut out = Vec::new();
+    for mut rec in file.sessions {
+        if let Some(tid) = task_filter
+            && rec.task_id != tid
+        {
+            continue;
+        }
+        if rec.pid.is_some() {
+            rec.liveness = evaluate_pid_liveness(rec.pid, rec.host.as_deref());
+        }
+        out.push(rec);
+    }
+    Ok(out)
+}
+
+/// Bind a human session to `(task_id, role)` in `.orbit/sessions.json` and `TaskStateV5::seats`.
+///
+/// Refuses silent seat hijacking with exit `3` (`code: "seat_already_bound"`) unless `replace == true`.
+pub fn bind_role(
+    root: &Path,
+    req: BindRoleRequest,
+    timeout_secs: f64,
+) -> Result<SessionRecord, OrbitError> {
+    let canonical = validate_canonical_root(root)?;
+    check_task(&req.task_id)?;
+    let role = check_bindable_role(&req.role)?;
+    check_actor(&req.session_id)?;
+
+    let _sessions_lock = AdvisoryLock::acquire(&canonical, V5_SESSIONS_REL, timeout_secs)?;
+    let task_state_rel = format!(".orbit/tasks/{}/{V5_STATE_FILE}", req.task_id);
+    let _task_lock = AdvisoryLock::acquire(&canonical, &task_state_rel, timeout_secs)?;
+
+    let ro = JsonlDirStorage::open(&canonical, OpenMode::ReadOnly)?;
+    let mut state = ro.get_task(&req.task_id)?;
+    let mut events = ro.get_events(&req.task_id, &EventQuery::default())?;
+
+    let mut sessions_file = read_sessions_file(&canonical)?;
+    if let Some(existing) = sessions_file
+        .sessions
+        .iter()
+        .find(|s| s.task_id == req.task_id && s.role == role)
+        && !req.replace
+    {
+        let mut details = Map::new();
+        details.insert("code".to_string(), json!("seat_already_bound"));
+        details.insert("task_id".to_string(), json!(req.task_id));
+        details.insert("role".to_string(), json!(role));
+        details.insert("existing_session".to_string(), json!(existing.session_id));
+        return Err(OrbitError::conflict(format!(
+            "role '{role}' on task '{}' is already bound to '{}'; pass --replace to rebind explicitly",
+            req.task_id, existing.session_id
+        ))
+        .with_details(details));
+    }
+
+    let now = now_board_timestamp();
+    let liveness = req
+        .liveness_override
+        .unwrap_or_else(|| evaluate_pid_liveness(req.pid, req.host.as_deref()));
+
+    let record = SessionRecord {
+        task_id: req.task_id.clone(),
+        role: role.clone(),
+        session_id: req.session_id.clone(),
+        harness: req.harness,
+        transport: req.transport,
+        handle: req.handle,
+        host: req.host,
+        pid: req.pid,
+        liveness,
+        bound_at: now.clone(),
+        updated_at: now.clone(),
+    };
+
+    sessions_file
+        .sessions
+        .retain(|s| !(s.task_id == req.task_id && s.role == role));
+    sessions_file.sessions.push(record.clone());
+    sessions_file
+        .sessions
+        .sort_by(|a, b| (&a.task_id, &a.role).cmp(&(&b.task_id, &b.role)));
+    sessions_file.recompute_revision()?;
+
+    let sessions_path = safe_relative_path(&canonical, V5_SESSIONS_REL, true)?;
+    let sessions_bytes = serde_json::to_vec_pretty(&sessions_file)
+        .map_err(|e| OrbitError::invalid(format!("serialize sessions.json: {e}")))?;
+    write_atomic(&sessions_path, &sessions_bytes)?;
+
+    // Sync into TaskStateV5::seats + events.jsonl + projected Hot state.md.
+    state.seats.insert(role.clone(), record.to_role_seat());
+    let ev = build_seat_event(
+        &state,
+        &events,
+        &req.session_id,
+        "bound",
+        &role,
+        &req.session_id,
+        record.transport.as_str(),
+    );
+    state.head_event_id = Some(ev.id.clone());
+    state.updated_at = now;
+    state.rev_seq += 1;
+    state.recompute_revision()?;
+
+    append_and_persist_task(&canonical, &state, &mut events, &ev)?;
+    Ok(record)
+}
+
+/// Unbind `(task_id, role)` from `.orbit/sessions.json` and `TaskStateV5::seats`.
+pub fn unbind_role(
+    root: &Path,
+    req: UnbindRoleRequest,
+    timeout_secs: f64,
+) -> Result<SessionRecord, OrbitError> {
+    let canonical = validate_canonical_root(root)?;
+    check_task(&req.task_id)?;
+    let role = check_bindable_role(&req.role)?;
+    if let Some(ref sid) = req.session_id {
+        check_actor(sid)?;
+    }
+
+    let _sessions_lock = AdvisoryLock::acquire(&canonical, V5_SESSIONS_REL, timeout_secs)?;
+    let task_state_rel = format!(".orbit/tasks/{}/{V5_STATE_FILE}", req.task_id);
+    let _task_lock = AdvisoryLock::acquire(&canonical, &task_state_rel, timeout_secs)?;
+
+    let mut sessions_file = read_sessions_file(&canonical)?;
+    let idx = sessions_file
+        .sessions
+        .iter()
+        .position(|s| s.task_id == req.task_id && s.role == role)
+        .ok_or_else(|| {
+            OrbitError::invalid(format!(
+                "role '{role}' on task '{}' is not currently bound",
+                req.task_id
+            ))
+        })?;
+    if !req.force {
+        match req.session_id.as_deref() {
+            Some(caller) if caller == sessions_file.sessions[idx].session_id => {}
+            Some(caller) => {
+                return Err(OrbitError::conflict(format!(
+                    "role '{role}' is bound to '{}', not '{caller}'; pass --force to unbind",
+                    sessions_file.sessions[idx].session_id
+                )));
+            }
+            None => {
+                return Err(OrbitError::conflict(format!(
+                    "role '{role}' is bound to '{}'; pass --session or --force to unbind",
+                    sessions_file.sessions[idx].session_id
+                )));
+            }
+        }
+    }
+
+    let removed = sessions_file.sessions.remove(idx);
+    sessions_file.recompute_revision()?;
+    let sessions_path = safe_relative_path(&canonical, V5_SESSIONS_REL, true)?;
+    let sessions_bytes = serde_json::to_vec_pretty(&sessions_file)
+        .map_err(|e| OrbitError::invalid(format!("serialize sessions.json: {e}")))?;
+    write_atomic(&sessions_path, &sessions_bytes)?;
+
+    let ro = JsonlDirStorage::open(&canonical, OpenMode::ReadOnly)?;
+    if let Ok(mut state) = ro.get_task(&req.task_id) {
+        let mut events = ro.get_events(&req.task_id, &EventQuery::default())?;
+        state.seats.remove(&role);
+        let actor = req.session_id.unwrap_or_else(|| removed.session_id.clone());
+        let ev = build_seat_event(
+            &state,
+            &events,
+            &actor,
+            "unbound",
+            &role,
+            &removed.session_id,
+            removed.transport.as_str(),
+        );
+        state.head_event_id = Some(ev.id.clone());
+        state.updated_at = now_board_timestamp();
+        state.rev_seq += 1;
+        state.recompute_revision()?;
+        append_and_persist_task(&canonical, &state, &mut events, &ev)?;
+    }
+
+    Ok(removed)
+}
+
+/// Update `execution_mode` (`manual` | `always-on`), `max_hops`, `restart_limit`,
+/// and `confirm_wake` on a v5 task. Enforces `trust.json` before enabling `always-on`.
+#[allow(clippy::too_many_arguments)]
+pub fn set_task_execution_policy(
+    root: &Path,
+    task_id: &str,
+    actor: &str,
+    execution_mode: ExecutionMode,
+    max_hops: Option<u32>,
+    restart_limit: Option<u32>,
+    confirm_wake: Option<bool>,
+    reset_hops: bool,
+    explicit_trust_file: Option<&Path>,
+    timeout_secs: f64,
+) -> Result<TaskStateV5, OrbitError> {
+    let canonical = validate_canonical_root(root)?;
+    check_task(task_id)?;
+    check_actor(actor)?;
+    if execution_mode == ExecutionMode::AlwaysOn {
+        require_trusted_for_automation(&canonical, explicit_trust_file)?;
+    }
+
+    let task_state_rel = format!(".orbit/tasks/{task_id}/{V5_STATE_FILE}");
+    let _task_lock = AdvisoryLock::acquire(&canonical, &task_state_rel, timeout_secs)?;
+
+    let ro = JsonlDirStorage::open(&canonical, OpenMode::ReadOnly)?;
+    let mut state = ro.get_task(task_id)?;
+    let mut events = ro.get_events(task_id, &EventQuery::default())?;
+
+    state.execution_mode = execution_mode;
+    if let Some(mh) = max_hops {
+        if mh == 0 || mh > 100 {
+            return Err(OrbitError::invalid("max_hops must be between 1 and 100"));
+        }
+        state.max_hops = mh;
+    }
+    if let Some(rl) = restart_limit {
+        if rl > 20 {
+            return Err(OrbitError::invalid("restart_limit must be <= 20"));
+        }
+        state.restart_limit = rl;
+    }
+    if let Some(cw) = confirm_wake {
+        state.confirm_wake = cw;
+    }
+    if reset_hops {
+        state.hop_count = 0;
+    }
+
+    let now = now_board_timestamp();
+    let seq = events.len() as u64 + 1;
+    let seed = format!(
+        "{task_id}:{seq}:{}",
+        events.last().map(|e| e.id.as_str()).unwrap_or("root")
+    );
+    let ev_id = format!("ev_{seq:06}_{}", &sha256_hex(seed.as_bytes())[..6]);
+    let ev = OrbitEvent {
+        id: ev_id.clone(),
+        parent_id: state.head_event_id.clone(),
+        ts: now.clone(),
+        actor: actor.to_string(),
+        op_id: None,
+        kind: EventKind::StateChanged,
+        payload: json!({
+            "msg": format!(
+                "execution policy -> {} (max_hops={}, restart_limit={}, confirm_wake={})",
+                state.execution_mode.as_str(),
+                state.max_hops,
+                state.restart_limit,
+                state.confirm_wake
+            ),
+            "execution_mode": state.execution_mode.as_str(),
+            "max_hops": state.max_hops,
+            "restart_limit": state.restart_limit,
+            "confirm_wake": state.confirm_wake,
+        }),
+        evidence: Vec::new(),
+    };
+
+    state.head_event_id = Some(ev_id);
+    state.updated_at = now;
+    state.rev_seq += 1;
+    state.recompute_revision()?;
+    append_and_persist_task(&canonical, &state, &mut events, &ev)?;
+    Ok(state)
+}
+
+/// Increment `hop_count` on a task when a wake ticket is enqueued.
+pub fn increment_task_hop_count(
+    root: &Path,
+    task_id: &str,
+    timeout_secs: f64,
+) -> Result<TaskStateV5, OrbitError> {
+    let canonical = validate_canonical_root(root)?;
+    check_task(task_id)?;
+    let task_state_rel = format!(".orbit/tasks/{task_id}/{V5_STATE_FILE}");
+    let _task_lock = AdvisoryLock::acquire(&canonical, &task_state_rel, timeout_secs)?;
+    let ro = JsonlDirStorage::open(&canonical, OpenMode::ReadOnly)?;
+    let mut state = ro.get_task(task_id)?;
+    let events = ro.get_events(task_id, &EventQuery::default())?;
+    state.hop_count = state.hop_count.saturating_add(1);
+    state.updated_at = now_board_timestamp();
+    state.rev_seq += 1;
+    state.recompute_revision()?;
+    persist_state_and_hot(&canonical, &state, &events)?;
+    Ok(state)
+}
+
+fn build_seat_event(
+    state: &TaskStateV5,
+    events: &[OrbitEvent],
+    actor: &str,
+    action: &str,
+    role: &str,
+    session_id: &str,
+    transport: &str,
+) -> OrbitEvent {
+    let seq = events.len() as u64 + 1;
+    let seed = format!(
+        "{}:{seq}:{}",
+        state.task_id,
+        events.last().map(|e| e.id.as_str()).unwrap_or("root")
+    );
+    let ev_id = format!("ev_{seq:06}_{}", &sha256_hex(seed.as_bytes())[..6]);
+    OrbitEvent {
+        id: ev_id,
+        parent_id: state.head_event_id.clone(),
+        ts: now_board_timestamp(),
+        actor: actor.to_string(),
+        op_id: None,
+        kind: EventKind::SeatUpdated,
+        payload: json!({
+            "msg": format!("seat {role} {action}: {session_id} ({transport})"),
+            "action": action,
+            "role": role,
+            "session_id": session_id,
+            "transport": transport,
+        }),
+        evidence: Vec::new(),
+    }
+}
+
+fn append_and_persist_task(
+    root: &Path,
+    state: &TaskStateV5,
+    events: &mut Vec<OrbitEvent>,
+    ev: &OrbitEvent,
+) -> Result<(), OrbitError> {
+    let events_rel = format!(".orbit/tasks/{}/{V5_EVENTS_FILE}", state.task_id);
+    let events_path = safe_relative_path(root, &events_rel, true)?;
+    let mut line = serde_json::to_string(ev)
+        .map_err(|e| OrbitError::invalid(format!("serialize event: {e}")))?;
+    line.push('\n');
+    let mut file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&events_path)?;
+    file.write_all(line.as_bytes())?;
+    file.sync_all()?;
+    drop(file);
+
+    events.push(ev.clone());
+    persist_state_and_hot(root, state, events)
+}
+
+fn persist_state_and_hot(
+    root: &Path,
+    state: &TaskStateV5,
+    events: &[OrbitEvent],
+) -> Result<(), OrbitError> {
+    let state_rel = format!(".orbit/tasks/{}/{V5_STATE_FILE}", state.task_id);
+    let state_path = safe_relative_path(root, &state_rel, true)?;
+    let state_bytes = serde_json::to_vec_pretty(state)
+        .map_err(|e| OrbitError::invalid(format!("serialize state.json: {e}")))?;
+    write_atomic(&state_path, &state_bytes)?;
+
+    let hot_rel = format!(".orbit/tasks/{}/state.md", state.task_id);
+    let hot_path = safe_relative_path(root, &hot_rel, true)?;
+    let hot_md = render_hot_state_md(state, events, 20, 15);
+    write_atomic(&hot_path, hot_md.as_bytes())?;
+    Ok(())
+}

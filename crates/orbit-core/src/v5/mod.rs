@@ -5,8 +5,11 @@
 
 pub mod dag;
 pub mod migrate;
+pub mod policy;
 pub mod projector;
 pub mod schema;
+pub mod sessions;
+pub mod wire;
 
 use std::path::Path;
 

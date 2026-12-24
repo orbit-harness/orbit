@@ -18,9 +18,18 @@ use orbit_core::v4::{
     read_task_status,
 };
 use orbit_core::v5::migrate::{MigrationOptions, migrate_v4_to_v5};
+use orbit_core::v5::now_board_timestamp;
+use orbit_core::v5::policy::{
+    WakeDecision, evaluate_wake_policy, is_root_trusted, load_trust_registry, trust_root,
+    untrust_root,
+};
 use orbit_core::v5::schema::{
-    CardOption, CardStatus, DecisionCardKind, DepEdge, DepKind, ExecutionMode, SliceOutcome,
-    TaskMode, WorkState,
+    CardOption, CardStatus, DecisionCardKind, DepEdge, DepKind, ExecutionMode, InboxMessage,
+    SliceOutcome, TaskMode, WorkState,
+};
+use orbit_core::v5::sessions::{
+    BindRoleRequest, TransportKind, UnbindRoleRequest, bind_role, increment_task_hop_count,
+    list_sessions, set_task_execution_policy, unbind_role,
 };
 use orbit_core::{OrbitError, guide, resolve_root};
 use serde_json::{Value, json};
@@ -127,6 +136,12 @@ enum Commands {
         /// Optional v5 inbox target role (`planner|executor|reviewer|solo|human`)
         #[arg(long)]
         inbox_role: Option<String>,
+        /// Evaluate always-on wake policy and enqueue inbox wake for bound target role (never spawns)
+        #[arg(long)]
+        wake: bool,
+        /// Explicit target role for `--wake` (`planner|executor|reviewer|solo`; inferred from `--next` if omitted)
+        #[arg(long)]
+        next_role: Option<String>,
     },
     /// Record an atomic decision (native v5 JsonlDir or v4 CoordBridge)
     Decide {
@@ -256,6 +271,67 @@ enum Commands {
     Index {
         #[command(subcommand)]
         action: IndexCommands,
+    },
+    /// Explicitly bind a human-controlled session to a v5 task role (refuses hijack unless --replace)
+    Bind {
+        #[arg(long)]
+        task: String,
+        #[arg(long)]
+        role: String,
+        #[arg(long)]
+        session: String,
+        #[arg(long)]
+        harness: Option<String>,
+        #[arg(long, default_value = "external_card")]
+        transport: String,
+        #[arg(long)]
+        handle: Option<String>,
+        #[arg(long)]
+        host: Option<String>,
+        #[arg(long)]
+        pid: Option<u32>,
+        #[arg(long)]
+        replace: bool,
+    },
+    /// Unbind a role seat from a v5 task
+    Unbind {
+        #[arg(long)]
+        task: String,
+        #[arg(long)]
+        role: String,
+        #[arg(long)]
+        session: Option<String>,
+        #[arg(long)]
+        force: bool,
+    },
+    /// List bound role seats with freshly evaluated 3-valued liveness
+    Seats {
+        #[arg(long)]
+        task: Option<String>,
+        #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
+        format: OutputFormat,
+    },
+    /// Configure task execution mode (`manual` vs `always-on`) and loop breakers (requires trust.json for always-on)
+    Mode {
+        #[arg(long)]
+        task: String,
+        #[arg(long)]
+        by: String,
+        #[arg(long)]
+        execution: String,
+        #[arg(long)]
+        max_hops: Option<u32>,
+        #[arg(long)]
+        restart_limit: Option<u32>,
+        #[arg(long)]
+        confirm_wake: Option<bool>,
+        #[arg(long)]
+        reset_hops: bool,
+    },
+    /// Manage explicit project trust (`~/.config/orbit/trust.json`) for always-on wake & hooks
+    Trust {
+        #[command(subcommand)]
+        action: TrustCommands,
     },
     /// Launch the Ratatui terminal cockpit (Slice 1B/1C)
     Tui {
@@ -428,6 +504,25 @@ enum IndexCommands {
         #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
         format: OutputFormat,
     },
+}
+
+#[derive(Debug, Subcommand)]
+enum TrustCommands {
+    /// Trust a canonical project root for always-on wake & hooks
+    Add {
+        path: Option<PathBuf>,
+        #[arg(long)]
+        note: Option<String>,
+    },
+    /// Remove a project root from trust.json
+    Remove { path: Option<PathBuf> },
+    /// List trusted project roots
+    List {
+        #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
+        format: OutputFormat,
+    },
+    /// Check whether a project root is trusted
+    Check { path: Option<PathBuf> },
 }
 
 fn read_text_flag(
@@ -618,6 +713,8 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
             decisions,
             print_prompt,
             inbox_role,
+            wake,
+            next_role,
         } => {
             let root = resolve_root(cli.root.as_deref(), None)?;
             let text = read_text_flag(msg, msg_file, "--msg")?;
@@ -631,14 +728,14 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                 let (updated, event) = rw.apply_handoff(HandoffV5Request {
                     task_id: task.clone(),
                     actor: by.clone(),
-                    msg: text,
+                    msg: text.clone(),
                     expected_revision: expected,
                     state: parsed_state,
                     stage,
-                    next,
+                    next: next.clone(),
                     blocked_by: blocker,
                     evidence: Vec::new(),
-                    op_id,
+                    op_id: op_id.clone(),
                     inbox_target_role: inbox_role,
                 })?;
                 let mut cur = updated;
@@ -654,7 +751,8 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                     })?;
                     cur = st;
                 }
-                print_json(&json!({
+
+                let mut payload = json!({
                     "task": cur.task_id,
                     "kind": "handoff",
                     "event_id": event.id,
@@ -662,7 +760,87 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                     "state": cur.state.as_str(),
                     "stage": cur.stage,
                     "next": cur.next,
-                }))?;
+                });
+
+                if wake {
+                    let target_role = next_role
+                        .or_else(|| infer_role_from_next(&cur.next))
+                        .ok_or_else(|| {
+                            OrbitError::invalid(
+                                "cannot infer target role for --wake; pass --next-role",
+                            )
+                        })?;
+                    let trusted = is_root_trusted(&root, None)?;
+                    match evaluate_wake_policy(&cur, &target_role, trusted) {
+                        WakeDecision::SkipManual => {
+                            payload["wake_status"] = json!("skipped_manual");
+                        }
+                        WakeDecision::Enqueue { target_role, seat } => {
+                            let wake_msg = InboxMessage {
+                                id: format!("wake_{}", event.id),
+                                ts: now_board_timestamp(),
+                                task_id: cur.task_id.clone(),
+                                slice_id: None,
+                                from_actor: by.clone(),
+                                target_role: target_role.clone(),
+                                kind: "wake".to_string(),
+                                summary: text,
+                                board_revision: cur.board_revision.clone(),
+                                op_id,
+                            };
+                            rw.append_inbox(&target_role, wake_msg)?;
+                            cur = increment_task_hop_count(&root, &cur.task_id, cli.timeout)?;
+                            payload["revision"] = json!(cur.board_revision);
+                            payload["hop_count"] = json!(cur.hop_count);
+                            payload["wake_status"] = json!("enqueued");
+                            payload["wake_target_role"] = json!(target_role);
+                            payload["wake_session"] = json!(seat.session_id);
+                        }
+                        WakeDecision::HumanGateCard {
+                            reason_code,
+                            title,
+                            prompt,
+                            block_task,
+                        } => {
+                            if block_task {
+                                let (blocked_state, _) = rw.set_state(SetStateV5Request {
+                                    task_id: cur.task_id.clone(),
+                                    actor: by.clone(),
+                                    state: WorkState::Blocked,
+                                    expected_revision: Some(cur.board_revision.clone()),
+                                    next: Some(format!("human — resolve {reason_code}")),
+                                    blocked_by: Some(format!("wake:{reason_code}: {title}")),
+                                    msg: Some(format!("wake paused: {reason_code}")),
+                                    op_id: None,
+                                })?;
+                                cur = blocked_state;
+                            }
+                            let (card_state, card) = rw.open_card(OpenCardRequest {
+                                task_id: cur.task_id.clone(),
+                                actor: by,
+                                slice_id: None,
+                                title,
+                                prompt,
+                                context_refs: vec![format!("wake:{reason_code}")],
+                                kind: DecisionCardKind::Confirm {
+                                    default: Some(false),
+                                    confirm_label: Some("Approve".to_string()),
+                                    cancel_label: Some("Keep paused".to_string()),
+                                },
+                                timeout_at: None,
+                                op_id: None,
+                            })?;
+                            cur = card_state;
+                            payload["revision"] = json!(cur.board_revision);
+                            payload["state"] = json!(cur.state.as_str());
+                            payload["wake_status"] = json!("human_gate_card");
+                            payload["wake_reason"] = json!(reason_code);
+                            payload["card_id"] = json!(card.id);
+                        }
+                    }
+                }
+
+                print_json(&payload)?;
             } else {
                 let bridge = CoordBridge::new(root, cli.timeout);
                 let res = bridge.handoff(&HandoffRequest {
@@ -1160,6 +1338,171 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
             handle_index_command(&root, action)?;
             Ok(0)
         }
+        Commands::Bind {
+            task,
+            role,
+            session,
+            harness,
+            transport,
+            handle,
+            host,
+            pid,
+            replace,
+        } => {
+            let root = resolve_root(cli.root.as_deref(), None)?;
+            let parsed_transport = TransportKind::parse_str(&transport)?;
+            let record = bind_role(
+                &root,
+                BindRoleRequest {
+                    task_id: task,
+                    role,
+                    session_id: session,
+                    harness,
+                    transport: parsed_transport,
+                    handle,
+                    host,
+                    pid,
+                    replace,
+                    liveness_override: None,
+                },
+                cli.timeout,
+            )?;
+            print_json(&record)?;
+            Ok(0)
+        }
+        Commands::Unbind {
+            task,
+            role,
+            session,
+            force,
+        } => {
+            let root = resolve_root(cli.root.as_deref(), None)?;
+            let removed = unbind_role(
+                &root,
+                UnbindRoleRequest {
+                    task_id: task,
+                    role,
+                    session_id: session,
+                    force,
+                },
+                cli.timeout,
+            )?;
+            print_json(&removed)?;
+            Ok(0)
+        }
+        Commands::Seats { task, format } => {
+            let root = resolve_root(cli.root.as_deref(), None)?;
+            let seats = list_sessions(&root, task.as_deref())?;
+            match format {
+                OutputFormat::Json => print_json(&seats)?,
+                OutputFormat::Text => {
+                    if seats.is_empty() {
+                        println!("(no bound seats)");
+                    } else {
+                        for s in &seats {
+                            println!(
+                                "{} {}={} [{}] transport={}",
+                                s.task_id,
+                                s.role,
+                                s.session_id,
+                                s.liveness.as_str(),
+                                s.transport.as_str()
+                            );
+                        }
+                    }
+                }
+            }
+            Ok(0)
+        }
+        Commands::Mode {
+            task,
+            by,
+            execution,
+            max_hops,
+            restart_limit,
+            confirm_wake,
+            reset_hops,
+        } => {
+            let root = resolve_root(cli.root.as_deref(), None)?;
+            let mode = ExecutionMode::parse_str(&execution)?;
+            let updated = set_task_execution_policy(
+                &root,
+                &task,
+                &by,
+                mode,
+                max_hops,
+                restart_limit,
+                confirm_wake,
+                reset_hops,
+                None,
+                cli.timeout,
+            )?;
+            print_json(&json!({
+                "task": updated.task_id,
+                "execution_mode": updated.execution_mode.as_str(),
+                "max_hops": updated.max_hops,
+                "restart_limit": updated.restart_limit,
+                "confirm_wake": updated.confirm_wake,
+                "hop_count": updated.hop_count,
+                "revision": updated.board_revision,
+            }))?;
+            Ok(0)
+        }
+        Commands::Trust { action } => {
+            match action {
+                TrustCommands::Add { path, note } => {
+                    let target = match path {
+                        Some(p) => resolve_root(Some(&p), None)?,
+                        None => resolve_root(cli.root.as_deref(), None)?,
+                    };
+                    let reg = trust_root(&target, note, None)?;
+                    print_json(&json!({
+                        "trusted": true,
+                        "root": target.to_string_lossy(),
+                        "total_trusted": reg.trusted_roots.len(),
+                    }))?;
+                }
+                TrustCommands::Remove { path } => {
+                    let target = match path {
+                        Some(p) => resolve_root(Some(&p), None)?,
+                        None => resolve_root(cli.root.as_deref(), None)?,
+                    };
+                    let reg = untrust_root(&target, None)?;
+                    print_json(&json!({
+                        "trusted": false,
+                        "root": target.to_string_lossy(),
+                        "total_trusted": reg.trusted_roots.len(),
+                    }))?;
+                }
+                TrustCommands::List { format } => {
+                    let reg = load_trust_registry(None)?;
+                    match format {
+                        OutputFormat::Json => print_json(&reg)?,
+                        OutputFormat::Text => {
+                            if reg.trusted_roots.is_empty() {
+                                println!("(no trusted roots)");
+                            } else {
+                                for e in &reg.trusted_roots {
+                                    println!("{} (since {})", e.root, e.trusted_at);
+                                }
+                            }
+                        }
+                    }
+                }
+                TrustCommands::Check { path } => {
+                    let target = match path {
+                        Some(p) => resolve_root(Some(&p), None)?,
+                        None => resolve_root(cli.root.as_deref(), None)?,
+                    };
+                    let trusted = is_root_trusted(&target, None)?;
+                    print_json(&json!({
+                        "root": target.to_string_lossy(),
+                        "trusted": trusted,
+                    }))?;
+                }
+            }
+            Ok(0)
+        }
         Commands::Tui {
             task,
             readonly,
@@ -1229,6 +1572,15 @@ fn handle_index_command(_root: &std::path::Path, _action: IndexCommands) -> Resu
     Err(OrbitError::invalid(
         "orbit-cli was compiled without the `index` feature; rebuild with `--features index`",
     ))
+}
+
+fn infer_role_from_next(next: &str) -> Option<String> {
+    let first = next.split_whitespace().next()?.to_ascii_lowercase();
+    let prefix = first.split('/').next().unwrap_or(&first);
+    match prefix {
+        "planner" | "executor" | "reviewer" | "solo" => Some(prefix.to_string()),
+        _ => None,
+    }
 }
 
 fn main() -> ExitCode {

@@ -14,7 +14,16 @@ pub const V5_SCHEMA_VERSION: u32 = 5;
 pub const V5_STATE_FILE: &str = "state.json";
 pub const V5_EVENTS_FILE: &str = "events.jsonl";
 pub const V5_CLAIMS_REL: &str = ".orbit/shared/claims.json";
+pub const V5_SESSIONS_REL: &str = ".orbit/sessions.json";
 pub const V5_INBOX_DIR: &str = ".orbit/inbox";
+
+pub fn default_max_hops() -> u32 {
+    6
+}
+
+pub fn default_restart_limit() -> u32 {
+    2
+}
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
@@ -56,6 +65,16 @@ impl ExecutionMode {
         match self {
             Self::Manual => "manual",
             Self::AlwaysOn => "always_on",
+        }
+    }
+
+    pub fn parse_str(value: &str) -> Result<Self, OrbitError> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "manual" => Ok(Self::Manual),
+            "always_on" | "always-on" => Ok(Self::AlwaysOn),
+            other => Err(OrbitError::invalid(format!(
+                "invalid execution mode '{other}'; expected manual or always-on"
+            ))),
         }
     }
 }
@@ -170,6 +189,8 @@ pub struct RoleSeat {
     pub session_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport: Option<String>,
     #[serde(default)]
     pub liveness: LivenessState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -300,6 +321,14 @@ pub struct TaskStateV5 {
     pub mode: TaskMode,
     #[serde(default)]
     pub execution_mode: ExecutionMode,
+    #[serde(default = "default_max_hops")]
+    pub max_hops: u32,
+    #[serde(default = "default_restart_limit")]
+    pub restart_limit: u32,
+    #[serde(default)]
+    pub confirm_wake: bool,
+    #[serde(default)]
+    pub hop_count: u32,
     #[serde(default)]
     pub state: WorkState,
     pub stage: String,

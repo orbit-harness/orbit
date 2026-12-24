@@ -581,6 +581,7 @@ fn scenario_04_slices_panel_and_three_valued_liveness_badges() {
                 role: role.to_string(),
                 session_id: session.to_string(),
                 harness: Some("fixture".to_string()),
+                transport: None,
                 liveness,
                 host: None,
                 pid: None,

@@ -18,6 +18,15 @@
         "destination": ".pi/prompts/task.md",
         "source": "orbit/adapters/pi/prompts/task.md",
         "command": "/task"
+      },
+      "wake_capabilities": {
+        "preferred_tier": "pi_rpc",
+        "supports_pi_rpc": true,
+        "rpc_idle_event": "agent_settled",
+        "supports_acp_adapter": false,
+        "supports_pty_tmux": true,
+        "supports_draft_wait": true,
+        "cold_resume_cmd": ["pi", "--session", "{session_id}"]
       }
     },
     "antigravity": {
@@ -37,6 +46,14 @@
         "destination": ".agents/skills/task/SKILL.md",
         "source": "orbit/adapters/antigravity/skills/task/SKILL.md",
         "command": "/task"
+      },
+      "wake_capabilities": {
+        "preferred_tier": "tmux_pane",
+        "supports_pi_rpc": false,
+        "supports_acp_adapter": false,
+        "supports_pty_tmux": true,
+        "supports_draft_wait": true,
+        "cold_resume_cmd": null
       }
     },
     "codex": {
@@ -53,6 +70,15 @@
         "destination": ".agents/skills/task/SKILL.md",
         "source": "orbit/adapters/antigravity/skills/task/SKILL.md",
         "command": "$task"
+      },
+      "wake_capabilities": {
+        "preferred_tier": "tmux_pane",
+        "supports_pi_rpc": false,
+        "supports_acp_adapter": true,
+        "acp_adapter_bin": "codex-acp",
+        "supports_pty_tmux": true,
+        "supports_draft_wait": true,
+        "cold_resume_cmd": ["codex", "exec", "resume", "{session_id}"]
       }
     },
     "claude-code": {
@@ -72,6 +98,15 @@
         "destination": ".claude/skills/task/SKILL.md",
         "source": "orbit/adapters/antigravity/skills/task/SKILL.md",
         "command": "/task"
+      },
+      "wake_capabilities": {
+        "preferred_tier": "tmux_pane",
+        "supports_pi_rpc": false,
+        "supports_acp_adapter": true,
+        "acp_adapter_bin": "claude-agent-acp",
+        "supports_pty_tmux": true,
+        "supports_draft_wait": true,
+        "cold_resume_cmd": ["claude", "--resume", "{session_id}"]
       }
     }
   }

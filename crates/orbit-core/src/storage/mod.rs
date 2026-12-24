@@ -440,6 +440,10 @@ pub(crate) fn build_created_task(
         goal,
         mode: req.mode,
         execution_mode: req.execution_mode,
+        max_hops: crate::v5::schema::default_max_hops(),
+        restart_limit: crate::v5::schema::default_restart_limit(),
+        confirm_wake: false,
+        hop_count: 0,
         state: WorkState::Ready,
         stage: if req.stage.trim().is_empty() {
             "single_stage".to_string()

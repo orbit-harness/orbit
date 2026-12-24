@@ -12,6 +12,16 @@
       "summary": "Fork context from an existing task into a new task while leaving the origin untouched."
     },
     {
+      "name": "bind-role",
+      "tier": "core-lifecycle",
+      "requires": ["orbit"],
+      "path": "skills/bind-role/SKILL.md",
+      "openai_yaml": "skills/bind-role/agents/openai.yaml",
+      "optional_files": [".orbit/sessions.json"],
+      "harnesses": ["pi", "antigravity", "codex", "claude-code"],
+      "summary": "Explicitly bind a human-controlled agent session to an Orbit task role for always-on wake coordination."
+    },
+    {
       "name": "task-cleaner",
       "tier": "core-lifecycle",
       "requires": ["orbit"],
