@@ -12,6 +12,9 @@ use ratatui::crossterm::event::{
     KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind,
 };
 
+use crate::views::diff::{DiffState, workspace_path_for};
+use crate::views::files::{FilesState, GrepHit, fuzzy_filter_files, grep_workspace};
+
 pub const MAX_MSG_CHARS: usize = 1024;
 pub const MAX_OPEN_TABS: usize = 6;
 pub const HANDOFF_STATES: &[&str] = &["(keep)", "ready", "running", "blocked", "review"];
@@ -259,6 +262,16 @@ pub enum ModalState {
         query: String,
         selected: usize,
     },
+    FuzzyFiles {
+        query: String,
+        selected: usize,
+    },
+    LiveGrep {
+        query: String,
+        hits: Vec<GrepHit>,
+        selected: usize,
+        executed: bool,
+    },
     Help {
         scroll: u16,
     },
@@ -345,6 +358,9 @@ pub struct AppState {
     pub show_claims: bool,
     pub expanded_tasks: HashSet<String>,
     pub logs: LogTailState,
+    pub files: FilesState,
+    pub diff: DiffState,
+    pub pending_bracket: Option<char>,
     pub modal: Option<ModalState>,
     pub readonly: bool,
     pub ascii: bool,
@@ -390,6 +406,9 @@ impl AppState {
             show_claims: false,
             expanded_tasks: HashSet::new(),
             logs: LogTailState::default(),
+            files: FilesState::default(),
+            diff: DiffState::default(),
+            pending_bracket: None,
             modal: None,
             readonly,
             ascii,
@@ -600,6 +619,26 @@ impl AppState {
         self.open_tabs.push(tid.to_string());
     }
 
+    pub fn active_workspace_dir(&self) -> PathBuf {
+        let raw = self
+            .selected_task_summary()
+            .map(|t| t.workspace.as_str())
+            .unwrap_or("");
+        workspace_path_for(&self.root, raw)
+    }
+
+    pub fn ensure_files_loaded(&mut self) {
+        let ws = self.active_workspace_dir();
+        if self.files.workspace_dir != ws || self.files.entries.is_empty() {
+            self.files.load_workspace(ws);
+        }
+    }
+
+    pub fn reload_diff(&mut self) {
+        let ws = self.active_workspace_dir();
+        self.diff.load(ws);
+    }
+
     pub fn select_task(&mut self, tid: String) {
         self.selected_task = Some(tid.clone());
         self.ensure_tab(&tid);
@@ -607,6 +646,11 @@ impl AppState {
         self.active_doc = BoardDocKind::State;
         self.main_scroll = 0;
         self.reload_active_doc();
+        if self.active_mode == ViewMode::Files {
+            self.ensure_files_loaded();
+        } else if self.active_mode == ViewMode::Diff {
+            self.reload_diff();
+        }
         if self.logs.visible {
             self.refresh_log_target();
         }
@@ -987,13 +1031,56 @@ impl AppState {
     fn scroll_focused(&mut self, delta: isize) {
         match self.focus {
             FocusPane::Rail => self.move_rail_cursor(if delta >= 0 { 1 } else { -1 }),
-            FocusPane::Main => {
-                if delta >= 0 {
-                    self.main_scroll = self.main_scroll.saturating_add(delta as u16);
-                } else {
-                    self.main_scroll = self.main_scroll.saturating_sub((-delta) as u16);
+            FocusPane::Main => match self.active_mode {
+                ViewMode::Board => {
+                    if delta >= 0 {
+                        self.main_scroll = self.main_scroll.saturating_add(delta as u16);
+                    } else {
+                        self.main_scroll = self.main_scroll.saturating_sub((-delta) as u16);
+                    }
                 }
-            }
+                ViewMode::Files => {
+                    if self.files.focus_code {
+                        let total = self.files.open_content.lines().count();
+                        if total > 0 {
+                            let next = if delta >= 0 {
+                                (self.files.code_cursor + delta as usize).min(total - 1)
+                            } else {
+                                self.files.code_cursor.saturating_sub((-delta) as usize)
+                            };
+                            self.files.code_cursor = next;
+                            if next < self.files.code_scroll {
+                                self.files.code_scroll = next;
+                            } else if next >= self.files.code_scroll + 20 {
+                                self.files.code_scroll = next.saturating_sub(15);
+                            }
+                        }
+                    } else if !self.files.entries.is_empty() {
+                        let max_idx = self.files.entries.len() - 1;
+                        self.files.tree_cursor = if delta >= 0 {
+                            (self.files.tree_cursor + delta as usize).min(max_idx)
+                        } else {
+                            self.files.tree_cursor.saturating_sub((-delta) as usize)
+                        };
+                    }
+                }
+                ViewMode::Diff => {
+                    let total = self.diff.rows.len();
+                    if total > 0 {
+                        let next = if delta >= 0 {
+                            (self.diff.cursor + delta as usize).min(total - 1)
+                        } else {
+                            self.diff.cursor.saturating_sub((-delta) as usize)
+                        };
+                        self.diff.cursor = next;
+                        if next < self.diff.scroll {
+                            self.diff.scroll = next;
+                        } else if next >= self.diff.scroll + 20 {
+                            self.diff.scroll = next.saturating_sub(15);
+                        }
+                    }
+                }
+            },
             FocusPane::Logs => {
                 if delta >= 0 {
                     let max_idx = self.logs.lines.len().saturating_sub(1);
@@ -1010,6 +1097,15 @@ impl AppState {
     }
 
     fn reduce_normal_key(&mut self, key: KeyEvent) -> Vec<AppAction> {
+        // Consume the trailing `c` of vim-style `]c` / `[c` chords (`]`/`[` already jumped one hunk)
+        // so `]c` never double-jumps or accidentally toggles CLOSED.
+        if let Some(_bracket) = self.pending_bracket.take()
+            && self.active_mode == ViewMode::Diff
+            && key.code == KeyCode::Char('c')
+        {
+            return Vec::new();
+        }
+
         if key.modifiers.contains(KeyModifiers::CONTROL) {
             match key.code {
                 KeyCode::Char('p') => {
@@ -1037,7 +1133,18 @@ impl AppState {
                 vec![AppAction::Quit]
             }
             KeyCode::Esc => {
-                self.focus = FocusPane::Rail;
+                if self.active_mode == ViewMode::Files && self.files.visual_anchor.is_some() {
+                    self.files.visual_anchor = None;
+                } else if self.active_mode == ViewMode::Diff && self.diff.visual_anchor.is_some() {
+                    self.diff.visual_anchor = None;
+                } else if self.active_mode == ViewMode::Files
+                    && self.focus == FocusPane::Main
+                    && self.files.focus_code
+                {
+                    self.files.focus_code = false;
+                } else {
+                    self.focus = FocusPane::Rail;
+                }
                 Vec::new()
             }
             KeyCode::Char('1') => {
@@ -1046,10 +1153,14 @@ impl AppState {
             }
             KeyCode::Char('2') => {
                 self.active_mode = ViewMode::Files;
+                self.ensure_files_loaded();
+                self.focus = FocusPane::Main;
                 Vec::new()
             }
             KeyCode::Char('3') => {
                 self.active_mode = ViewMode::Diff;
+                self.reload_diff();
+                self.focus = FocusPane::Main;
                 Vec::new()
             }
             KeyCode::Tab => {
@@ -1136,8 +1247,78 @@ impl AppState {
                 Vec::new()
             }
             KeyCode::Char('p') => self.trigger_copy_pickup(),
+            KeyCode::Char('f') => {
+                self.ensure_files_loaded();
+                self.modal = Some(ModalState::FuzzyFiles {
+                    query: String::new(),
+                    selected: 0,
+                });
+                Vec::new()
+            }
+            KeyCode::Char('F') => {
+                self.ensure_files_loaded();
+                self.modal = Some(ModalState::LiveGrep {
+                    query: String::new(),
+                    hits: Vec::new(),
+                    selected: 0,
+                    executed: false,
+                });
+                Vec::new()
+            }
+            KeyCode::Char('v') if self.active_mode == ViewMode::Diff => {
+                self.diff.side_by_side = !self.diff.side_by_side;
+                self.set_toast(
+                    ToastLevel::Info,
+                    if self.diff.side_by_side {
+                        "Diff: Side-by-Side"
+                    } else {
+                        "Diff: Unified"
+                    },
+                );
+                Vec::new()
+            }
+            KeyCode::Char(']') if self.active_mode == ViewMode::Diff => {
+                self.diff.jump_next_hunk();
+                self.pending_bracket = Some(']');
+                Vec::new()
+            }
+            KeyCode::Char('[') if self.active_mode == ViewMode::Diff => {
+                self.diff.jump_prev_hunk();
+                self.pending_bracket = Some('[');
+                Vec::new()
+            }
+            KeyCode::Char('V') if self.active_mode == ViewMode::Files => {
+                self.files.focus_code = true;
+                self.files.visual_anchor = if self.files.visual_anchor.is_some() {
+                    None
+                } else {
+                    Some(self.files.code_cursor)
+                };
+                Vec::new()
+            }
+            KeyCode::Char('V') if self.active_mode == ViewMode::Diff => {
+                self.diff.visual_anchor = if self.diff.visual_anchor.is_some() {
+                    None
+                } else {
+                    Some(self.diff.cursor)
+                };
+                Vec::new()
+            }
             KeyCode::Char('h') => {
-                self.open_handoff_modal();
+                let prefill = match self.active_mode {
+                    ViewMode::Files if self.files.visual_anchor.is_some() => {
+                        let p = self.files.quote_prefix();
+                        self.files.visual_anchor = None;
+                        p
+                    }
+                    ViewMode::Diff if self.diff.visual_anchor.is_some() => {
+                        let p = self.diff.quote_prefix();
+                        self.diff.visual_anchor = None;
+                        p
+                    }
+                    _ => None,
+                };
+                self.open_handoff_modal_with_prefill(prefill.as_deref().unwrap_or(""));
                 Vec::new()
             }
             KeyCode::Char('D') => {
@@ -1170,13 +1351,33 @@ impl AppState {
                 Vec::new()
             }
             KeyCode::Char('g') => {
-                match self.focus {
-                    FocusPane::Main => self.main_scroll = 0,
-                    FocusPane::Logs => {
-                        self.logs.follow = false;
-                        self.logs.scroll = 0;
+                if self.active_mode == ViewMode::Diff {
+                    self.diff.scope = self.diff.scope.next();
+                    self.reload_diff();
+                    self.set_toast(
+                        ToastLevel::Info,
+                        format!("Diff scope: {}", self.diff.scope.label()),
+                    );
+                } else {
+                    match self.focus {
+                        FocusPane::Main => {
+                            if self.active_mode == ViewMode::Files {
+                                if self.files.focus_code {
+                                    self.files.code_cursor = 0;
+                                    self.files.code_scroll = 0;
+                                } else {
+                                    self.files.tree_cursor = 0;
+                                }
+                            } else {
+                                self.main_scroll = 0;
+                            }
+                        }
+                        FocusPane::Logs => {
+                            self.logs.follow = false;
+                            self.logs.scroll = 0;
+                        }
+                        FocusPane::Rail => self.rail_cursor = 0,
                     }
-                    FocusPane::Rail => self.rail_cursor = 0,
                 }
                 Vec::new()
             }
@@ -1199,6 +1400,38 @@ impl AppState {
             }
             KeyCode::Enter | KeyCode::Char(' ') if self.focus == FocusPane::Rail => {
                 self.activate_rail_row()
+            }
+            KeyCode::Enter
+                if self.focus == FocusPane::Main && self.active_mode == ViewMode::Files =>
+            {
+                if !self.files.focus_code
+                    && let Some(rel) = self.files.entries.get(self.files.tree_cursor).cloned()
+                {
+                    self.files.open_file(&rel, 0);
+                    self.files.focus_code = true;
+                }
+                Vec::new()
+            }
+            KeyCode::Left
+                if self.focus == FocusPane::Main
+                    && self.active_mode == ViewMode::Files
+                    && self.files.focus_code =>
+            {
+                self.files.focus_code = false;
+                Vec::new()
+            }
+            KeyCode::Right
+                if self.focus == FocusPane::Main
+                    && self.active_mode == ViewMode::Files
+                    && !self.files.focus_code =>
+            {
+                if let Some(rel) = self.files.entries.get(self.files.tree_cursor).cloned() {
+                    if self.files.open_rel_path.as_deref() != Some(rel.as_str()) {
+                        self.files.open_file(&rel, 0);
+                    }
+                    self.files.focus_code = true;
+                }
+                Vec::new()
             }
             _ => Vec::new(),
         }
@@ -1273,7 +1506,12 @@ impl AppState {
             self.set_toast(ToastLevel::Warn, "orbit: --readonly mode blocks editing");
             return Vec::new();
         }
-        let Some(path) = self.doc_path.clone() else {
+        let target = match self.active_mode {
+            ViewMode::Board => self.doc_path.clone(),
+            ViewMode::Files => self.files.open_abs_path(),
+            ViewMode::Diff => self.diff.current_abs_file(),
+        };
+        let Some(path) = target else {
             self.set_toast(ToastLevel::Warn, "No document open");
             return Vec::new();
         };
@@ -1288,6 +1526,10 @@ impl AppState {
     }
 
     fn open_handoff_modal(&mut self) {
+        self.open_handoff_modal_with_prefill("");
+    }
+
+    fn open_handoff_modal_with_prefill(&mut self, prefill: &str) {
         if self.readonly {
             self.set_toast(ToastLevel::Warn, "orbit: --readonly mode blocks mutations");
             return;
@@ -1301,7 +1543,7 @@ impl AppState {
             expected_rev: t.board_revision,
             state_idx: 0,
             next_input: t.next,
-            msg: TextComposer::new(""),
+            msg: TextComposer::new(prefill),
             active_field: ComposerField::Message,
             error: None,
         });
@@ -1451,6 +1693,137 @@ impl AppState {
                 }
                 _ => {
                     self.modal = Some(ModalState::CommandPalette { query, selected });
+                    Vec::new()
+                }
+            },
+            ModalState::FuzzyFiles {
+                mut query,
+                mut selected,
+            } => match key.code {
+                KeyCode::Esc => Vec::new(),
+                KeyCode::Up => {
+                    selected = selected.saturating_sub(1);
+                    self.modal = Some(ModalState::FuzzyFiles { query, selected });
+                    Vec::new()
+                }
+                KeyCode::Down => {
+                    let count = fuzzy_filter_files(&self.files.entries, &query).len();
+                    if count > 0 {
+                        selected = (selected + 1).min(count - 1);
+                    }
+                    self.modal = Some(ModalState::FuzzyFiles { query, selected });
+                    Vec::new()
+                }
+                KeyCode::Backspace => {
+                    query.pop();
+                    selected = 0;
+                    self.modal = Some(ModalState::FuzzyFiles { query, selected });
+                    Vec::new()
+                }
+                KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    query.push(c);
+                    selected = 0;
+                    self.modal = Some(ModalState::FuzzyFiles { query, selected });
+                    Vec::new()
+                }
+                KeyCode::Enter => {
+                    let matches = fuzzy_filter_files(&self.files.entries, &query);
+                    if let Some(rel) = matches.get(selected).cloned() {
+                        self.active_mode = ViewMode::Files;
+                        self.focus = FocusPane::Main;
+                        self.files.open_file(&rel, 0);
+                        self.files.focus_code = true;
+                    }
+                    Vec::new()
+                }
+                _ => {
+                    self.modal = Some(ModalState::FuzzyFiles { query, selected });
+                    Vec::new()
+                }
+            },
+            ModalState::LiveGrep {
+                mut query,
+                mut hits,
+                mut selected,
+                mut executed,
+            } => match key.code {
+                KeyCode::Esc => Vec::new(),
+                KeyCode::Up => {
+                    selected = selected.saturating_sub(1);
+                    self.modal = Some(ModalState::LiveGrep {
+                        query,
+                        hits,
+                        selected,
+                        executed,
+                    });
+                    Vec::new()
+                }
+                KeyCode::Down => {
+                    if !hits.is_empty() {
+                        selected = (selected + 1).min(hits.len() - 1);
+                    }
+                    self.modal = Some(ModalState::LiveGrep {
+                        query,
+                        hits,
+                        selected,
+                        executed,
+                    });
+                    Vec::new()
+                }
+                KeyCode::Backspace => {
+                    query.pop();
+                    executed = false;
+                    hits.clear();
+                    selected = 0;
+                    self.modal = Some(ModalState::LiveGrep {
+                        query,
+                        hits,
+                        selected,
+                        executed,
+                    });
+                    Vec::new()
+                }
+                KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    query.push(c);
+                    executed = false;
+                    hits.clear();
+                    selected = 0;
+                    self.modal = Some(ModalState::LiveGrep {
+                        query,
+                        hits,
+                        selected,
+                        executed,
+                    });
+                    Vec::new()
+                }
+                KeyCode::Enter => {
+                    if !executed {
+                        let ws = self.active_workspace_dir();
+                        hits = grep_workspace(&ws, &query);
+                        executed = true;
+                        selected = 0;
+                        self.modal = Some(ModalState::LiveGrep {
+                            query,
+                            hits,
+                            selected,
+                            executed,
+                        });
+                    } else if let Some(hit) = hits.get(selected).cloned() {
+                        self.active_mode = ViewMode::Files;
+                        self.focus = FocusPane::Main;
+                        self.files
+                            .open_file(&hit.rel_path, hit.line_num.saturating_sub(1));
+                        self.files.focus_code = true;
+                    }
+                    Vec::new()
+                }
+                _ => {
+                    self.modal = Some(ModalState::LiveGrep {
+                        query,
+                        hits,
+                        selected,
+                        executed,
+                    });
                     Vec::new()
                 }
             },

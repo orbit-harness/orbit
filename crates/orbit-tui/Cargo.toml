@@ -9,8 +9,12 @@ repository.workspace = true
 
 [dependencies]
 base64.workspace = true
+ignore.workspace = true
+nucleo-matcher.workspace = true
 orbit-core = { path = "../orbit-core" }
 pulldown-cmark.workspace = true
 ratatui.workspace = true
+similar.workspace = true
+syntect.workspace = true
 tokio.workspace = true
 unicode-width.workspace = true

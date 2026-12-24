@@ -44,30 +44,10 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect) {
             frame.render_widget(para, split[1]);
         }
         ViewMode::Files => {
-            let block = Block::default()
-                .title(" Files & Code (Slice 1C) ")
-                .borders(Borders::ALL)
-                .border_style(border_style);
-            let para = Paragraph::new(
-                "View 2 (Worktree-aware File Tree, fuzzy open `f`, lazy syntect viewer, grep `F`)\n\
-                 lands in Slice 1C. Press `1` to return to Board.",
-            )
-            .style(Style::default().fg(Color::DarkGray))
-            .block(block);
-            frame.render_widget(para, split[1]);
+            crate::views::files::render(state, frame, split[1]);
         }
         ViewMode::Diff => {
-            let block = Block::default()
-                .title(" Git Diff (Slice 1C) ")
-                .borders(Borders::ALL)
-                .border_style(border_style);
-            let para = Paragraph::new(
-                "View 3 (Side-by-side / unified `git diff`, word-diff highlights, hunk nav `]c`/`[c`,\n\
-                 and `V`+`h` Quote-to-Handoff) lands in Slice 1C. Press `1` to return to Board.",
-            )
-            .style(Style::default().fg(Color::DarkGray))
-            .block(block);
-            frame.render_widget(para, split[1]);
+            crate::views::diff::render(state, frame, split[1]);
         }
     }
 }

@@ -8,6 +8,7 @@ use crate::app::{
     AppState, ComposerField, DECIDE_KINDS, HANDOFF_STATES, MAX_MSG_CHARS, ModalState, SET_STATES,
     TextComposer,
 };
+use crate::views::files::fuzzy_filter_files;
 
 pub fn render(state: &AppState, modal: &ModalState, frame: &mut Frame, area: Rect) {
     match modal {
@@ -139,6 +140,114 @@ pub fn render(state: &AppState, modal: &ModalState, frame: &mut Frame, area: Rec
             );
             frame.render_stateful_widget(list, chunks[1], &mut ls);
         }
+        ModalState::FuzzyFiles { query, selected } => {
+            let popup = centered_rect(72, 18, area);
+            frame.render_widget(Clear, popup);
+            let block = Block::default()
+                .title(" Fuzzy Find Files (Enter: open · Esc: close) ")
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(Color::Cyan));
+            let inner = block.inner(popup);
+            frame.render_widget(block, popup);
+
+            let chunks = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints([Constraint::Length(2), Constraint::Min(1)])
+                .split(inner);
+            frame.render_widget(
+                Paragraph::new(Line::from(vec![
+                    Span::styled("f> ", Style::default().fg(Color::Cyan)),
+                    Span::raw(query.as_str()),
+                ])),
+                chunks[0],
+            );
+
+            let matches = fuzzy_filter_files(&state.files.entries, query);
+            let list_items: Vec<ListItem> = if matches.is_empty() {
+                vec![ListItem::new(Line::styled(
+                    " (no matching files)",
+                    Style::default().fg(Color::DarkGray),
+                ))]
+            } else {
+                matches
+                    .iter()
+                    .map(|p| ListItem::new(Line::raw(format!(" {p}"))))
+                    .collect()
+            };
+            let mut ls = ListState::default();
+            if !matches.is_empty() {
+                ls.select(Some((*selected).min(matches.len() - 1)));
+            }
+            let list = List::new(list_items).highlight_style(
+                Style::default()
+                    .bg(Color::Blue)
+                    .fg(Color::White)
+                    .add_modifier(Modifier::BOLD),
+            );
+            frame.render_stateful_widget(list, chunks[1], &mut ls);
+        }
+        ModalState::LiveGrep {
+            query,
+            hits,
+            selected,
+            executed,
+        } => {
+            let popup = centered_rect(80, 20, area);
+            frame.render_widget(Clear, popup);
+            let block = Block::default()
+                .title(" Live Grep (Enter: search / open hit · Esc: close) ")
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(Color::Yellow));
+            let inner = block.inner(popup);
+            frame.render_widget(block, popup);
+
+            let chunks = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints([Constraint::Length(2), Constraint::Min(1)])
+                .split(inner);
+            frame.render_widget(
+                Paragraph::new(Line::from(vec![
+                    Span::styled("grep> ", Style::default().fg(Color::Yellow)),
+                    Span::raw(query.as_str()),
+                ])),
+                chunks[0],
+            );
+
+            let list_items: Vec<ListItem> = if !*executed {
+                vec![ListItem::new(Line::styled(
+                    " Type pattern and press Enter to search workspace",
+                    Style::default().fg(Color::DarkGray),
+                ))]
+            } else if hits.is_empty() {
+                vec![ListItem::new(Line::styled(
+                    " (no matches)",
+                    Style::default().fg(Color::DarkGray),
+                ))]
+            } else {
+                hits.iter()
+                    .map(|h| {
+                        ListItem::new(Line::from(vec![
+                            Span::styled(
+                                format!(" {}:{} ", h.rel_path, h.line_num),
+                                Style::default().fg(Color::Cyan),
+                            ),
+                            Span::raw(h.snippet.as_str()),
+                        ]))
+                    })
+                    .collect()
+            };
+            let mut ls = ListState::default();
+            if !hits.is_empty() {
+                ls.select(Some((*selected).min(hits.len() - 1)));
+            }
+            let list = List::new(list_items).highlight_style(
+                Style::default()
+                    .bg(Color::Blue)
+                    .fg(Color::White)
+                    .add_modifier(Modifier::BOLD),
+            );
+            frame.render_stateful_widget(list, chunks[1], &mut ls);
+        }
         ModalState::Help { scroll } => {
             let popup = centered_rect(72, 20, area);
             frame.render_widget(Clear, popup);
@@ -164,6 +273,9 @@ pub fn render(state: &AppState, modal: &ModalState, frame: &mut Frame, area: Rec
                 Line::raw("  e                Open editable doc in $EDITOR (guards protected)"),
                 Line::raw("  r                Force refresh board"),
                 Line::raw("  Ctrl-P           Command Palette"),
+                Line::raw("  f / F            Fuzzy find files / live workspace grep"),
+                Line::raw("  v / g / ]c / [c  Diff: Side-by-Side / scope / next & prev hunk"),
+                Line::raw("  V then h         Visual line-range Quote -> Handoff (Views 2 & 3)"),
                 Line::raw("  ? / Esc / q / Q  Help / close modal / quit cockpit"),
             ];
             let p = Paragraph::new(help_text).scroll((*scroll, 0)).block(

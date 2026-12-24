@@ -82,6 +82,8 @@ async fn run_async(opts: TuiOptions) -> Result<(), OrbitError> {
     log_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     guard.draw_synced(|frame| views::render(&state, frame))?;
+    // Warm syntect syntax/theme sets lazily on a background thread strictly AFTER frame 1 paints.
+    crate::highlight::spawn_background_warmup();
 
     let mut is_fetching = false;
     while !state.should_quit {
@@ -198,6 +200,8 @@ async fn run_async(opts: TuiOptions) -> Result<(), OrbitError> {
 
         if !state.should_quit {
             guard.draw_synced(|frame| views::render(&state, frame))?;
+            // Warm syntect syntax/theme sets lazily on a background thread strictly AFTER frame 1 paints.
+            crate::highlight::spawn_background_warmup();
         }
     }
 

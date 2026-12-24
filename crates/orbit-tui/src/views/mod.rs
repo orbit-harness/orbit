@@ -1,4 +1,6 @@
 pub mod board;
+pub mod diff;
+pub mod files;
 pub mod logs;
 pub mod modals;
 pub mod rail;

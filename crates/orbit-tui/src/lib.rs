@@ -5,6 +5,7 @@
 //! are deterministically testable via `ratatui::backend::TestBackend`.
 
 pub mod app;
+pub mod highlight;
 pub mod popup;
 pub mod runtime;
 pub mod terminal;
