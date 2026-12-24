@@ -228,7 +228,7 @@ pub fn render(state: &AppState, modal: &ModalState, frame: &mut Frame, area: Rec
                     .map(|h| {
                         ListItem::new(Line::from(vec![
                             Span::styled(
-                                format!(" {}:{} ", h.rel_path, h.line_num),
+                                format!(" {}:{}: ", h.rel_path, h.line_num),
                                 Style::default().fg(Color::Cyan),
                             ),
                             Span::raw(h.snippet.as_str()),
