@@ -1164,14 +1164,17 @@ fn scenario_05_update_dry_run_apply_changelog_delta_and_tampered_checksum_fail_c
         format!("{candidate_hash}  orbit\n"),
     )
     .expect("write SHA256SUMS");
+    let cur_ver = env!("CARGO_PKG_VERSION");
     fs::write(
         staging.join("CHANGELOG.md"),
-        "# Changelog\n\n\
-         ## [0.3.1] - 2026-12-25\n\
-         - Added verified self-update\n\
-         - Improved guided installer\n\n\
-         ## [0.3.0-dev] - 2026-12-24\n\
-         - Old 0.3.0-dev details must not print\n",
+        format!(
+            "# Changelog\n\n\
+             ## [0.3.1] - 2026-12-25\n\
+             - Added verified self-update\n\
+             - Improved guided installer\n\n\
+             ## [{cur_ver}] - 2026-12-24\n\
+             - Old release details must not print\n"
+        ),
     )
     .expect("write CHANGELOG.md");
     let staging_arg = staging.to_string_lossy().into_owned();
@@ -1203,8 +1206,8 @@ fn scenario_05_update_dry_run_apply_changelog_delta_and_tampered_checksum_fail_c
     assert!(delta.contains("0.3.1"));
     assert!(delta.contains("Added verified self-update"));
     assert!(delta.contains("Improved guided installer"));
-    assert!(!delta.contains("Old 0.3.0-dev details must not print"));
-    assert!(!delta.contains("0.3.0-dev"));
+    assert!(!delta.contains("Old release details must not print"));
+    assert!(!delta.contains(cur_ver));
     assert_eq!(fs::read(&bin_path).unwrap(), original_bin);
     assert_eq!(read_json(&settings_path), settings_before);
     assert_eq!(
@@ -1231,7 +1234,7 @@ fn scenario_05_update_dry_run_apply_changelog_delta_and_tampered_checksum_fail_c
     let dry_text = String::from_utf8_lossy(&dry_text.stdout);
     assert!(dry_text.contains("Orbit update (dry-run)"));
     assert!(dry_text.contains("Added verified self-update"));
-    assert!(!dry_text.contains("Old 0.3.0-dev details must not print"));
+    assert!(!dry_text.contains("Old release details must not print"));
     assert_eq!(fs::read(&bin_path).unwrap(), original_bin);
 
     // --apply: atomic binary replacement + settings.json version update + changelog delta.
@@ -1261,7 +1264,7 @@ fn scenario_05_update_dry_run_apply_changelog_delta_and_tampered_checksum_fail_c
         .as_str()
         .expect("applied changelog delta");
     assert!(applied_delta.contains("Added verified self-update"));
-    assert!(!applied_delta.contains("Old 0.3.0-dev details must not print"));
+    assert!(!applied_delta.contains("Old release details must not print"));
     assert_eq!(
         fs::read(&bin_path).expect("updated binary bytes"),
         candidate_bytes,

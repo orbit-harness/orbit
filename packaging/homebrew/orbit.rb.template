@@ -3,7 +3,7 @@ class Orbit < Formula
   desc "Local-first multi-agent coordination CLI, TUI cockpit, and optional wake daemon"
   homepage "https://github.com/orbit-harness/orbit"
   version "@VERSION@"
-  license "MIT"
+  license "Apache-2.0"
 
   on_macos do
     if Hardware::CPU.arm?

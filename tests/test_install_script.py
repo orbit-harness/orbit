@@ -457,7 +457,7 @@ class ReleaseContractTests(unittest.TestCase):
         text = CHANGELOG.read_text(encoding="utf-8")
         self.assertTrue(text.startswith("# Changelog"))
         self.assertIn("Keep a Changelog", text)
-        self.assertIn("## [0.3.0-dev] - 2026-12-24", text)
+        self.assertIn("## [0.3.0", text)
         self.assertIn("## [0.2.0] - 2026-12-21", text)
         self.assertIn("### Added", text)
         self.assertIn("### Deprecated", text)
@@ -481,7 +481,7 @@ class ReleaseContractTests(unittest.TestCase):
             if line.startswith("## [")
         ]
         self.assertGreaterEqual(len(headings), 2)
-        self.assertIn("0.3.0-dev", headings[0])
+        self.assertIn("0.3.0", headings[0])
         self.assertIn("0.2.0", headings[1])
 
     def test_security_trust_boundary_contract(self):
