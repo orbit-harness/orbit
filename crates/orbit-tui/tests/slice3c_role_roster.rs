@@ -273,7 +273,7 @@ fn take_unbind(actions: Vec<AppAction>) -> UnbindSeatAction {
 
 #[test]
 fn scenario_01_role_seat_roster_badges_mode_trust_and_no_clipping() {
-    let _serial = TEST_SERIAL.lock().expect("test serial lock");
+    let _serial = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let tmp = TempRoot::new_long("roster");
     let _trust_env = TrustEnvGuard::set(&tmp.trust_file);
     let root = tmp.root();
@@ -394,7 +394,7 @@ fn scenario_01_role_seat_roster_badges_mode_trust_and_no_clipping() {
 
 #[test]
 fn scenario_02_mode_key_refused_untrusted_and_toggles_when_trusted() {
-    let _serial = TEST_SERIAL.lock().expect("test serial lock");
+    let _serial = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let tmp = TempRoot::new("mode");
     let _trust_env = TrustEnvGuard::set(&tmp.trust_file);
     let root = tmp.root();
@@ -513,7 +513,7 @@ fn scenario_02_mode_key_refused_untrusted_and_toggles_when_trusted() {
 
 #[test]
 fn scenario_03_wake_modal_enqueues_live_seat_and_fails_closed_unbound_offline() {
-    let _serial = TEST_SERIAL.lock().expect("test serial lock");
+    let _serial = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let tmp = TempRoot::new("wake");
     let _trust_env = TrustEnvGuard::set(&tmp.trust_file);
     let root = tmp.root();
@@ -739,7 +739,7 @@ fn scenario_03_wake_modal_enqueues_live_seat_and_fails_closed_unbound_offline() 
 
 #[test]
 fn scenario_04_unbind_modal_removes_seat_from_sessions_and_state() {
-    let _serial = TEST_SERIAL.lock().expect("test serial lock");
+    let _serial = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let tmp = TempRoot::new("unbind");
     let _trust_env = TrustEnvGuard::set(&tmp.trust_file);
     let root = tmp.root();
@@ -892,7 +892,7 @@ fn scenario_04_unbind_modal_removes_seat_from_sessions_and_state() {
 
 #[test]
 fn scenario_05_readonly_and_v4_coexistence_guard_mode_wake_unbind() {
-    let _serial = TEST_SERIAL.lock().expect("test serial lock");
+    let _serial = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let tmp = TempRoot::new("readonly");
     let _trust_env = TrustEnvGuard::set(&tmp.trust_file);
     let root = tmp.root();

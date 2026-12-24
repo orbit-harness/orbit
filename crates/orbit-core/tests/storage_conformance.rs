@@ -1814,11 +1814,36 @@ fn conformance_09_claims_liveness_and_inbox() {
         LivenessState::Unverifiable
     );
     assert_eq!(evaluate_pid_liveness(Some(0), None), LivenessState::Exited);
-    #[cfg(target_os = "linux")]
-    assert_eq!(
-        evaluate_pid_liveness(Some(std::process::id()), None),
-        LivenessState::Live
-    );
+    #[cfg(unix)]
+    {
+        assert_eq!(
+            evaluate_pid_liveness(Some(std::process::id()), None),
+            LivenessState::Live
+        );
+        let local_host = orbit_core::v5::local_hostname();
+        assert!(
+            local_host.is_some(),
+            "local_hostname() must resolve on Unix hosts"
+        );
+        assert_eq!(
+            evaluate_pid_liveness(Some(std::process::id()), local_host.as_deref()),
+            LivenessState::Live
+        );
+        assert_eq!(
+            evaluate_pid_liveness(Some(u32::MAX), None),
+            LivenessState::Exited
+        );
+        let mut child = std::process::Command::new("/bin/sh")
+            .args(["-c", "exit 0"])
+            .spawn()
+            .expect("spawn short-lived child");
+        let exited_pid = child.id();
+        let _ = child.wait();
+        assert_eq!(
+            evaluate_pid_liveness(Some(exited_pid), None),
+            LivenessState::Exited
+        );
+    }
     assert_eq!(
         evaluate_pid_liveness(
             Some(std::process::id()),

@@ -100,10 +100,6 @@ fn render_context_strip(state: &AppState, frame: &mut Frame, area: Rect) {
             format!("| {rev_str} "),
             Style::default().fg(Color::DarkGray),
         ),
-        Span::styled(
-            format!("| ws={} ", short_path(&ws.path)),
-            Style::default().fg(Color::DarkGray),
-        ),
         Span::styled(mode_badge, Style::default().fg(Color::Magenta)),
     ];
 
@@ -123,6 +119,11 @@ fn render_context_strip(state: &AppState, frame: &mut Frame, area: Rect) {
             ));
         }
     }
+
+    spans.push(Span::styled(
+        format!("| ws={} ", short_path(&ws.path)),
+        Style::default().fg(Color::DarkGray),
+    ));
 
     let line = Line::from(spans);
     frame.render_widget(Paragraph::new(line), area);
