@@ -31,74 +31,8 @@ fn coord_script() -> PathBuf {
     repo_root().join("orbit/tools/coord.py")
 }
 
-fn cargo_executable() -> PathBuf {
-    if let Some(cargo) = std::env::var_os("CARGO") {
-        let path = PathBuf::from(cargo);
-        if path.is_file() {
-            return path;
-        }
-    }
-    if let Ok(home) = std::env::var("HOME") {
-        let candidate = Path::new(&home).join(".cargo/bin/cargo");
-        if candidate.is_file() {
-            return candidate;
-        }
-    }
-    PathBuf::from("cargo")
-}
-
-fn cargo_target_dir() -> PathBuf {
-    match std::env::var_os("CARGO_TARGET_DIR") {
-        Some(dir) => {
-            let path = PathBuf::from(dir);
-            if path.is_absolute() {
-                path
-            } else {
-                repo_root().join(path)
-            }
-        }
-        None => repo_root().join("target"),
-    }
-}
-
 fn orbit_bin() -> &'static Path {
-    static BIN: OnceLock<PathBuf> = OnceLock::new();
-    BIN.get_or_init(|| {
-        let target_dir = cargo_target_dir();
-        let release = !cfg!(debug_assertions);
-        let profile = if release { "release" } else { "debug" };
-        let candidate = target_dir
-            .join(profile)
-            .join(format!("orbit{}", std::env::consts::EXE_SUFFIX));
-        if candidate.is_file() {
-            return candidate;
-        }
-        let mut build = Command::new(cargo_executable());
-        build
-            .arg("build")
-            .arg("--manifest-path")
-            .arg(repo_root().join("Cargo.toml"))
-            .arg("-p")
-            .arg("orbit-cli")
-            .arg("--bin")
-            .arg("orbit")
-            .env("CARGO_TARGET_DIR", &target_dir);
-        if release {
-            build.arg("--release");
-        }
-        let status = build.status().expect("invoke cargo build for orbit binary");
-        assert!(
-            status.success(),
-            "cargo build -p orbit-cli --bin orbit failed"
-        );
-        assert!(
-            candidate.is_file(),
-            "orbit binary missing after build at {}",
-            candidate.display()
-        );
-        candidate
-    })
-    .as_path()
+    Path::new(env!("CARGO_BIN_EXE_orbit"))
 }
 
 fn write_file(base: &Path, relative: &str, content: &str) {

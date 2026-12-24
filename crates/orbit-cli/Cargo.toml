@@ -16,3 +16,7 @@ clap.workspace = true
 orbit-core = { path = "../orbit-core" }
 orbit-tui = { path = "../orbit-tui" }
 serde_json.workspace = true
+
+[dev-dependencies]
+chrono.workspace = true
+sha2.workspace = true
