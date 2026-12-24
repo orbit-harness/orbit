@@ -114,12 +114,22 @@ pub async fn run_daemon_loop(opts: DaemonLoopOptions) -> Result<Vec<TickReport>,
     let canonical = validate_canonical_root(&opts.root)?;
     let pid_info = DaemonPidInfo {
         pid: std::process::id(),
-        host: local_hostname(),
+        host: orbit_core::v5::local_hostname().unwrap_or_else(|| "localhost".to_string()),
         started_at: now_board_timestamp(),
         poll_ms: opts.poll_ms.max(25),
         version: env!("CARGO_PKG_VERSION").to_string(),
     };
     EffectJournal::write_pid_file(&canonical, &pid_info)?;
+
+    if opts.max_ticks.is_none() {
+        eprintln!(
+            "orbitd started (pid={}, root={}, poll_ms={}); press Ctrl-C or run `orbit daemon stop --root {}` to stop",
+            pid_info.pid,
+            canonical.display(),
+            pid_info.poll_ms,
+            canonical.display()
+        );
+    }
 
     let cfg = LaneConfig {
         root: canonical.clone(),
@@ -128,12 +138,16 @@ pub async fn run_daemon_loop(opts: DaemonLoopOptions) -> Result<Vec<TickReport>,
         custom_transports: BTreeMap::new(),
     };
 
+    const MAX_RETAINED_UNBOUNDED_REPORTS: usize = 64;
     let mut reports = Vec::new();
     let mut ticks: u64 = 0;
     let poll = Duration::from_millis(opts.poll_ms.max(25));
 
     loop {
         let report = run_tick(&cfg).await?;
+        if opts.max_ticks.is_none() && reports.len() >= MAX_RETAINED_UNBOUNDED_REPORTS {
+            reports.remove(0);
+        }
         reports.push(report);
         ticks += 1;
         if let Some(limit) = opts.max_ticks
@@ -193,10 +207,4 @@ pub fn stop_daemon(root: &Path) -> Result<serde_json::Value, OrbitError> {
             "orbit daemon stop is only supported on Unix hosts",
         ))
     }
-}
-
-fn local_hostname() -> String {
-    std::env::var("HOSTNAME")
-        .or_else(|_| std::env::var("COMPUTERNAME"))
-        .unwrap_or_else(|_| "localhost".to_string())
 }

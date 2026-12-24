@@ -47,6 +47,7 @@ class AssetTests(unittest.TestCase):
             "skills/update-orbit/SKILL.md": 380,
             "skills/learn-from-target/SKILL.md": 450,
             "skills/dream-reflect/SKILL.md": 480,
+            "skills/report-issue/SKILL.md": 320,
             "orbit/templates/ORBIT.template.md": 230,
             "orbit/templates/PROJECT_PROFILE.template.md": 220,
             "orbit/templates/TASK.template.md": 240,
@@ -128,11 +129,11 @@ class AssetTests(unittest.TestCase):
         self.assertEqual(antigravity_wake["preferred_tier"], "acp")
         self.assertFalse(antigravity_wake["supports_pi_rpc"])
         self.assertTrue(antigravity_wake["supports_acp_adapter"])
-        self.assertEqual(antigravity_wake["acp_adapter_bin"], "antigravity-acp")
+        self.assertEqual(antigravity_wake["acp_adapter_bin"], "agy")
         self.assertEqual(antigravity_wake["acp_protocol_version"], 1)
         self.assertTrue(antigravity_wake["supports_pty_tmux"])
         self.assertTrue(antigravity_wake["supports_draft_wait"])
-        self.assertIsNone(antigravity_wake["cold_resume_cmd"])
+        self.assertEqual(antigravity_wake["cold_resume_cmd"], ["agy", "--resume", "{session_id}"])
 
         for name, bin_name, cmd0 in (
             ("codex", "codex-acp", "codex"),
@@ -147,6 +148,27 @@ class AssetTests(unittest.TestCase):
             self.assertTrue(wake["supports_pty_tmux"])
             self.assertTrue(wake["supports_draft_wait"])
             self.assertEqual(wake["cold_resume_cmd"][0], cmd0)
+
+    def test_report_issue_skill_contract(self):
+        skill = (SKILLS / "report-issue/SKILL.md").read_text(encoding="utf-8")
+        self.assertLessEqual(len(skill.split()), 320, "report-issue skill word budget exceeded")
+        metadata = skill.split("---", 2)[1]
+        self.assertIn("name: report-issue\n", metadata)
+        self.assertIn("disable-model-invocation: true", metadata)
+        for required in (
+            "Usage: /report-issue",
+            ".orbit/shared/findings.md",
+            "gh issue list",
+            "gh issue create",
+            "explicit approval",
+        ):
+            self.assertIn(required, skill)
+        openai_yaml = (SKILLS / "report-issue/agents/openai.yaml").read_text(encoding="utf-8")
+        self.assertIn("allow_implicit_invocation: false", openai_yaml)
+        manifest = json.loads((SKILLS / "manifest.json").read_text(encoding="utf-8"))
+        entries = [e for e in manifest["skills"] if e["name"] == "report-issue"]
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0]["tier"], "standalone")
 
     def test_project_index_and_task_templates_are_separate(self):
         index = (GENERAL / "templates/ORBIT.template.md").read_text()

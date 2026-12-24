@@ -60,6 +60,16 @@
       "optional_files": [".orbit/project-profile.md", ".orbit/dream-log.md"],
       "harnesses": ["pi", "antigravity", "codex", "claude-code"],
       "summary": "Evidence-based reflection over task corrections and optional PR reviews with a provenance ledger."
+    },
+    {
+      "name": "report-issue",
+      "tier": "standalone",
+      "requires": [],
+      "path": "skills/report-issue/SKILL.md",
+      "openai_yaml": "skills/report-issue/agents/openai.yaml",
+      "optional_files": [".orbit/shared/findings.md"],
+      "harnesses": ["pi", "antigravity", "codex", "claude-code"],
+      "summary": "Capture a structured bug or optimization point into local Orbit findings, with optional human-approved GitHub issue filing."
     }
   ]
 }

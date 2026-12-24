@@ -8,11 +8,13 @@ Machine-readable catalog: [manifest.json](manifest.json). Extension contract: [o
 
 | Skill | Tier | Requires `orbit/`? | Purpose |
 |---|---|---|---|
+| [bind-role](bind-role/SKILL.md) | `core-lifecycle` | Yes | Explicitly bind a human-controlled session to an Orbit task role for `always-on` wake |
 | [fork-task](fork-task/SKILL.md) | `core-lifecycle` | Yes | Branch context from an existing task into a new task with origin untouched |
 | [task-cleaner](task-cleaner/SKILL.md) | `core-lifecycle` | Yes | Explicit task-scoped `runs/` cleanup and bottom-latest board compaction |
 | [update-orbit](update-orbit/SKILL.md) | `core-lifecycle` | Yes | Thin delegator auditing & updating an Orbit (or legacy Blueberry) installation safely |
 | [learn-from-target](learn-from-target/SKILL.md) | `standalone` | No *(uses `.orbit/project-profile.md` if present)* | Proposal-first, necessity-gated synthesis of external skills/repos into your target repo |
 | [dream-reflect](dream-reflect/SKILL.md) | `orbit-enhanced` | Optional *(reads `.orbit/` history & PRs)* | Evidence-based reflection over task `[correction]`s & optional PR reviews with a provenance ledger |
+| [report-issue](report-issue/SKILL.md) | `standalone` | No *(logs into `.orbit/` if present)* | Capture structured bug/optimization points locally with optional human-approved GitHub issue filing |
 
 ## Selective installation
 

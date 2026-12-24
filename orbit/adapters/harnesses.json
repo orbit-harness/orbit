@@ -53,11 +53,12 @@
         "preferred_tier": "acp",
         "supports_pi_rpc": false,
         "supports_acp_adapter": true,
-        "acp_adapter_bin": "antigravity-acp",
+        "acp_adapter_bin": "agy",
+        "acp_adapter_args": ["acp"],
         "acp_protocol_version": 1,
         "supports_pty_tmux": true,
         "supports_draft_wait": true,
-        "cold_resume_cmd": null
+        "cold_resume_cmd": ["agy", "--resume", "{session_id}"]
       }
     },
     "codex": {

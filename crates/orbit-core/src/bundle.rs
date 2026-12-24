@@ -141,6 +141,13 @@ pub const EMBEDDED_SKILLS: &[EmbeddedSkill] = &[
         skill_md: include_str!("../../../skills/dream-reflect/SKILL.md"),
         openai_yaml: include_str!("../../../skills/dream-reflect/agents/openai.yaml"),
     },
+    EmbeddedSkill {
+        name: "report-issue",
+        tier: "workflow-optional",
+        summary: "Capture structured bug/optimization points locally with optional human-gated GitHub issue filing",
+        skill_md: include_str!("../../../skills/report-issue/SKILL.md"),
+        openai_yaml: include_str!("../../../skills/report-issue/agents/openai.yaml"),
+    },
 ];
 
 pub const EMBEDDED_VENDOR_TOOLS: &[EmbeddedFile] = &[
@@ -222,7 +229,7 @@ mod tests {
     fn embedded_bundle_and_global_router_budget_are_valid() {
         assert!(!WORKFLOW_MD.is_empty());
         assert!(!HARNESSES_JSON.is_empty());
-        assert_eq!(EMBEDDED_SKILLS.len(), 6);
+        assert_eq!(EMBEDDED_SKILLS.len(), 7);
         assert_eq!(EMBEDDED_VENDOR_TOOLS.len(), 13);
         let words = GLOBAL_ROUTER_SNIPPET.split_whitespace().count();
         assert!(

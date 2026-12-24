@@ -468,20 +468,23 @@ impl AcpTransport {
                 return Some(argv);
             }
         }
-        let bin = match ctx.session.harness.as_deref() {
-            Some("codex") => "codex-acp",
-            Some("claude-code") | Some("claude") => "claude-agent-acp",
-            Some("antigravity") | Some("agy") => "antigravity-acp",
-            Some("pi") => "pi-acp",
-            Some("opencode") => "opencode",
-            Some("gemini") => "gemini",
+        let candidates: &[&[&str]] = match ctx.session.harness.as_deref() {
+            Some("antigravity") | Some("agy") => &[&["agy", "acp"], &["antigravity-acp"]],
+            Some("codex") => &[&["codex-acp"]],
+            Some("claude-code") | Some("claude") => &[&["claude-agent-acp"]],
+            Some("pi") => &[&["pi-acp"]],
+            Some("opencode") => &[&["opencode"]],
+            Some("gemini") => &[&["gemini"]],
             _ => return None,
         };
-        if which_exists(bin) {
-            Some(vec![bin.to_string()])
-        } else {
-            None
+        for argv in candidates {
+            if let Some(bin) = argv.first()
+                && which_exists(bin)
+            {
+                return Some(argv.iter().map(|s| (*s).to_string()).collect());
+            }
         }
+        None
     }
 }
 
@@ -532,7 +535,7 @@ impl WakeTransport for AcpTransport {
                     transport: TransportKind::Acp,
                     status: DeliveryStatus::FailedClosed {
                         reason: "acp_unavailable".to_string(),
-                        detail: "no ACP adapter binary detected (claude-agent-acp / codex-acp / antigravity-acp / pi-acp) and no cmd: handle configured".to_string(),
+                        detail: "no ACP adapter binary detected (agy acp / claude-agent-acp / codex-acp / antigravity-acp / pi-acp) and no cmd: handle configured".to_string(),
                     },
                     detail: "acp adapter unavailable".to_string(),
                     response_payload: None,
@@ -1422,5 +1425,59 @@ mod tests {
         assert!(!st2.draft_non_empty);
         assert_eq!(st2.last_osc_code, Some(7577));
         assert!(!has_unsent_draft(clean));
+    }
+
+    #[test]
+    fn acp_resolves_cmd_handle_and_native_agy_subcommand() {
+        let mut ctx = WakeContext {
+            root: PathBuf::from("."),
+            task_id: "t1".to_string(),
+            target_role: "planner".to_string(),
+            ticket: InboxMessage {
+                id: "inb_1".to_string(),
+                ts: "2026-12-25 00:00".to_string(),
+                task_id: "t1".to_string(),
+                slice_id: None,
+                from_actor: "executor".to_string(),
+                target_role: "planner".to_string(),
+                kind: "wake".to_string(),
+                summary: "wake".to_string(),
+                board_revision: String::new(),
+                op_id: None,
+            },
+            session: SessionRecord {
+                task_id: "t1".to_string(),
+                role: "planner".to_string(),
+                session_id: "planner/p1".to_string(),
+                harness: Some("antigravity".to_string()),
+                transport: TransportKind::Acp,
+                handle: Some("cmd:agy acp --stdio".to_string()),
+                acp_session_id: Some("conv-123".to_string()),
+                host: None,
+                pid: None,
+                liveness: orbit_core::v5::schema::LivenessState::Live,
+                bound_at: "2026-12-25 00:00".to_string(),
+                updated_at: "2026-12-25 00:00".to_string(),
+            },
+            prompt_text: "hello".to_string(),
+            restart_limit: 2,
+            prior_cold_resumes: 0,
+            timeout_secs: 2.0,
+        };
+        assert_eq!(
+            AcpTransport::resolve_adapter_argv(&ctx),
+            Some(vec![
+                "agy".to_string(),
+                "acp".to_string(),
+                "--stdio".to_string()
+            ])
+        );
+        ctx.session.handle = None;
+        if which_exists("agy") {
+            assert_eq!(
+                AcpTransport::resolve_adapter_argv(&ctx),
+                Some(vec!["agy".to_string(), "acp".to_string()])
+            );
+        }
     }
 }

@@ -691,9 +691,10 @@ fn scenario_02_init_two_repos_linked_worktree_and_non_git() {
         .iter()
         .filter_map(Value::as_str)
         .collect();
-    assert_eq!(manifest_skills_b.len(), 6);
+    assert_eq!(manifest_skills_b.len(), EMBEDDED_SKILLS.len());
     assert!(manifest_skills_b.contains(&"dream-reflect"));
     assert!(manifest_skills_b.contains(&"learn-from-target"));
+    assert!(manifest_skills_b.contains(&"report-issue"));
     let exclude_b = fs::read_to_string(repo_b.join(".git/info/exclude")).expect("repo B exclude");
     assert!(exclude_b.contains("# orbit:exclude:start"));
     assert!(exclude_b.contains("/.orbit/"));

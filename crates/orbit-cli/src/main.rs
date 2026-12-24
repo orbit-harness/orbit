@@ -364,8 +364,9 @@ enum Commands {
         session: String,
         #[arg(long)]
         harness: Option<String>,
-        #[arg(long, default_value = "orbit_pty")]
-        transport: String,
+        /// Wake transport (`tmux_pane` auto-selected inside tmux when omitted; otherwise `orbit_pty`)
+        #[arg(long)]
+        transport: Option<String>,
         #[arg(long)]
         acp_session: Option<String>,
         #[arg(long)]
@@ -659,12 +660,14 @@ enum DaemonCommands {
         #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
         format: OutputFormat,
     },
-    /// Run the async orbitd polling loop (bounded when `--max-ticks` is set)
+    /// Run the async orbitd polling loop (bounded when `--max-ticks` is set; pass `--background` to detach)
     Start {
         #[arg(long, default_value_t = 500)]
         poll_ms: u64,
         #[arg(long)]
         max_ticks: Option<u64>,
+        #[arg(long, alias = "bg", alias = "detach")]
+        background: bool,
         #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
         format: OutputFormat,
     },
@@ -1607,6 +1610,41 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                 None,
                 cli.timeout,
             )?;
+            let mut warnings: Vec<String> = Vec::new();
+            if updated.execution_mode == ExecutionMode::AlwaysOn {
+                #[cfg(feature = "daemon")]
+                {
+                    if let Ok(st) = orbitd::daemon_status(&root)
+                        && !st.running
+                    {
+                        warnings.push(format!(
+                            "orbitd daemon is not running; start it with `orbit daemon start --background --root {}`",
+                            root.display()
+                        ));
+                    }
+                }
+                if let Ok(seats) = list_sessions(&root, Some(&task)) {
+                    if seats.is_empty() {
+                        warnings.push(
+                            "no role seats bound yet; bind via `orbit run ...` (inside tmux) or `orbit bind`"
+                                .to_string(),
+                        );
+                    } else {
+                        for seat in seats {
+                            if seat.transport == TransportKind::ExternalCard
+                                || seat.liveness != orbit_core::v5::schema::LivenessState::Live
+                            {
+                                warnings.push(format!(
+                                    "seat '{}' ({}, {}) cannot auto-wake; rebind with tmux_pane/acp/pi_rpc or expect Human Attention Cards",
+                                    seat.role,
+                                    seat.transport.as_str(),
+                                    seat.liveness.as_str()
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
             print_json(&json!({
                 "task": updated.task_id,
                 "execution_mode": updated.execution_mode.as_str(),
@@ -1615,6 +1653,7 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                 "confirm_wake": updated.confirm_wake,
                 "hop_count": updated.hop_count,
                 "revision": updated.board_revision,
+                "warnings": warnings,
             }))?;
             Ok(0)
         }
@@ -1689,11 +1728,24 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
             cmd,
         } => {
             let root = resolve_root(cli.root.as_deref(), None)?;
-            let parsed_transport = TransportKind::parse_str(&transport)?;
+            let run_cwd = std::env::current_dir().unwrap_or_else(|_| root.clone());
+            let tmux_pane = std::env::var("TMUX_PANE")
+                .ok()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty());
+            let parsed_transport = match transport.as_deref() {
+                Some(raw) => TransportKind::parse_str(raw)?,
+                None if tmux_pane.is_some() => TransportKind::TmuxPane,
+                None => TransportKind::OrbitPty,
+            };
             let (program, args) = cmd
                 .split_first()
                 .ok_or_else(|| OrbitError::invalid("orbit run requires a command after --"))?;
-            let handle = format!("cmd:{}", cmd.join(" "));
+            let handle = if parsed_transport == TransportKind::TmuxPane {
+                tmux_pane.unwrap_or_else(|| format!("cmd:{}", cmd.join(" ")))
+            } else {
+                format!("cmd:{}", cmd.join(" "))
+            };
             let wrapper_pid = std::process::id();
 
             bind_role(
@@ -1714,12 +1766,14 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                 cli.timeout,
             )?;
 
-            let exit_code = if parsed_transport == TransportKind::OrbitPty {
-                run_pty_session(program, args, &root)?
+            let interactive_tty = io::stdin().is_terminal() && io::stdout().is_terminal();
+            let exit_code = if parsed_transport == TransportKind::OrbitPty && !interactive_tty {
+                run_pty_session(program, args, &run_cwd)?
             } else {
                 let status = std::process::Command::new(program)
                     .args(args)
-                    .current_dir(&root)
+                    .current_dir(&run_cwd)
+                    .env("ORBIT_ROOT", &root)
                     .env("ORBIT_TASK_ID", &task)
                     .env("ORBIT_ROLE", &role)
                     .env("ORBIT_SESSION_ID", &session)
@@ -2061,8 +2115,94 @@ fn handle_daemon_command(
         DaemonCommands::Start {
             poll_ms,
             max_ticks,
+            background,
             format,
         } => {
+            if background {
+                if max_ticks.is_some() {
+                    return Err(OrbitError::invalid(
+                        "--background cannot be combined with --max-ticks",
+                    ));
+                }
+                let st = orbitd::daemon_status(root)?;
+                if st.running {
+                    let pid = st.pid_info.as_ref().map(|p| p.pid);
+                    match format {
+                        OutputFormat::Json => print_json(&json!({
+                            "started": false,
+                            "already_running": true,
+                            "background": true,
+                            "pid": pid,
+                            "root": root.display().to_string(),
+                        }))?,
+                        OutputFormat::Text => {
+                            println!(
+                                "orbitd already running (pid={}, root={})",
+                                pid.map(|p| p.to_string())
+                                    .unwrap_or_else(|| "?".to_string()),
+                                root.display()
+                            );
+                        }
+                    }
+                    return Ok(());
+                }
+                let daemon_dir = root.join(".orbit").join(".orbitd");
+                fs::create_dir_all(&daemon_dir)?;
+                let log_path = daemon_dir.join("daemon.log");
+                let log_out = fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&log_path)?;
+                let log_err = log_out.try_clone()?;
+                let exe = std::env::current_exe()?;
+                let child = std::process::Command::new(exe)
+                    .arg("--root")
+                    .arg(root)
+                    .arg("--timeout")
+                    .arg(timeout.to_string())
+                    .arg("daemon")
+                    .arg("start")
+                    .arg("--poll-ms")
+                    .arg(poll_ms.to_string())
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::from(log_out))
+                    .stderr(std::process::Stdio::from(log_err))
+                    .spawn()?;
+                let child_pid = child.id();
+                // Wait briefly until PID file is written and observed live.
+                let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
+                let mut observed_live = false;
+                while std::time::Instant::now() < deadline {
+                    if let Ok(cur) = orbitd::daemon_status(root)
+                        && cur.running
+                    {
+                        observed_live = true;
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(40));
+                }
+                match format {
+                    OutputFormat::Json => print_json(&json!({
+                        "started": true,
+                        "already_running": false,
+                        "background": true,
+                        "pid": child_pid,
+                        "live": observed_live,
+                        "log_path": log_path.display().to_string(),
+                        "root": root.display().to_string(),
+                    }))?,
+                    OutputFormat::Text => {
+                        println!(
+                            "orbitd started in background (pid={}, live={}, log={})",
+                            child_pid,
+                            observed_live,
+                            log_path.display()
+                        );
+                    }
+                }
+                return Ok(());
+            }
+
             let rt = tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
                 .build()

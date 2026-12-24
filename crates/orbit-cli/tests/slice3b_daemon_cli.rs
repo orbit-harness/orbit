@@ -317,4 +317,42 @@ printf '{"type":"ack","accepted":true}\n'
     let stopped = success_json(&orbit_root(&area, &["daemon", "stop"]));
     assert_eq!(stopped["stopped"], false);
     assert_eq!(stopped["reason"], "not_running");
+
+    // Background daemon start -> already_running guard -> live status -> clean stop.
+    let bg = success_json(&orbit_root(
+        &area,
+        &[
+            "daemon",
+            "start",
+            "--background",
+            "--poll-ms",
+            "50",
+            "--format",
+            "json",
+        ],
+    ));
+    assert_eq!(bg["started"], true);
+    assert_eq!(bg["background"], true);
+    assert_eq!(bg["live"], true);
+    let bg_pid = bg["pid"].as_u64().expect("bg daemon pid");
+    assert!(bg_pid > 0);
+
+    let bg_dup = success_json(&orbit_root(
+        &area,
+        &["daemon", "start", "--background", "--format", "json"],
+    ));
+    assert_eq!(bg_dup["started"], false);
+    assert_eq!(bg_dup["already_running"], true);
+    assert_eq!(bg_dup["pid"], bg_pid);
+
+    let bg_status = success_json(&orbit_root(
+        &area,
+        &["daemon", "status", "--format", "json"],
+    ));
+    assert_eq!(bg_status["running"], true);
+    assert_eq!(bg_status["liveness"], "live");
+
+    let bg_stop = success_json(&orbit_root(&area, &["daemon", "stop"]));
+    assert_eq!(bg_stop["stopped"], true);
+    assert_eq!(bg_stop["pid"], bg_pid);
 }

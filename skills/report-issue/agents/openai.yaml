@@ -1,0 +1,5 @@
+interface:
+  display_name: "Report Issue"
+  short_description: "Capture a structured bug or optimization point locally, with optional human-approved GitHub issue creation."
+policy:
+  allow_implicit_invocation: false
