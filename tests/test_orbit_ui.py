@@ -101,6 +101,10 @@ class OrbitUILauncherTests(unittest.TestCase):
             prefix = Path(tmp) / "bin"
             cfg_file = Path(tmp) / "config.toml"
             env = dict(os.environ)
+            # Isolate PATH from globally installed binaries (e.g. ~/.local/bin/orbit) so
+            # `--install --name orbit` does not trip the launcher's shadow guard, while
+            # keeping /usr/bin:/bin available for the `--name sh` collision assertion.
+            env["PATH"] = f"{prefix}:/usr/bin:/bin"
             env["ORBIT_CONFIG_FILE"] = str(cfg_file)
 
             inst = subprocess.run([str(LAUNCHER), "--install", "--prefix", str(prefix)], env=env, capture_output=True, text=True, timeout=5)
