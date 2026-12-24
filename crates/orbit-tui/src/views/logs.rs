@@ -15,7 +15,7 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect) {
     let mode_tag = if state.logs.follow {
         "[FOLLOW]"
     } else {
-        "[PAUSED · G to follow]"
+        "[PAUSED] · G to follow"
     };
     let name = state
         .logs
