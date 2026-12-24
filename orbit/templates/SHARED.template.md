@@ -14,7 +14,7 @@ Examples: `host/worker_a/device/0`, `host/worker_a/port/tcp/8000`, `workspace/ma
 
 ## Claims — helper managed
 
-Use `coord.py` `claim`/`annotate`/`release` only; never edit rows or unlink lock files.
+Use `orbit claim`/`orbit release` (vendored fallback: `python3 .orbit/tools/coord.py claim|annotate|release`) only; never edit rows or unlink lock files.
 
 <!-- orbit:claims:start -->
 | Claim | Task | Session | Resources | Since | Job |

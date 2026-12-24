@@ -470,21 +470,32 @@ impl TaskStateV5 {
             .collect();
         let other_claims_count = all_claims.len().saturating_sub(task_claims.len());
 
+        let abs_or_joined = |raw: &str| {
+            let path = Path::new(raw);
+            if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                root.join(path)
+            }
+        };
         let (stage_path, stage_exists) =
             if !self.plan_path.is_empty() && !self.plan_path.starts_with('(') {
-                let full = root.join(&self.plan_path);
-                (Some(self.plan_path.clone()), Some(full.is_file()))
+                let full = abs_or_joined(&self.plan_path);
+                (
+                    Some(full.to_string_lossy().into_owned()),
+                    Some(full.is_file()),
+                )
             } else if !self.stage.is_empty() && self.stage != "single_stage" {
                 let resolved = resolve_stage_file(root, &self.task_id, &self.stage);
                 match resolved {
-                    Some(res) => (Some(res.rel), Some(res.exists)),
-                    None => (
-                        Some(format!(
+                    Some(res) => (Some(res.path), Some(res.exists)),
+                    None => {
+                        let full = abs_or_joined(&format!(
                             ".orbit/tasks/{}/stages/{}.md",
                             self.task_id, self.stage
-                        )),
-                        Some(false),
-                    ),
+                        ));
+                        (Some(full.to_string_lossy().into_owned()), Some(false))
+                    }
                 }
             } else {
                 (None, None)
@@ -510,6 +521,12 @@ impl TaskStateV5 {
             ));
         }
 
+        let board_path = abs_or_joined(&format!(".orbit/tasks/{}/state.md", self.task_id));
+        let record_path = if self.record_path.trim().is_empty() {
+            abs_or_joined(&format!(".orbit/tasks/{}/README.md", self.task_id))
+        } else {
+            abs_or_joined(&self.record_path)
+        };
         TaskStatus {
             schema_version: STATUS_SCHEMA_VERSION,
             root: root.to_string_lossy().into_owned(),
@@ -519,10 +536,10 @@ impl TaskStateV5 {
             stage: self.stage.clone(),
             workspace: self.workspace.clone(),
             board_revision: self.board_revision.clone(),
-            board_path: format!(".orbit/tasks/{}/state.md", self.task_id),
+            board_path: board_path.to_string_lossy().into_owned(),
             stage_path,
             stage_exists,
-            record_path: self.record_path.clone(),
+            record_path: record_path.to_string_lossy().into_owned(),
             planner: self.planner.clone(),
             owner: self.owner.clone(),
             executors: self.executors.clone(),

@@ -35,6 +35,8 @@ class AssetTests(unittest.TestCase):
         self.assertIn("running", text)
         self.assertNotIn("| Resource |", text)
         self.assertNotIn("## Current task", text)
+        self.assertIn("`orbit` CLI", text)
+        self.assertIn("python3 .orbit/tools/coord.py", text)
 
     def test_prompt_and_workflow_footprint_budgets(self):
         budgets = {
@@ -355,6 +357,7 @@ class AssetTests(unittest.TestCase):
         prompt = (ROOT / "orbit/adapters/pi/prompts/task.md").read_text()
         self.assertIn("${1:-unspecified}", prompt)
         self.assertIn("${2:-unspecified}", prompt)
+        self.assertIn("orbit status --format text", prompt)
         self.assertIn("coord.py status --format text", prompt)
         self.assertIn("only this conversation", prompt)
         self.assertIn("discussion-only", prompt)
@@ -378,7 +381,8 @@ class AssetTests(unittest.TestCase):
         self.assertIn("description:", metadata)
         self.assertIn("Usage: /task [task_id] [role]", metadata)
         self.assertIn("disable-model-invocation: true", metadata)
-        for required in ("coord.py status --format text", "only this conversation",
+        for required in ("orbit status --format text", "coord.py status --format text",
+                         "only this conversation",
                          "discussion-only", "current-task file", "do not read all task boards"):
             self.assertIn(required, skill)
 

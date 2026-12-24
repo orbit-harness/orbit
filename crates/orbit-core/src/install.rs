@@ -529,8 +529,20 @@ pub fn init_repo(req: InitRepoRequest) -> Result<InitRepoReport, OrbitError> {
     // 1. Data root files: ORBIT.md, .orbit/shared/README.md, .orbit/tasks/README.md, .orbit/WORKFLOW.md
     let orbit_md = canonical_root.join("ORBIT.md");
     if req.force || !orbit_md.exists() {
-        let rendered =
-            ORBIT_TEMPLATE_MD.replace("<canonical-root>", &canonical_root.display().to_string());
+        let provenance = format!(
+            "Orbit v{} via `orbit init` ({}) at {}; harness(es): {}; assets: ORBIT.md, AGENTS.md, .orbit/WORKFLOW.md, .orbit/shared/README.md, .orbit/tasks/README.md, .orbit/install-manifest.json",
+            req.orbit_version,
+            if req.vendor { "vendor" } else { "global" },
+            now,
+            if harnesses.is_empty() {
+                "(none)".to_string()
+            } else {
+                harnesses.join(", ")
+            }
+        );
+        let rendered = ORBIT_TEMPLATE_MD
+            .replace("<canonical-root>", &canonical_root.display().to_string())
+            .replace("<setup-provenance>", &provenance);
         if !req.dry_run {
             write_atomic_str(&orbit_md, &rendered)?;
         }

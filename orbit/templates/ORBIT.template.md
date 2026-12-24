@@ -1,9 +1,9 @@
 # ORBIT — project entry point
 
 An index, not a global current task.
-- Root: (verified real absolute path; shared across worktrees)
+- Root: <canonical-root>
 - Workflow: `.orbit/WORKFLOW.md` (read on create/close/claim/publish)
-- Helper: `.orbit/tools/coord.py` (usage: `.orbit/tools/README.md`)
+- Helper: `orbit` CLI when installed (vendored fallback: `python3 .orbit/tools/coord.py`; usage: `.orbit/tools/README.md`)
 - Shared claims, scripts & baselines: `.orbit/shared/README.md`
 - Task workspaces & closed archive: `.orbit/tasks/README.md`
 
@@ -33,5 +33,5 @@ Live status and participants belong only in `state.md`.
 
 ## Setup provenance
 
-- Source revision, harness(es), installed asset paths: (record at setup)
+- Source revision, harness(es), installed asset paths: <setup-provenance>
 - Existing installs: preserve first; migration needs a paused-writer window.

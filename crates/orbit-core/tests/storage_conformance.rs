@@ -318,7 +318,12 @@ fn conformance_01_task_crud_and_v4_compatible_projection() {
         assert_eq!(beta_status.task, "beta_task");
         assert_eq!(beta_status.state, "blocked");
         assert_eq!(beta_status.blocked, "waiting on human");
-        assert_eq!(beta_status.board_path, ".orbit/tasks/beta_task/state.md");
+        assert_eq!(
+            beta_status.board_path,
+            root.join(".orbit/tasks/beta_task/state.md")
+                .to_string_lossy()
+                .to_string()
+        );
         assert_eq!(beta_status.planner, "planner/p1");
         assert_eq!(beta_status.handoff_count, 1);
         assert_eq!(beta_status.role.as_deref(), Some("executor"));

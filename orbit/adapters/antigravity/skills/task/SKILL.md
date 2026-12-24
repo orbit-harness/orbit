@@ -10,12 +10,14 @@ Run only when explicitly invoked (for example `/task <task_id> <role>`, `/task <
 any task ID and mode/role (`planner`, `executor`, `reviewer`, or `solo`; `cowork` is default) supplied with the command; if either is omitted or ambiguous, do not
 guess.
 
-When `<task_id>` is supplied, run `python3 .orbit/tools/coord.py status --task <task_id> [--role <role>] --format text`
-(which prints canonical paths usable from linked worktrees and reads zero sibling boards);
-when omitted or ambiguous, run `python3 .orbit/tools/coord.py status --format text`
-(using the canonical root in `ORBIT.md` if running from a linked worktree without local
-tools) to inspect active tasks, `Next` owners and active claims without reading all task
-boards. Read `ORBIT.md` if project context or canonical root pointers are needed. Bind
+When `<task_id>` is supplied, run `orbit status --task <task_id> [--role <role>] --format text`
+(prints canonical absolute paths usable from linked worktrees and reads zero sibling boards);
+if `orbit` is not installed (vendored repo), fall back to
+`python3 .orbit/tools/coord.py status --task <task_id> [--role <role>] --format text`.
+When omitted or ambiguous, run `orbit status --format text` (fallback:
+`python3 .orbit/tools/coord.py status --format text`) to inspect active tasks, `Next`
+owners and active claims without reading all task boards. Read `ORBIT.md` if project
+context or canonical root pointers are needed. Bind
 only this conversation to the requested task and a verified mode/role/session identity (in
 `solo` mode, one session owns the task end-to-end on its board without Planner/Executor
 split). On selection, read only the canonical `state.md` and active stage plan

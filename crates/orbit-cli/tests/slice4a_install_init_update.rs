@@ -562,6 +562,27 @@ fn scenario_02_init_two_repos_linked_worktree_and_non_git() {
     assert!(orbit_md.contains("# ORBIT"));
     assert!(orbit_md.contains("## Active task index"));
     assert!(!orbit_md.contains("<canonical-root>"));
+    assert!(!orbit_md.contains("<setup-provenance>"));
+    assert!(!orbit_md.contains("(record at setup)"));
+    assert!(
+        orbit_md.contains(&format!("- Root: {}", repo_a.to_string_lossy())),
+        "newly created ORBIT.md must record canonical Root: {orbit_md}"
+    );
+    let provenance = orbit_md
+        .split("## Setup provenance")
+        .nth(1)
+        .expect("setup provenance section");
+    assert!(provenance.contains("Orbit v"), "{provenance}");
+    assert!(provenance.contains("orbit init"), "{provenance}");
+    assert!(provenance.contains("harness(es): pi"), "{provenance}");
+    assert!(
+        orbit_md.contains("`orbit` CLI"),
+        "ORBIT.md should prefer orbit CLI with vendored fallback: {orbit_md}"
+    );
+    assert!(
+        orbit_md.contains("python3 .orbit/tools/coord.py"),
+        "ORBIT.md should document vendored coord.py fallback: {orbit_md}"
+    );
     assert!(
         fs::metadata(repo_a.join(".orbit/WORKFLOW.md"))
             .unwrap()
@@ -616,6 +637,10 @@ fn scenario_02_init_two_repos_linked_worktree_and_non_git() {
     );
     assert!(router_a.contains("ORBIT.md"));
     assert!(router_a.contains("Task-local collaboration"));
+    assert!(
+        router_a.contains("`orbit` CLI") && router_a.contains("python3 .orbit/tools/coord.py"),
+        "router should prefer orbit CLI with vendored coord.py fallback: {router_a}"
+    );
     let exclude_after = fs::read_to_string(&exclude_path).expect("exclude after init");
     assert!(exclude_after.contains("# user exclude"));
     assert!(exclude_after.contains("ignored.txt"));
@@ -634,6 +659,10 @@ fn scenario_02_init_two_repos_linked_worktree_and_non_git() {
     assert!(!repo_a.join(".claude/rules/orbit.md").exists());
     assert!(!repo_a.join(".orbit/tools").exists());
 
+    // Existing ORBIT.md (without --force) must be preserved untouched.
+    let custom_orbit = "# Custom ORBIT\n\nHUMAN_CUSTOM_ORBIT\n";
+    fs::write(repo_a.join("ORBIT.md"), custom_orbit).expect("write custom ORBIT.md");
+
     // Re-running init is idempotent and keeps user AGENTS prose / single router block.
     let report_a2 = success_json(&orbit_in(
         &area,
@@ -651,6 +680,11 @@ fn scenario_02_init_two_repos_linked_worktree_and_non_git() {
         "router block must not duplicate on re-init"
     );
     assert!(agents_a2.contains("Preserve this project prose."));
+    assert_eq!(
+        fs::read_to_string(repo_a.join("ORBIT.md")).expect("custom ORBIT.md preserved"),
+        custom_orbit,
+        "orbit init must preserve existing ORBIT.md untouched"
+    );
 
     // --- Repo B: claude-code harness + full profile creates .claude/rules/orbit.md ---
     let repo_b = area.base.join("repo_b");
@@ -740,6 +774,46 @@ fn scenario_02_init_two_repos_linked_worktree_and_non_git() {
     assert!(main_repo.join(".orbit/install-manifest.json").is_file());
     assert!(main_repo.join("AGENTS.md").is_file());
     assert!(main_repo.join(".git/info/exclude").is_file());
+
+    // D6: status from a linked worktree prints canonical absolute Board/Stage plan paths.
+    success_json(&orbit_in(
+        &area,
+        &main_repo,
+        &[
+            "init-task",
+            "--task",
+            "wt_path_task",
+            "--goal",
+            "Worktree canonical paths",
+            "--by",
+            "planner/p1",
+            "--stage",
+            "02_exec",
+        ],
+    ));
+    let stage_file = main_repo.join(".orbit/tasks/wt_path_task/stages/02_exec.md");
+    fs::create_dir_all(stage_file.parent().expect("stage parent")).expect("create stages dir");
+    fs::write(&stage_file, "# Stage 02\n").expect("write stage plan");
+    let wt_status = orbit_in(
+        &area,
+        &linked_wt,
+        &["status", "--task", "wt_path_task", "--format", "text"],
+    );
+    assert_exit(&wt_status, 0);
+    let wt_text = String::from_utf8_lossy(&wt_status.stdout);
+    let main_str = main_repo.to_string_lossy();
+    assert!(
+        wt_text.contains(&format!(
+            "Board: {main_str}/.orbit/tasks/wt_path_task/state.md"
+        )),
+        "linked worktree text status must show canonical absolute Board: {wt_text}"
+    );
+    assert!(
+        wt_text.contains(&format!(
+            "Stage plan: {main_str}/.orbit/tasks/wt_path_task/stages/02_exec.md"
+        )),
+        "linked worktree text status must show canonical absolute Stage plan: {wt_text}"
+    );
 
     // --- Non-Git folder fallback (no .git, no exclude update) ---
     let plain = area.base.join("plain_folder");
@@ -877,6 +951,11 @@ fn scenario_03_settings_overrides_and_vendor_standalone_coord_py() {
     assert_eq!(manifest["install_method"], "vendor");
     assert_eq!(manifest["profile"], "core");
     assert_eq!(manifest["harnesses"], json!(["pi"]));
+    let vendor_orbit_md = fs::read_to_string(repo.join("ORBIT.md")).expect("vendor ORBIT.md");
+    assert!(vendor_orbit_md.contains(&format!("- Root: {}", repo.to_string_lossy())));
+    assert!(vendor_orbit_md.contains("python3 .orbit/tools/coord.py"));
+    assert!(!vendor_orbit_md.contains("<setup-provenance>"));
+    assert!(vendor_orbit_md.contains("(vendor)"));
 
     // Standalone vendored coord.py executes cleanly with zero external Python repo dependency.
     let coord_out = Command::new("python3")

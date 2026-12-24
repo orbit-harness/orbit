@@ -59,7 +59,7 @@ are workspace-relative unless `ORBIT.md` sets another root.
   only on edit conflict or user request (confirm path; editable `.venv` unisolated;
   remove at closure); share one canonical root.
 - Scope ≠ ownership: map namespaces in `shared/README.md`, check occupancy, claim via
-  `coord.py` (`--pid`/`--ttl`), release when stopped. Promote reusable assets to
+  `orbit` CLI (`--pid`/`--ttl`; vendored `coord.py`), release on stop. Promote assets to
   `shared/{scripts,baselines}/` and register in `shared/README.md`. Never kill jobs or
   steal claims.
 
