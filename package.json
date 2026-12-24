@@ -1,6 +1,6 @@
 {
   "name": "orbit",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "description": "Lightweight multi-agent workflow for coding tasks — keep agents in orbit around a single shared board; optional Pi skills package",
   "keywords": ["pi-package"],

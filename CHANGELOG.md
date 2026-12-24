@@ -4,6 +4,24 @@ All notable changes to Orbit are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and releases adhere to Semantic Versioning. `orbit update` reads this file to display only the entries between your installed version and the target release.
 
+## [0.3.0] - 2026-12-25
+
+General Availability release of Orbit v0.3 (single Rust `orbit` CLI, unified v5 `JsonlDir` storage, native Ratatui `orbit tui`, opt-in `always-on` wake daemon `orbitd`, and verified global install/update). Includes all features from `v0.3.0-rc.2`–`rc.3` plus macOS and live multi-agent dogfooding fixes:
+
+### Added
+- **Opt-In `/report-issue` Skill (`skills/report-issue/`):** Explicit-only (`disable-model-invocation: true`) skill capturing structured bug/optimization points locally (`.orbit/tasks/<id>/README.md` or `.orbit/shared/findings.md`) with optional human-approved `gh issue create` deduplication and filing.
+- **Background Daemon Mode (`orbit daemon start --background`):** Detaches `orbitd` cleanly with duplicate-daemon protection, live startup verification, bounded unbounded-loop tick retention, foreground startup banner, and unified log path (`.orbit/daemon/daemon.log`).
+- **`always-on` Auto-Wake Default & Readiness Warnings:** Cross-role `ready`/`review` handoffs in `always-on` mode now auto-evaluate wake policy by default (`--no-wake` opt-out, with anti-self-wake and non-`running` guards); `orbit mode --execution always-on` reports readiness warnings when `orbitd` is stopped or bound seats are not auto-wakeable.
+- **Native Antigravity (`agy`) ACP & Resume Support:** Wired `AcpTransport` and `orbit/adapters/harnesses.json` to detect native `agy acp` (falling back to `antigravity-acp`) and `agy --resume {session_id}`.
+
+### Fixed (macOS & Live Dogfooding)
+- **Cross-Unix PID Liveness & Hostname (`orbit-core`):** Added POSIX `kill(pid, 0)` and `gethostname(2)` fallbacks alongside Linux `/proc` so `always-on` seat liveness, `orbit daemon status`, stale-claim checks, and `cargo clippy -D warnings` work cleanly on macOS and BSDs.
+- **Interactive `orbit run` TTY Passthrough & Worktree CWD:** Fixed `orbit run` hanging on interactive CLIs (`pi`, `agy`) by preserving native TTY stdio when interactive, honoring caller worktree working directory, and auto-selecting `tmux_pane` (`$TMUX_PANE`) inside `tmux`.
+- **Non-Blocking `tmux_pane` Wake & Footer-Aware `draft_wait` (`orbitd`):** Bounded wake prompts to compact single-line pointers (`<=240` chars) to `state.md`, added `tokio::time::timeout` + `kill_on_drop(true)` around all `tmux` subprocesses, added an `80ms` settle pause before `Enter`, and upgraded `has_unsent_draft()` / busy detection to look above TUI status footers (`agy`/`pi`).
+- **Role Inference Punctuation:** Fixed `infer_role_from_next()` to handle trailing colons and separators (`"Planner: ..."`, `"Executor: ..."`).
+- **Global `orbit init` Guidance, Task README Scaffold, Doctor Links & Worktree Paths:** Updated `/task` adapters and init templates to prefer `orbit` CLI with vendored `coord.py` fallback (keeping router `<=110` words); `orbit init` now populates `ORBIT.md` `Root` and `Setup provenance` without overwriting existing files; `orbit init-task` scaffolds `README.md` race-free; `orbit doctor` checks active `record_path`/`plan_path` in `broken_links`; Hot `state.md` projects `- Plan:`; v5 `orbit status` emits canonical absolute `Board` / `Stage plan` paths for linked worktrees.
+- **TUI Badge Priority & Launcher Test Isolation:** Rendered `[READONLY]`/`[PROTECTED]`/`[EDIT: e]` and role seat badges before trailing `| ws=...` in `orbit-tui` so long paths never clip them; isolated `PATH` in `tests/test_orbit_ui.py` when global `~/.local/bin/orbit` is present.
+
 ## [0.3.0-rc.3] - 2026-12-24
 
 ### Fixed (Dogfooding)
