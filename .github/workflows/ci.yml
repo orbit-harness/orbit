@@ -40,8 +40,24 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - name: Run full unittest suite
         run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v
-      # Slice 1 placeholder: add Rust toolchain setup and `cargo test` here once
-      # the Cargo workspace lands; keep the Python suite green alongside it.
+
+  rust-workspace:
+    name: Rust workspace (fmt, clippy, test)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Check formatting
+        run: cargo fmt --check
+      - name: Lint with clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Run Rust workspace tests
+        run: cargo test --workspace
 
   neovim-headless:
     name: Neovim headless cockpit tests
