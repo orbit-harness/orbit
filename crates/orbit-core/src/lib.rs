@@ -11,8 +11,11 @@ pub mod guide;
 pub mod lock;
 pub mod model;
 pub mod root;
+pub mod storage;
 pub mod v4;
+pub mod v5;
 
 pub use error::OrbitError;
 pub use lock::AdvisoryLock;
 pub use root::{resolve_root, validate_canonical_root};
+pub use storage::{InMemoryStorage, JsonlDirStorage, OpenMode, Storage};

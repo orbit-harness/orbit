@@ -36,6 +36,16 @@ impl OrbitError {
         Self::new(message, EXIT_LOCK_BUSY)
     }
 
+    pub fn read_only(message: impl Into<String>) -> Self {
+        let mut details = Map::new();
+        details.insert("code".to_string(), json!("read_only"));
+        Self::new(message, EXIT_INVALID).with_details(details)
+    }
+
+    pub fn is_read_only(&self) -> bool {
+        self.details.get("code").and_then(|v| v.as_str()) == Some("read_only")
+    }
+
     pub fn with_details(mut self, details: Map<String, Value>) -> Self {
         self.details = details;
         self
