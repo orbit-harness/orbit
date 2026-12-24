@@ -1,9 +1,9 @@
 # Security Policy
 
 Orbit is a local-first, file-based coworker layer. The default Layer 0 stack is plain
-Markdown/JSON state plus the stdlib `orbit/tools/coord.py` helper; it requires no
+Markdown/JSON state plus the `orbit` CLI (or vendored stdlib `coord.py`); it requires no
 background daemon or network service. This page explains how to report vulnerabilities and
-what the local-first threat model does and does not cover.
+what Orbit's local-first threat model and `~/.config/orbit/trust.json` gate do and do not cover.
 
 ## Reporting a vulnerability
 
@@ -40,17 +40,27 @@ what the local-first threat model does and does not cover.
   instructions by default; they do not grant trust to arbitrary repositories or execute
   remote code. Refer to `CONTRIBUTING.md` and `INSTALL.md` for preserve-first procedures.
 
-## Future trust boundary (`~/.config/orbit/trust.json`)
+## Trust boundary (`~/.config/orbit/trust.json`)
 
-Future `always-on`, hook, or wake features may use a per-user `~/.config/orbit/trust.json`
-gate to decide which project workspaces may load hooks, launch wake transports, or run
-opt-in runtime effects. That gate is an **input-loading and consent boundary, not an OS
-kernel sandbox**: once a workspace is trusted, local hooks, commands, and agents run with
-the user's privileges. Use OS-level isolation, containers, or separate accounts when real
-containment is required.
+Orbit uses an explicit per-user allowlist at `~/.config/orbit/trust.json` (managed via
+`orbit trust add | list | remove | check`) to gate automatic local side effects:
+
+- **Works without trust (default):** Passive reads (`orbit status`, `orbit doctor`,
+  `orbit tui` inspection), `manual` mode handoffs, and read-only board checks.
+- **Requires explicit trust:** Enabling `always-on` execution mode, `orbitd` wake dispatch,
+  executing repository `.orbit/hooks/*` scripts, and remote authority handshakes. Untrusted
+  workspaces fail closed (`exit 2`, `untrusted_project`) and never auto-spawn agents.
+- **Honest limit — NOT an OS kernel sandbox:** `trust.json` is strictly an **input-loading
+  and consent boundary, not an OS kernel sandbox**. Once you trust a workspace, local hooks,
+  commands, and agents run with your OS user privileges. Use OS-level isolation, containers,
+  or separate accounts when real containment is required.
+- **Verified binary installs & updates:** `scripts/install.sh`, `scripts/install.ps1`, and
+  `orbit update` verify release artifacts against `SHA256SUMS` and fail closed (`exit 3`,
+  `checksum_mismatch`) without modifying the existing binary on any mismatch.
 
 ## Supported versions and updates
 
-Security fixes target the current `main` branch and the latest documented release line
-(currently `v0.2.x`). Include the affected revision or version in reports. Keep local
-installations updated through the reviewed update procedure in `INSTALL.md`.
+Security fixes target the current `main` branch and the latest release lines (`v0.3.x` and
+`v0.2.x`). Include the affected revision or version in reports. Inspect this policy anytime
+offline via `orbit guide trust` and keep installs updated via `orbit update --dry-run` →
+`--apply` or `INSTALL.md`.

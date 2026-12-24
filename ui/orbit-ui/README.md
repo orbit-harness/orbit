@@ -1,4 +1,11 @@
-# `orbit-ui` — Isolated Neovim Terminal Cockpit
+# `orbit-ui` — Isolated Neovim Terminal Cockpit *(Deprecated in v0.3)*
+
+> **Deprecation notice (v0.3 → v0.4):** `ui/orbit-ui` is superseded by the native Rust **`orbit tui`** cockpit bundled with the `orbit` CLI (zero Neovim dependency, sub-2ms startup, native v5 Decision Cards, Active Slices, and live Role Seat Roster with identical keymaps). `ui/orbit-ui` remains functional and CI-tested through `v0.3.x`, and is scheduled for removal in `v0.4`.
+>
+> **1-command migration:**
+> ```bash
+> /path/to/orbit/ui/orbit-ui/bin/orbit-ui --uninstall && orbit install --global && orbit tui
+> ```
 
 An optional, zero-pollution Neovim `0.10+` terminal cockpit for Orbit (`ui/orbit-ui/`). Runs under `NVIM_APPNAME=orbit` (never touching `~/.config/nvim` or adopting repos' `.orbit/` directories), works in plain terminals and `tmux >= 3.2` popups, and routes every board mutation through `coord.py` with `flock` + CAS revision checks.
 

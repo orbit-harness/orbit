@@ -1,6 +1,6 @@
 # Orbit
 
-[English](README.md) | [简体中文](README.zh-CN.md) | [快速上手](QUICKSTART.zh-CN.md) | [安装手册](INSTALL.md) | [扩展协议](orbit/PROTOCOL.md) | [实战示例](examples/README.md) | [演进路线图](docs/rfcs/0002-orbit-v03-architecture-and-roadmap.md) | [贡献指南](CONTRIBUTING.md) | [安全说明](SECURITY.md)
+[English](README.md) | [简体中文](README.zh-CN.md) | [快速上手](QUICKSTART.zh-CN.md) | [安装手册](INSTALL.md) | [扩展协议](orbit/PROTOCOL.md) | [实战示例](examples/README.md) | [演进路线图](docs/rfcs/0002-orbit-v03-architecture-and-roadmap.md) | [更新日志](CHANGELOG.md) | [贡献指南](CONTRIBUTING.md) | [安全说明](SECURITY.md)
 
 **Keep agents in orbit around a single shared board — 让多个 Agent 围绕同一块共享任务板轻量协同。**
 
@@ -29,7 +29,7 @@ Orbit 在单一仓库内解耦为三个独立模块，通过清晰、版本化�
 |---|---|---|---|
 | **[`orbit/`](orbit/README.md)** *（核心）* | 共享任务板工作流内核 | `≤110` 词极简路由（`AGENTS.md`）、`WORKFLOW.md`、模板（`ORBIT.md` + `.orbit/`）、零依赖 `coord.py` + `coord_lib/`、Harness 适配器 `adapters/`（`harnesses.json` + `/task`） | [orbit/README.md](orbit/README.md) · [orbit/INSTALL.md](orbit/INSTALL.md) |
 | **[`skills/`](skills/README.md)** *（按需插件）* | 可选显式技能集 | `manifest.json` + 独立技能：**核心生命周期**（`fork-task`、`task-cleaner`、`update-orbit`）与**独立/增强技能**（`learn-from-target`、`dream-reflect`） | [skills/README.md](skills/README.md) |
-| **[`ui/`](ui/README.md)** *（无状态 UI 插件）* | 可选终端/可视化面板 | 仅通过 `coord.py` JSON/CAS 协议通信；内置 **[`ui/orbit-ui/`](ui/orbit-ui/README.md)**（`NVIM_APPNAME=orbit` 隔离 Neovim 终端驾驶舱），并为未来 Web/IDE UI 预留扩展口 | [ui/README.md](ui/README.md) · [ui/orbit-ui/README.md](ui/orbit-ui/README.md) |
+| **[`ui/`](ui/README.md)** *（无状态 UI 插件）* | 可选终端/可视化面板 | 内置 Rust 原生 `orbit tui`；旧版 **[`ui/orbit-ui/`](ui/orbit-ui/README.md)**（Neovim 驾驶舱，v0.3 标记弃用、v0.4 移除）在 `v0.3.x` 期间保持可用并受 CI 测试 | [ui/README.md](ui/README.md) · [ui/orbit-ui/README.md](ui/orbit-ui/README.md) |
 
 **常见安装组合（Profiles）：**
 - **极简核心（Core only）：** 仅装 `orbit/` + 对应 Harness 适配器，零额外技能与 UI 负担。
@@ -72,6 +72,25 @@ Orbit 在单一仓库内解耦为三个独立模块，通过清晰、版本化�
 | **Antigravity（`1.5.x`）** | `AGENTS.md`（带标记合并） | `.agents/skills/<name>/` | `.agents/skills/task/`（`/task`） | [antigravity/README.md](orbit/adapters/antigravity/README.md) |
 | **Codex CLI** | `AGENTS.md`（带标记合并） | `.agents/skills/<name>/`（含 `openai.yaml`） | `.agents/skills/task/`（`$task`） | [codex/README.md](orbit/adapters/codex/README.md) |
 | **Claude Code（`v2.1.277+`）** | `AGENTS.md` 或 `.claude/rules/orbit.md` | `.claude/skills/<name>/` | `.claude/skills/task/SKILL.md`（`/task`） | [claude-code/README.md](orbit/adapters/claude-code/README.md) |
+
+## 一行命令安装 Rust CLI 与交互式模块引导（v0.3）
+
+安装单二进制 `orbit` CLI（内置 `orbit tui`、可选 `orbitd` 与全部嵌入资产；所有渠道均校验 `SHA256SUMS`）：
+
+```bash
+# macOS / Linux（带 SHA256SUMS 校验）：
+curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh
+# 或通过 Homebrew / cargo-binstall / 极简无头源码编译：
+brew install orbit-harness/tap/orbit
+cargo binstall orbit-cli                                 # 极简 CLI：cargo install --path crates/orbit-cli --no-default-features
+
+# 交互式引导挑选模块（Harness、核心/可选 Skills、tmux 弹窗、全局路由、本地 SQLite 索引）：
+orbit install --global                                   # 无人值守：orbit install --global --yes
+orbit init                                               # 1 秒初始化任意仓库（加 --vendor 附带独立 coord.py）
+orbit tui                                                # 原生 Ratatui 终端驾驶舱（从旧版迁移：orbit-ui --uninstall）
+```
+
+> **安全边界说明：** `orbit init` 默认绝不开启自动执行；`always-on` 唤醒与 `.orbit/hooks/*` 必须经 `~/.config/orbit/trust.json` 显式授权（`orbit trust add`）。该机制属于**输入加载与授权边界，而非 OS 内核沙箱**（详见 [SECURITY.md](SECURITY.md) 或运行 `orbit guide trust`）。
 
 ## 快速安装、更新与卸载（复制给 Agent）
 

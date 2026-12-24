@@ -1,0 +1,227 @@
+#!/bin/sh
+# One-command Orbit CLI installer with fail-closed SHA256SUMS verification.
+# Usage:
+#   curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh
+#   sh scripts/install.sh [--version v0.3.0] [--prefix ~/.local/bin] [--source-dir DIR] [--dry-run] [--no-setup] [--yes]
+set -eu
+
+REPO="${ORBIT_RELEASE_REPO:-orbit-harness/orbit}"
+VERSION="${ORBIT_VERSION:-latest}"
+PREFIX="${ORBIT_PREFIX:-${HOME}/.local/bin}"
+SOURCE_DIR=""
+TARGET_OVERRIDE=""
+DRY_RUN=0
+NO_SETUP=0
+AUTO_YES=0
+
+usage() {
+  cat <<'EOF'
+Orbit CLI installer (verifies SHA256SUMS before installing)
+
+Options:
+  --version <tag>       Release tag to install (e.g. v0.3.0; default: latest)
+  --prefix <dir>        Destination bin directory (default: ~/.local/bin)
+  --source-dir <dir>    Install from a local staging dir containing archive + SHA256SUMS
+  --target <triple>     Override detected Rust target triple
+  --dry-run             Print resolved artifact and destination without writing files
+  --no-setup            Only install the binary; skip post-install setup prompt
+  --yes                 Run 'orbit install --global --yes' after installing binary
+  -h, --help            Show this help message
+EOF
+}
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --version)
+      [ "$#" -ge 2 ] || { echo "error: --version requires a value" >&2; exit 2; }
+      VERSION="$2"
+      shift 2
+      ;;
+    --prefix)
+      [ "$#" -ge 2 ] || { echo "error: --prefix requires a value" >&2; exit 2; }
+      PREFIX="$2"
+      shift 2
+      ;;
+    --source-dir)
+      [ "$#" -ge 2 ] || { echo "error: --source-dir requires a value" >&2; exit 2; }
+      SOURCE_DIR="$2"
+      shift 2
+      ;;
+    --target)
+      [ "$#" -ge 2 ] || { echo "error: --target requires a value" >&2; exit 2; }
+      TARGET_OVERRIDE="$2"
+      shift 2
+      ;;
+    --dry-run)
+      DRY_RUN=1
+      shift
+      ;;
+    --no-setup)
+      NO_SETUP=1
+      shift
+      ;;
+    --yes)
+      AUTO_YES=1
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "error: unknown argument: $1" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+done
+
+detect_target() {
+  if [ -n "$TARGET_OVERRIDE" ]; then
+    printf '%s\n' "$TARGET_OVERRIDE"
+    return
+  fi
+  os="$(uname -s)"
+  arch="$(uname -m)"
+  case "$os" in
+    Linux)
+      case "$arch" in
+        x86_64|amd64) printf '%s\n' "x86_64-unknown-linux-gnu" ;;
+        aarch64|arm64) printf '%s\n' "aarch64-unknown-linux-gnu" ;;
+        *) echo "error: unsupported Linux architecture: $arch" >&2; exit 2 ;;
+      esac
+      ;;
+    Darwin)
+      case "$arch" in
+        arm64|aarch64) printf '%s\n' "aarch64-apple-darwin" ;;
+        x86_64) printf '%s\n' "x86_64-apple-darwin" ;;
+        *) echo "error: unsupported macOS architecture: $arch" >&2; exit 2 ;;
+      esac
+      ;;
+    *)
+      echo "error: unsupported OS: $os (use scripts/install.ps1 on Windows)" >&2
+      exit 2
+      ;;
+  esac
+}
+
+compute_sha256() {
+  file="$1"
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$file" | awk '{print $1}'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$file" | awk '{print $1}'
+  else
+    echo "error: neither sha256sum nor shasum found; cannot verify SHA256SUMS" >&2
+    exit 2
+  fi
+}
+
+lookup_expected_sha256() {
+  sums_file="$1"
+  asset_name="$2"
+  awk -v f="$asset_name" '
+    {
+      name = $2
+      sub(/^\*/, "", name)
+      if (name == f) { print $1; exit }
+    }
+  ' "$sums_file"
+}
+
+TARGET="$(detect_target)"
+
+if [ -n "$SOURCE_DIR" ]; then
+  if [ "$VERSION" = "latest" ]; then
+    ASSET_PATH="$(find "$SOURCE_DIR" -maxdepth 1 -type f -name "orbit-*-${TARGET}.tar.gz" | sort | tail -n 1 || true)"
+    if [ -z "$ASSET_PATH" ]; then
+      echo "error: no archive matching orbit-*-${TARGET}.tar.gz in ${SOURCE_DIR}" >&2
+      exit 2
+    fi
+    ASSET="$(basename "$ASSET_PATH")"
+  else
+    ASSET="orbit-${VERSION}-${TARGET}.tar.gz"
+    ASSET_PATH="${SOURCE_DIR}/${ASSET}"
+  fi
+  SUMS_SRC="${SOURCE_DIR}/SHA256SUMS"
+  ARCHIVE_URL="file://${ASSET_PATH}"
+  SUMS_URL="file://${SUMS_SRC}"
+else
+  if [ "$VERSION" = "latest" ]; then
+    command -v curl >/dev/null 2>&1 || { echo "error: curl is required to download releases" >&2; exit 2; }
+    VERSION="$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" \
+      | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
+    if [ -z "$VERSION" ]; then
+      echo "error: could not resolve latest release tag for ${REPO}; pass --version <tag>" >&2
+      exit 2
+    fi
+  fi
+  ASSET="orbit-${VERSION}-${TARGET}.tar.gz"
+  BASE_URL="https://github.com/${REPO}/releases/download/${VERSION}"
+  ARCHIVE_URL="${BASE_URL}/${ASSET}"
+  SUMS_URL="${BASE_URL}/SHA256SUMS"
+fi
+
+DEST_BIN="${PREFIX}/orbit"
+
+if [ "$DRY_RUN" -eq 1 ]; then
+  echo "Orbit installer (dry-run)"
+  echo "  target:   ${TARGET}"
+  echo "  archive:  ${ARCHIVE_URL}"
+  echo "  sums:     ${SUMS_URL}"
+  echo "  dest:     ${DEST_BIN}"
+  exit 0
+fi
+
+TMP_WORK="$(mktemp -d "${TMPDIR:-/tmp}/orbit-install.XXXXXX")"
+cleanup() {
+  rm -rf "$TMP_WORK"
+}
+trap cleanup EXIT INT TERM
+
+ARCHIVE_LOCAL="${TMP_WORK}/${ASSET}"
+SUMS_LOCAL="${TMP_WORK}/SHA256SUMS"
+
+if [ -n "$SOURCE_DIR" ]; then
+  [ -f "$ASSET_PATH" ] || { echo "error: missing archive: $ASSET_PATH" >&2; exit 2; }
+  [ -f "$SUMS_SRC" ] || { echo "error: missing SHA256SUMS: $SUMS_SRC" >&2; exit 3; }
+  cp "$ASSET_PATH" "$ARCHIVE_LOCAL"
+  cp "$SUMS_SRC" "$SUMS_LOCAL"
+else
+  command -v curl >/dev/null 2>&1 || { echo "error: curl is required to download releases" >&2; exit 2; }
+  curl -fsSL -o "$ARCHIVE_LOCAL" "$ARCHIVE_URL"
+  curl -fsSL -o "$SUMS_LOCAL" "$SUMS_URL"
+fi
+
+EXPECTED_SHA="$(lookup_expected_sha256 "$SUMS_LOCAL" "$ASSET")"
+if [ -z "$EXPECTED_SHA" ]; then
+  echo "error: missing checksum entry for ${ASSET} in SHA256SUMS" >&2
+  exit 3
+fi
+
+ACTUAL_SHA="$(compute_sha256 "$ARCHIVE_LOCAL")"
+if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
+  echo "error: checksum mismatch for ${ASSET}: expected ${EXPECTED_SHA}, got ${ACTUAL_SHA}" >&2
+  exit 3
+fi
+
+EXTRACT_DIR="${TMP_WORK}/extract"
+mkdir -p "$EXTRACT_DIR"
+tar -xzf "$ARCHIVE_LOCAL" -C "$EXTRACT_DIR"
+[ -f "${EXTRACT_DIR}/orbit" ] || { echo "error: archive ${ASSET} missing 'orbit' binary" >&2; exit 2; }
+
+mkdir -p "$PREFIX"
+STAGE_BIN="${PREFIX}/.orbit.tmp.$$"
+cp "${EXTRACT_DIR}/orbit" "$STAGE_BIN"
+chmod 0755 "$STAGE_BIN"
+mv -f "$STAGE_BIN" "$DEST_BIN"
+
+echo "Installed orbit (${TARGET}, sha256=${ACTUAL_SHA}) -> ${DEST_BIN}"
+
+if [ "$NO_SETUP" -eq 0 ]; then
+  if [ "$AUTO_YES" -eq 1 ]; then
+    "$DEST_BIN" install --global --yes
+  else
+    echo "Next step: run '${DEST_BIN} install --global' to choose harnesses, skills, and TUI popup options."
+  fi
+fi

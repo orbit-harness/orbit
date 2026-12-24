@@ -1,6 +1,6 @@
 # Orbit
 
-[English](README.md) | [简体中文](README.zh-CN.md) | [Quick Start](QUICKSTART.md) | [Install](INSTALL.md) | [Protocol](orbit/PROTOCOL.md) | [Examples](examples/README.md) | [Roadmap](docs/rfcs/0002-orbit-v03-architecture-and-roadmap.md) | [Contributing](CONTRIBUTING.md) | [Security](SECURITY.md)
+[English](README.md) | [简体中文](README.zh-CN.md) | [Quick Start](QUICKSTART.md) | [Install](INSTALL.md) | [Protocol](orbit/PROTOCOL.md) | [Examples](examples/README.md) | [Roadmap](docs/rfcs/0002-orbit-v03-architecture-and-roadmap.md) | [Changelog](CHANGELOG.md) | [Contributing](CONTRIBUTING.md) | [Security](SECURITY.md)
 
 **Keep agents in orbit around a single shared board.**
 
@@ -34,7 +34,7 @@ versioned contract ([orbit/PROTOCOL.md](orbit/PROTOCOL.md)):
 |---|---|---|---|
 | **[`orbit/`](orbit/README.md)** *(Core)* | Required for shared-board workflows | `≤110`-word router (`AGENTS.md`), `WORKFLOW.md`, templates (`ORBIT.md` + `.orbit/`), stdlib `coord.py` + `coord_lib/`, and harness `adapters/` (`harnesses.json` + `/task`) | [orbit/README.md](orbit/README.md) · [orbit/INSTALL.md](orbit/INSTALL.md) |
 | **[`skills/`](skills/README.md)** *(Opt-in plug-ins)* | Optional explicit skills | `manifest.json` + self-contained skills: **core-lifecycle** (`fork-task`, `task-cleaner`, `update-orbit`) and **standalone / enhanced** (`learn-from-target`, `dream-reflect`) | [skills/README.md](skills/README.md) |
-| **[`ui/`](ui/README.md)** *(Stateless UI plug-ins)* | Optional human cockpit | Consumes only `coord.py` JSON/CAS; ships **[`ui/orbit-ui/`](ui/orbit-ui/README.md)** (isolated Neovim `0.10+` TUI under `NVIM_APPNAME=orbit`) and leaves a clean seam for future Web/IDE UIs | [ui/README.md](ui/README.md) · [ui/orbit-ui/README.md](ui/orbit-ui/README.md) |
+| **[`ui/`](ui/README.md)** *(Stateless UI plug-ins)* | Optional human cockpit | Native Rust `orbit tui` bundled in `orbit`; legacy **[`ui/orbit-ui/`](ui/orbit-ui/README.md)** (Neovim `0.10+`, deprecated in v0.3 → removed in v0.4) stays tested through `v0.3.x` | [ui/README.md](ui/README.md) · [ui/orbit-ui/README.md](ui/orbit-ui/README.md) |
 
 **Common install profiles:**
 - **Core only:** `orbit/` + your harness adapter — smallest possible footprint, zero extra skills or UI.
@@ -77,6 +77,25 @@ All harnesses share one `ORBIT.md` + `.orbit/` root. See [INSTALL.md](INSTALL.md
 | **Antigravity (`1.5.x`)** | `AGENTS.md` (marked merge) | `.agents/skills/<name>/` | `.agents/skills/task/` (`/task`) | [antigravity/README.md](orbit/adapters/antigravity/README.md) |
 | **Codex CLI** | `AGENTS.md` (marked merge) | `.agents/skills/<name>/` (`openai.yaml`) | `.agents/skills/task/` (`$task`) | [codex/README.md](orbit/adapters/codex/README.md) |
 | **Claude Code (`v2.1.277+`)** | `AGENTS.md` or `.claude/rules/orbit.md` | `.claude/skills/<name>/` | `.claude/skills/task/SKILL.md` (`/task`) | [claude-code/README.md](orbit/adapters/claude-code/README.md) |
+
+## One-command Rust CLI & guided setup (v0.3)
+
+Install the single-binary `orbit` CLI (includes `orbit tui`, optional `orbitd`, and embedded assets; all channels verify `SHA256SUMS`):
+
+```bash
+# macOS / Linux (SHA256SUMS-verified):
+curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh
+# Or via Homebrew / cargo-binstall / minimal headless source build:
+brew install orbit-harness/tap/orbit
+cargo binstall orbit-cli                                 # or: cargo install --path crates/orbit-cli --no-default-features
+
+# Guided interactive module picker (choose harnesses, skills, tmux popup, global router, index):
+orbit install --global                                   # non-interactive: orbit install --global --yes
+orbit init                                               # 1-second repo setup (add --vendor for standalone coord.py)
+orbit tui                                                # native Ratatui cockpit (migrating from Neovim: orbit-ui --uninstall)
+```
+
+> **Trust boundary:** `orbit init` never enables auto-execution. `always-on` wake and `.orbit/hooks/*` require explicit `~/.config/orbit/trust.json` opt-in (`orbit trust add`), which is an **input-loading consent gate, not an OS kernel sandbox** ([SECURITY.md](SECURITY.md) / `orbit guide trust`).
 
 ## Quick install, update & uninstall (agent prompts)
 

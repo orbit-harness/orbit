@@ -33,6 +33,11 @@ const TOPICS: &[GuideTopic] = &[
         summary: "Task runs/ and shared/ artifact lifecycle policy",
         content: include_str!("../../../orbit/templates/runs-policy.md"),
     },
+    GuideTopic {
+        name: "trust",
+        summary: "Local-first threat model and ~/.config/orbit/trust.json consent boundary",
+        content: include_str!("../../../SECURITY.md"),
+    },
 ];
 
 pub fn list_topics() -> &'static [GuideTopic] {
@@ -60,6 +65,9 @@ mod tests {
         assert!(router.content.split_whitespace().count() <= 110);
         let wf = get_topic("workflow").unwrap();
         assert!(wf.content.contains("Task-local workflow"));
+        let trust = get_topic("trust").unwrap();
+        assert!(trust.content.contains("trust.json"));
+        assert!(trust.content.contains("not an OS kernel sandbox"));
         let err = get_topic("nonexistent").unwrap_err();
         assert_eq!(err.code, 2);
     }

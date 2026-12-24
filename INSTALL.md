@@ -5,7 +5,31 @@ Agent-executable procedure for installing, updating, migrating, and removing **O
 harnesses. There is no blind installer script: deployment uses explicit local copies and
 human-reviewed merges.
 
-- **Module maps:** [orbit/README.md](orbit/README.md) (`core-only` guide: [orbit/INSTALL.md](orbit/INSTALL.md)) · [skills/README.md](skills/README.md) · [ui/orbit-ui/README.md](ui/orbit-ui/README.md) · [orbit/PROTOCOL.md](orbit/PROTOCOL.md)
+- **Module maps:** [orbit/README.md](orbit/README.md) (`core-only` guide: [orbit/INSTALL.md](orbit/INSTALL.md)) · [skills/README.md](skills/README.md) · [ui/orbit-ui/README.md](ui/orbit-ui/README.md) · [orbit/PROTOCOL.md](orbit/PROTOCOL.md) · [SECURITY.md](SECURITY.md) · [CHANGELOG.md](CHANGELOG.md)
+
+## One-command Rust CLI & guided global install (v0.3)
+
+For the single-binary Rust `orbit` CLI (with native `orbit tui`, embedded skills/templates, and optional `orbitd`):
+
+```bash
+# 1. Install the binary (all channels verify SHA256SUMS before writing):
+curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh
+# Windows PowerShell: irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
+# Or: brew install orbit-harness/tap/orbit  |  cargo binstall orbit-cli
+
+# 2. Run guided modular global setup (choose harnesses, skills, tmux popup, global router, index):
+orbit install --global              # non-interactive: orbit install --global --yes --profile core
+
+# 3. Initialize any repository in ~1 second (canonical worktree & non-Git aware):
+orbit init                          # add --vendor to also drop standalone .orbit/tools/coord.py
+
+# 4. Update safely with SHA256SUMS + CHANGELOG.md delta:
+orbit update --dry-run && orbit update --apply
+```
+
+> **Trust boundary (`~/.config/orbit/trust.json`):** `orbit init` never auto-trusts a repo. Passive reads and `manual` handoffs work immediately; `always-on` wake and `.orbit/hooks/*` require explicit `orbit trust add` (an **input-loading consent gate, not an OS kernel sandbox**; inspect offline with `orbit guide trust`).
+
+The agent-executable file-copy procedures below remain fully supported for vendored/Python-only or custom manual installs.
 
 ## Core contract
 
@@ -286,6 +310,8 @@ Removal reverses only Orbit-installed assets; coordination history and evidence 
    and report removed, preserved and leftover items plus reload steps.
 
 ## Optional: Terminal Cockpit (`ui/orbit-ui`)
+
+> **Deprecated in v0.3 → removed in v0.4:** Prefer native Rust **`orbit tui`** (`orbit install --global`), which keeps identical keymaps with zero Neovim dependency. Migrate anytime with `<orbit-checkout>/ui/orbit-ui/bin/orbit-ui --uninstall && orbit install --global && orbit tui`.
 
 `orbit-ui` ([ui/orbit-ui/README.md](ui/orbit-ui/README.md)) is an optional, isolated Neovim
 `0.10+` terminal cockpit (`NVIM_APPNAME=orbit`) consuming only `coord.py` JSON/CAS. Because
