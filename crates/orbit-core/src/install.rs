@@ -719,7 +719,7 @@ pub fn extract_changelog_delta(changelog: &str, since_version: &str) -> String {
             let heading_ver = rest
                 .trim()
                 .trim_start_matches('[')
-                .split([']', ' ', '-'])
+                .split([']', ' '])
                 .next()
                 .unwrap_or("")
                 .trim_start_matches('v');
