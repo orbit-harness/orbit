@@ -14,7 +14,7 @@ use crate::root::{safe_relative_path, validate_canonical_root};
 use crate::storage::{EventQuery, JsonlDirStorage, OpenMode, Storage};
 use crate::v4::reader::{check_task, sha256_hex};
 use crate::v5::policy::require_trusted_for_automation;
-use crate::v5::projector::render_hot_state_md;
+use crate::v5::projector::render_hot_state_md_with_root;
 use crate::v5::schema::{
     EventKind, ExecutionMode, LivenessState, OrbitEvent, RoleSeat, TaskStateV5, V5_EVENTS_FILE,
     V5_SCHEMA_VERSION, V5_SESSIONS_REL, V5_STATE_FILE, check_actor,
@@ -568,7 +568,7 @@ fn persist_state_and_hot(
 
     let hot_rel = format!(".orbit/tasks/{}/state.md", state.task_id);
     let hot_path = safe_relative_path(root, &hot_rel, true)?;
-    let hot_md = render_hot_state_md(state, events, 20, 15);
+    let hot_md = render_hot_state_md_with_root(root, state, events, 20, 15);
     write_atomic(&hot_path, hot_md.as_bytes())?;
     Ok(())
 }

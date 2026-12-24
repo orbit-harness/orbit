@@ -9,7 +9,9 @@ use crate::OrbitError;
 use crate::lock::AdvisoryLock;
 use crate::root::{ROOT_INDEX, STATE_DIR, safe_relative_path, validate_canonical_root};
 use crate::v4::reader::{is_valid_task_id, read_global_status};
-use crate::v5::projector::{project_orbit_index, project_shared_readme, render_hot_state_md};
+use crate::v5::projector::{
+    project_orbit_index, project_shared_readme, render_hot_state_md_with_root,
+};
 use crate::v5::schema::{
     ClaimRecordV5, ClaimsFileV5, EventKind, ExecutionMode, LivenessState, OrbitEvent, TaskMode,
     TaskStateV5, V5_CLAIMS_REL, V5_EVENTS_FILE, V5_SCHEMA_VERSION, V5_STATE_FILE, WorkState,
@@ -189,7 +191,7 @@ pub fn migrate_v4_to_v5(
         atomic_write(&state_json_path, &state_bytes)?;
 
         if !is_closed {
-            let hot_md = render_hot_state_md(&task_state, &events, 20, 15);
+            let hot_md = render_hot_state_md_with_root(&canonical, &task_state, &events, 20, 15);
             let md_path = safe_relative_path(&canonical, &format!("{task_rel}/state.md"), true)?;
             atomic_write(&md_path, hot_md.as_bytes())?;
         }

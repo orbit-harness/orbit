@@ -1,3 +1,6 @@
+use std::path::Path;
+
+use crate::v4::workspace::resolve_stage_file;
 use crate::v5::dag::unresolved_blockers_for_slice;
 use crate::v5::schema::{CardStatus, ClaimRecordV5, EventKind, OrbitEvent, TaskMode, TaskStateV5};
 
@@ -22,6 +25,28 @@ pub fn render_hot_state_md(
     events: &[OrbitEvent],
     max_decisions: usize,
     max_handoffs: usize,
+) -> String {
+    render_hot_state_md_inner(state, events, max_decisions, max_handoffs, None)
+}
+
+/// Root-aware Hot `state.md` projector that also resolves an existing
+/// `.orbit/tasks/<id>/stages/<stage>.md` plan when `plan_path` is unset.
+pub fn render_hot_state_md_with_root(
+    root: &Path,
+    state: &TaskStateV5,
+    events: &[OrbitEvent],
+    max_decisions: usize,
+    max_handoffs: usize,
+) -> String {
+    render_hot_state_md_inner(state, events, max_decisions, max_handoffs, Some(root))
+}
+
+fn render_hot_state_md_inner(
+    state: &TaskStateV5,
+    events: &[OrbitEvent],
+    max_decisions: usize,
+    max_handoffs: usize,
+    root: Option<&Path>,
 ) -> String {
     let mut out = String::new();
     out.push_str(&format!("# Task: {}\n\n", state.task_id));
@@ -70,8 +95,15 @@ pub fn render_hot_state_md(
             &format!(".orbit/tasks/{}/README.md", state.task_id)
         )
     ));
-    if !state.plan_path.is_empty() {
-        out.push_str(&format!("- Plan: {}\n", state.plan_path));
+    let plan_line = if !state.plan_path.trim().is_empty() {
+        Some(state.plan_path.clone())
+    } else {
+        root.and_then(|r| {
+            resolve_stage_file(r, &state.task_id, &state.stage).map(|resolved| resolved.rel)
+        })
+    };
+    if let Some(plan) = plan_line {
+        out.push_str(&format!("- Plan: {plan}\n"));
     }
     if !state.blocked_by.is_empty() {
         out.push_str(&format!("- Blocked by / Unblock: {}\n", state.blocked_by));

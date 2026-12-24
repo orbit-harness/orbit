@@ -364,8 +364,27 @@ pub fn run_doctor(root: &Path) -> Result<DoctorReport, OrbitError> {
             let state_json = tdir.join(V5_STATE_FILE);
             if state_json.is_file() {
                 report.v5_tasks_checked += 1;
-                if let Err(err) = ro.get_task(&task_id) {
-                    report.issues.push(format!("v5 task '{task_id}': {err}"));
+                match ro.get_task(&task_id) {
+                    Ok(state) => {
+                        if !state.state.is_terminal() {
+                            for (label, raw_path) in [
+                                ("record_path", state.record_path.as_str()),
+                                ("plan_path", state.plan_path.as_str()),
+                            ] {
+                                let rel = raw_path.trim();
+                                if rel.is_empty() || (label == "plan_path" && rel.starts_with('('))
+                                {
+                                    continue;
+                                }
+                                if !root.join(rel).is_file() {
+                                    report.broken_links.push(format!(
+                                        ".orbit/tasks/{task_id}/state.md -> {rel} ({label} missing)"
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                    Err(err) => report.issues.push(format!("v5 task '{task_id}': {err}")),
                 }
                 let events_path = tdir.join(V5_EVENTS_FILE);
                 if events_path.is_file() && has_torn_jsonl_tail(&events_path) {

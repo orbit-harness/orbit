@@ -19,7 +19,9 @@ use crate::storage::{
 };
 use crate::v4::reader::{check_task, is_valid_task_id};
 use crate::v5::now_board_timestamp;
-use crate::v5::projector::{project_orbit_index, project_shared_readme, render_hot_state_md};
+use crate::v5::projector::{
+    project_orbit_index, project_shared_readme, render_hot_state_md_with_root,
+};
 use crate::v5::schema::{
     ClaimRecordV5, ClaimsFileV5, DecisionCard, InboxMessage, OrbitEvent, TaskSlice, TaskStateV5,
     V5_CLAIMS_REL, V5_EVENTS_FILE, V5_INBOX_DIR, V5_STATE_FILE, check_actor, check_role_name,
@@ -185,10 +187,38 @@ impl JsonlDirStorage {
             .map_err(|e| OrbitError::invalid(format!("serialize state.json: {e}")))?;
         atomic_write_file(&state_path, &state_bytes)?;
 
-        let hot_md = render_hot_state_md(state, events, HOT_MAX_DECISIONS, HOT_MAX_HANDOFFS);
+        let hot_md = render_hot_state_md_with_root(
+            &self.root,
+            state,
+            events,
+            HOT_MAX_DECISIONS,
+            HOT_MAX_HANDOFFS,
+        );
         let md_path = safe_relative_path(&self.root, &Self::task_hot_md_rel(&state.task_id), true)?;
         atomic_write_file(&md_path, hot_md.as_bytes())?;
         Ok(())
+    }
+
+    fn scaffold_task_readme(&self, state: &TaskStateV5) -> Result<(), OrbitError> {
+        let rel = if state.record_path.trim().is_empty() {
+            format!(".orbit/tasks/{}/README.md", state.task_id)
+        } else {
+            state.record_path.clone()
+        };
+        let path = safe_relative_path(&self.root, &rel, true)?;
+        let body = format!(
+            "# Task: {}\n\n## Purpose\n\n## Stages\n\n## Validation\n",
+            state.task_id
+        );
+        match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut file) => {
+                file.write_all(body.as_bytes())?;
+                file.sync_all()?;
+                Ok(())
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+            Err(err) => Err(OrbitError::invalid(format!("create {rel}: {err}"))),
+        }
     }
 
     fn read_claims_file(&self) -> Result<ClaimsFileV5, OrbitError> {
@@ -370,6 +400,7 @@ impl Storage for JsonlDirStorage {
         let (events_path, _) = self.repair_and_read_events_under_lock(&state.task_id)?;
         self.append_event_under_lock(&events_path, &event)?;
         self.persist_task_and_project_hot(&state, std::slice::from_ref(&event))?;
+        self.scaffold_task_readme(&state)?;
         self.refresh_orbit_index()?;
         Ok(state)
     }

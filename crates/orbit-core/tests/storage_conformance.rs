@@ -2612,3 +2612,46 @@ fn conformance_10_filesystem_safety_hot_cold_projector_and_migration() {
             .any(|t| t.task == "archived_readme_only")
     );
 }
+
+#[test]
+fn conformance_initializes_readme_scaffold_and_plan_projection() {
+    let tmp = TempRoot::new("readme-plan");
+    let root = tmp.path();
+    let mut store = JsonlDirStorage::open(root, OpenMode::ReadWrite).unwrap();
+
+    let fresh = store
+        .create_task(create_req("fresh_task", "Fresh README scaffold"))
+        .unwrap();
+    assert_eq!(fresh.record_path, ".orbit/tasks/fresh_task/README.md");
+    let readme = fs::read_to_string(root.join(".orbit/tasks/fresh_task/README.md")).unwrap();
+    assert!(readme.contains("# Task: fresh_task"));
+    for heading in ["## Purpose", "## Stages", "## Validation"] {
+        assert!(readme.contains(heading), "README missing {heading}");
+    }
+
+    let existing_path =
+        safe_relative_path(root, ".orbit/tasks/kept_readme/README.md", true).unwrap();
+    fs::write(&existing_path, "# Human authored\nKEEP_ME\n").unwrap();
+    let stage_path = root.join(".orbit/tasks/kept_readme/stages/02_execution.md");
+    fs::create_dir_all(stage_path.parent().unwrap()).unwrap();
+    fs::write(&stage_path, "# Stage 02\n").unwrap();
+    let mut req = create_req("kept_readme", "Stage plan projection");
+    req.stage = "02_execution".to_string();
+    store.create_task(req).unwrap();
+
+    assert_eq!(
+        fs::read_to_string(&existing_path).unwrap(),
+        "# Human authored\nKEEP_ME\n",
+        "init-task must never overwrite an existing README.md"
+    );
+    let hot = fs::read_to_string(root.join(".orbit/tasks/kept_readme/state.md")).unwrap();
+    assert!(
+        hot.contains("- Plan: .orbit/tasks/kept_readme/stages/02_execution.md\n"),
+        "hot state.md missing resolved stage plan: {hot}"
+    );
+
+    let mut with_plan = fresh;
+    with_plan.plan_path = ".orbit/tasks/fresh_task/PLAN.md".to_string();
+    let rendered = render_hot_state_md(&with_plan, &[], 20, 15);
+    assert!(rendered.contains("- Plan: .orbit/tasks/fresh_task/PLAN.md\n"));
+}
