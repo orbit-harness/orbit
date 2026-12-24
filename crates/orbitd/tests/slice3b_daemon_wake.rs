@@ -153,13 +153,15 @@ fn configure_always_on(area: &TempArea, task_id: &str, max_hops: u32, restart_li
     .expect("set always-on policy");
 }
 
-fn bind_seat(
+#[allow(clippy::too_many_arguments)]
+fn bind_seat_with_acp(
     area: &TempArea,
     task_id: &str,
     role: &str,
     session_id: &str,
     transport: TransportKind,
     handle: Option<String>,
+    acp_session_id: Option<String>,
     host: Option<&str>,
 ) {
     let record = bind_role(
@@ -171,6 +173,7 @@ fn bind_seat(
             harness: Some("pi".to_string()),
             transport,
             handle,
+            acp_session_id,
             host: host.map(str::to_string),
             pid: Some(std::process::id()),
             replace: false,
@@ -184,6 +187,20 @@ fn bind_seat(
     } else {
         assert_eq!(record.liveness, LivenessState::Live);
     }
+}
+
+fn bind_seat(
+    area: &TempArea,
+    task_id: &str,
+    role: &str,
+    session_id: &str,
+    transport: TransportKind,
+    handle: Option<String>,
+    host: Option<&str>,
+) {
+    bind_seat_with_acp(
+        area, task_id, role, session_id, transport, handle, None, host,
+    );
 }
 
 fn enqueue_wake(root: &Path, role: &str, task_id: &str, ticket_id: &str, summary: &str) {
@@ -268,21 +285,94 @@ fn write_acp_mock_script(area: &TempArea) -> PathBuf {
         r#"import json, sys
 capture = sys.argv[1] if len(sys.argv) > 1 else ""
 mode = sys.argv[2] if len(sys.argv) > 2 else "ok"
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+def log_req(obj):
+    if capture:
+        with open(capture, "a") as f:
+            f.write(json.dumps(obj) + "\n")
+
 line = sys.stdin.readline()
 if not line:
     sys.exit(0)
-req = json.loads(line)
-caps = {"session_prompt": mode != "missing_cap"}
-sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": req.get("id", 1), "result": {"capabilities": caps}}) + "\n")
-sys.stdout.flush()
-if mode == "missing_cap":
+init_req = json.loads(line)
+log_req(init_req)
+assert init_req.get("method") == "initialize"
+assert init_req["params"]["protocolVersion"] == 1
+assert "clientCapabilities" in init_req["params"]
+assert "clientInfo" in init_req["params"]
+
+agent_caps = {
+    "loadSession": mode != "no_load_session",
+    "promptCapabilities": {"image": False, "audio": False, "embeddedContext": True},
+}
+send({
+    "jsonrpc": "2.0",
+    "id": init_req["id"],
+    "result": {
+        "protocolVersion": 1,
+        "agentCapabilities": agent_caps,
+        "agentInfo": {"name": "mock-acp-agent", "version": "1.0.0"},
+        "authMethods": [],
+    },
+})
+if mode == "no_load_session":
     sys.exit(0)
+
+load_line = sys.stdin.readline()
+if not load_line:
+    sys.exit(0)
+load_req = json.loads(load_line)
+log_req(load_req)
+assert load_req.get("method") == "session/load"
+sid = load_req["params"]["sessionId"]
+send({
+    "jsonrpc": "2.0",
+    "method": "session/update",
+    "params": {"sessionId": sid, "update": {"type": "history_replay"}},
+})
+send({"jsonrpc": "2.0", "id": load_req["id"], "result": {}})
+
 prompt_line = sys.stdin.readline()
-if prompt_line and capture:
-    with open(capture, "a") as f:
-        f.write(prompt_line)
-sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": 2, "result": {"accepted": True, "ok": True}}) + "\n")
-sys.stdout.flush()
+if not prompt_line:
+    sys.exit(0)
+prompt_req = json.loads(prompt_line)
+log_req(prompt_req)
+assert prompt_req.get("method") == "session/prompt"
+assert prompt_req["params"]["sessionId"] == sid
+assert isinstance(prompt_req["params"]["prompt"], list)
+assert prompt_req["params"]["prompt"][0]["type"] == "text"
+
+send({
+    "jsonrpc": "2.0",
+    "method": "session/update",
+    "params": {
+        "sessionId": sid,
+        "update": {"type": "agent_message", "content": {"type": "text", "text": "working"}},
+    },
+})
+
+if mode == "permission":
+    send({
+        "jsonrpc": "2.0",
+        "id": 99,
+        "method": "session/request_permission",
+        "params": {
+            "sessionId": sid,
+            "toolCall": {"title": "rm -rf /tmp/sensitive"},
+            "options": [{"optionId": "allow_once", "kind": "allow_once"}],
+        },
+    })
+    perm_resp_line = sys.stdin.readline()
+    if perm_resp_line:
+        log_req(json.loads(perm_resp_line))
+    send({"jsonrpc": "2.0", "id": prompt_req["id"], "result": {"stopReason": "cancelled"}})
+    sys.exit(0)
+
+send({"jsonrpc": "2.0", "id": prompt_req["id"], "result": {"stopReason": "end_turn"}})
 "#,
     )
 }
@@ -667,10 +757,11 @@ async fn scenario_03_acp_capability_probe_and_fail_closed() {
     trust_root_file(&area);
     let acp_script = write_acp_mock_script(&area);
 
+    // 1. Real ACP v1 lifecycle: initialize -> session/load -> session/prompt -> session/update -> stopReason=end_turn.
     create_task(root, "acp_ok_task");
     configure_always_on(&area, "acp_ok_task", 10, 2);
     let capture = area.base.join("acp_capture.jsonl");
-    bind_seat(
+    bind_seat_with_acp(
         &area,
         "acp_ok_task",
         "executor",
@@ -681,6 +772,7 @@ async fn scenario_03_acp_capability_probe_and_fail_closed() {
             acp_script.display(),
             capture.display()
         )),
+        Some("sess_bound_123".to_string()),
         None,
     );
     enqueue_wake(root, "executor", "acp_ok_task", "wake_acp_ok", "acp prompt");
@@ -692,56 +784,116 @@ async fn scenario_03_acp_capability_probe_and_fail_closed() {
     let ok_out = outcome_for(&report, "executor", "wake_acp_ok");
     assert_eq!(ok_out.status, EffectStatus::Delivered);
     assert_eq!(ok_out.transport, "acp");
-    assert!(ok_out.detail.contains("session/prompt"));
-    let prompt: Value = serde_json::from_str(
-        fs::read_to_string(&capture)
-            .expect("acp capture")
-            .lines()
-            .next()
-            .expect("acp prompt"),
-    )
-    .expect("acp prompt JSON");
-    assert_eq!(prompt["method"], "session/prompt");
-    assert_eq!(prompt["params"]["role"], "executor");
+    assert!(ok_out.detail.contains("stopReason=end_turn"));
+    let frames: Vec<Value> = fs::read_to_string(&capture)
+        .expect("acp capture")
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("acp JSON line"))
+        .collect();
+    assert_eq!(
+        frames.len(),
+        3,
+        "initialize + session/load + session/prompt"
+    );
+    assert_eq!(frames[0]["method"], "initialize");
+    assert_eq!(frames[1]["method"], "session/load");
+    assert_eq!(frames[1]["params"]["sessionId"], "sess_bound_123");
+    assert_eq!(frames[2]["method"], "session/prompt");
+    assert_eq!(frames[2]["params"]["sessionId"], "sess_bound_123");
+    assert_eq!(frames[2]["params"]["prompt"][0]["type"], "text");
     assert!(
-        prompt["params"]["text"]
+        frames[2]["params"]["prompt"][0]["text"]
             .as_str()
             .unwrap_or_default()
             .contains("acp prompt")
     );
 
-    create_task(root, "acp_missing_cap_task");
-    configure_always_on(&area, "acp_missing_cap_task", 10, 2);
-    bind_seat(
+    // 2. Agent lacks loadSession -> fails closed (never silently spawns session/new).
+    create_task(root, "acp_noload_task");
+    configure_always_on(&area, "acp_noload_task", 10, 2);
+    bind_seat_with_acp(
         &area,
-        "acp_missing_cap_task",
+        "acp_noload_task",
         "reviewer",
         "reviewer/r1",
         TransportKind::Acp,
         Some(format!(
-            "cmd:/usr/bin/python3 -u {} {} missing_cap",
+            "cmd:/usr/bin/python3 -u {} {} no_load_session",
             acp_script.display(),
-            area.base.join("unused_acp_cap.jsonl").display()
+            area.base.join("unused_acp_noload.jsonl").display()
         )),
+        Some("sess_bound_456".to_string()),
         None,
     );
     enqueue_wake(
         root,
         "reviewer",
-        "acp_missing_cap_task",
-        "wake_acp_missing_cap",
-        "missing cap",
+        "acp_noload_task",
+        "wake_acp_noload",
+        "no loadSession",
     );
 
+    // 3. Missing acp_session_id on bound seat -> fails closed (never spawns session/new).
+    create_task(root, "acp_nosid_task");
+    configure_always_on(&area, "acp_nosid_task", 10, 2);
+    bind_seat(
+        &area,
+        "acp_nosid_task",
+        "planner",
+        "planner/p1",
+        TransportKind::Acp,
+        Some(format!(
+            "cmd:/usr/bin/python3 -u {} {} ok",
+            acp_script.display(),
+            area.base.join("unused_acp_nosid.jsonl").display()
+        )),
+        None,
+    );
+    enqueue_wake(
+        root,
+        "planner",
+        "acp_nosid_task",
+        "wake_acp_nosid",
+        "no acp_session_id",
+    );
+
+    // 4. Agent requests permission mid-wake -> cancelled fail-closed + Orbit Decision Card.
+    create_task(root, "acp_perm_task");
+    configure_always_on(&area, "acp_perm_task", 10, 2);
+    let perm_capture = area.base.join("acp_perm_capture.jsonl");
+    bind_seat_with_acp(
+        &area,
+        "acp_perm_task",
+        "executor",
+        "executor/e2",
+        TransportKind::Acp,
+        Some(format!(
+            "cmd:/usr/bin/python3 -u {} {} permission",
+            acp_script.display(),
+            perm_capture.display()
+        )),
+        Some("sess_perm_789".to_string()),
+        None,
+    );
+    enqueue_wake(
+        root,
+        "executor",
+        "acp_perm_task",
+        "wake_acp_perm",
+        "needs permission",
+    );
+
+    // 5. Missing ACP adapter binary -> fails closed daemon:acp_unavailable.
     create_task(root, "acp_unavailable_task");
     configure_always_on(&area, "acp_unavailable_task", 10, 2);
-    bind_seat(
+    bind_seat_with_acp(
         &area,
         "acp_unavailable_task",
         "solo",
         "solo/s1",
         TransportKind::Acp,
         Some("cmd:/definitely/missing/orbit-acp-adapter".to_string()),
+        Some("sess_missing_bin".to_string()),
         None,
     );
     enqueue_wake(
@@ -752,20 +904,60 @@ async fn scenario_03_acp_capability_probe_and_fail_closed() {
         "unavailable",
     );
 
-    let report2 = run_tick(&cfg).await.expect("run tick acp failures");
-    let missing_out = outcome_for(&report2, "reviewer", "wake_acp_missing_cap");
-    assert_eq!(missing_out.status, EffectStatus::Failed);
-    assert!(missing_out.detail.contains("session/prompt capability"));
-    let missing_state = task_state(root, "acp_missing_cap_task");
-    let missing_card = card_for(
-        &missing_state,
-        missing_out.card_id.as_deref().expect("missing cap card"),
+    let report2 = run_tick(&cfg)
+        .await
+        .expect("run tick acp fail-closed cases");
+
+    let noload_out = outcome_for(&report2, "reviewer", "wake_acp_noload");
+    assert_eq!(noload_out.status, EffectStatus::Failed);
+    let noload_state = task_state(root, "acp_noload_task");
+    let noload_card = card_for(
+        &noload_state,
+        noload_out.card_id.as_deref().expect("noload card"),
     );
     assert!(
-        missing_card
+        noload_card
             .context_refs
             .iter()
-            .any(|r| r == "daemon:acp_capability_missing")
+            .any(|r| r == "daemon:acp_load_session_unsupported")
+    );
+
+    let nosid_out = outcome_for(&report2, "planner", "wake_acp_nosid");
+    assert_eq!(nosid_out.status, EffectStatus::Failed);
+    let nosid_state = task_state(root, "acp_nosid_task");
+    let nosid_card = card_for(
+        &nosid_state,
+        nosid_out.card_id.as_deref().expect("nosid card"),
+    );
+    assert!(
+        nosid_card
+            .context_refs
+            .iter()
+            .any(|r| r == "daemon:acp_session_id_missing")
+    );
+
+    let perm_out = outcome_for(&report2, "executor", "wake_acp_perm");
+    assert_eq!(perm_out.status, EffectStatus::Failed);
+    let perm_state = task_state(root, "acp_perm_task");
+    let perm_card = card_for(
+        &perm_state,
+        perm_out.card_id.as_deref().expect("permission card"),
+    );
+    assert!(
+        perm_card
+            .context_refs
+            .iter()
+            .any(|r| r == "daemon:acp_permission_required")
+    );
+    let perm_frames: Vec<Value> = fs::read_to_string(&perm_capture)
+        .expect("perm capture")
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("perm JSON"))
+        .collect();
+    assert_eq!(
+        perm_frames.last().unwrap()["result"]["outcome"]["outcome"],
+        "cancelled",
+        "unattended orbitd must cancel permission request fail-closed"
     );
 
     let unavailable_out = outcome_for(&report2, "solo", "wake_acp_unavailable");

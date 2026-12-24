@@ -117,15 +117,19 @@ class AssetTests(unittest.TestCase):
         self.assertEqual(pi_wake["preferred_tier"], "pi_rpc")
         self.assertTrue(pi_wake["supports_pi_rpc"])
         self.assertEqual(pi_wake["rpc_idle_event"], "agent_settled")
-        self.assertFalse(pi_wake["supports_acp_adapter"])
+        self.assertTrue(pi_wake["supports_acp_adapter"])
+        self.assertEqual(pi_wake["acp_adapter_bin"], "pi-acp")
+        self.assertEqual(pi_wake["acp_protocol_version"], 1)
         self.assertTrue(pi_wake["supports_pty_tmux"])
         self.assertTrue(pi_wake["supports_draft_wait"])
         self.assertEqual(pi_wake["cold_resume_cmd"][0], "pi")
 
         antigravity_wake = harnesses["antigravity"]["wake_capabilities"]
-        self.assertEqual(antigravity_wake["preferred_tier"], "tmux_pane")
+        self.assertEqual(antigravity_wake["preferred_tier"], "acp")
         self.assertFalse(antigravity_wake["supports_pi_rpc"])
-        self.assertFalse(antigravity_wake["supports_acp_adapter"])
+        self.assertTrue(antigravity_wake["supports_acp_adapter"])
+        self.assertEqual(antigravity_wake["acp_adapter_bin"], "antigravity-acp")
+        self.assertEqual(antigravity_wake["acp_protocol_version"], 1)
         self.assertTrue(antigravity_wake["supports_pty_tmux"])
         self.assertTrue(antigravity_wake["supports_draft_wait"])
         self.assertIsNone(antigravity_wake["cold_resume_cmd"])
@@ -135,10 +139,11 @@ class AssetTests(unittest.TestCase):
             ("claude-code", "claude-agent-acp", "claude"),
         ):
             wake = harnesses[name]["wake_capabilities"]
-            self.assertEqual(wake["preferred_tier"], "tmux_pane")
+            self.assertEqual(wake["preferred_tier"], "acp")
             self.assertFalse(wake["supports_pi_rpc"])
             self.assertTrue(wake["supports_acp_adapter"])
             self.assertEqual(wake["acp_adapter_bin"], bin_name)
+            self.assertEqual(wake["acp_protocol_version"], 1)
             self.assertTrue(wake["supports_pty_tmux"])
             self.assertTrue(wake["supports_draft_wait"])
             self.assertEqual(wake["cold_resume_cmd"][0], cmd0)

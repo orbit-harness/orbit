@@ -23,7 +23,9 @@
         "preferred_tier": "pi_rpc",
         "supports_pi_rpc": true,
         "rpc_idle_event": "agent_settled",
-        "supports_acp_adapter": false,
+        "supports_acp_adapter": true,
+        "acp_adapter_bin": "pi-acp",
+        "acp_protocol_version": 1,
         "supports_pty_tmux": true,
         "supports_draft_wait": true,
         "cold_resume_cmd": ["pi", "--session", "{session_id}"]
@@ -48,9 +50,11 @@
         "command": "/task"
       },
       "wake_capabilities": {
-        "preferred_tier": "tmux_pane",
+        "preferred_tier": "acp",
         "supports_pi_rpc": false,
-        "supports_acp_adapter": false,
+        "supports_acp_adapter": true,
+        "acp_adapter_bin": "antigravity-acp",
+        "acp_protocol_version": 1,
         "supports_pty_tmux": true,
         "supports_draft_wait": true,
         "cold_resume_cmd": null
@@ -72,10 +76,11 @@
         "command": "$task"
       },
       "wake_capabilities": {
-        "preferred_tier": "tmux_pane",
+        "preferred_tier": "acp",
         "supports_pi_rpc": false,
         "supports_acp_adapter": true,
         "acp_adapter_bin": "codex-acp",
+        "acp_protocol_version": 1,
         "supports_pty_tmux": true,
         "supports_draft_wait": true,
         "cold_resume_cmd": ["codex", "exec", "resume", "{session_id}"]
@@ -100,10 +105,11 @@
         "command": "/task"
       },
       "wake_capabilities": {
-        "preferred_tier": "tmux_pane",
+        "preferred_tier": "acp",
         "supports_pi_rpc": false,
         "supports_acp_adapter": true,
         "acp_adapter_bin": "claude-agent-acp",
+        "acp_protocol_version": 1,
         "supports_pty_tmux": true,
         "supports_draft_wait": true,
         "cold_resume_cmd": ["claude", "--resume", "{session_id}"]

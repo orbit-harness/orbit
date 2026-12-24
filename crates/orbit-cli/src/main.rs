@@ -286,6 +286,9 @@ enum Commands {
         transport: String,
         #[arg(long)]
         handle: Option<String>,
+        /// Bound ACP v1 `sessionId` for `session/load` or `session/resume` wake (never auto-spawns)
+        #[arg(long)]
+        acp_session: Option<String>,
         #[arg(long)]
         host: Option<String>,
         #[arg(long)]
@@ -1375,6 +1378,7 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
             harness,
             transport,
             handle,
+            acp_session,
             host,
             pid,
             replace,
@@ -1390,6 +1394,7 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                     harness,
                     transport: parsed_transport,
                     handle,
+                    acp_session_id: acp_session,
                     host,
                     pid,
                     replace,
