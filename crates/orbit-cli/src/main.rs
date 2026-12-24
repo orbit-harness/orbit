@@ -141,10 +141,13 @@ enum Commands {
         /// Optional v5 inbox target role (`planner|executor|reviewer|solo|human`)
         #[arg(long)]
         inbox_role: Option<String>,
-        /// Evaluate always-on wake policy and enqueue inbox wake for bound target role (never spawns)
-        #[arg(long)]
+        /// Evaluate always-on wake policy and enqueue inbox wake for bound target role (never spawns; auto-evaluated in always-on mode on ready/review cross-role handoffs unless `--no-wake` is set)
+        #[arg(long, conflicts_with = "no_wake")]
         wake: bool,
-        /// Explicit target role for `--wake` (`planner|executor|reviewer|solo`; inferred from `--next` if omitted)
+        /// Suppress automatic always-on wake evaluation for this handoff
+        #[arg(long = "no-wake", conflicts_with = "wake")]
+        no_wake: bool,
+        /// Explicit target role for wake (`planner|executor|reviewer|solo`; inferred from `--next` if omitted)
         #[arg(long)]
         next_role: Option<String>,
     },
@@ -869,6 +872,7 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
             print_prompt,
             inbox_role,
             wake,
+            no_wake,
             next_role,
         } => {
             let root = resolve_root(cli.root.as_deref(), None)?;
@@ -917,14 +921,34 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                     "next": cur.next,
                 });
 
-                if wake {
-                    let target_role = next_role
-                        .or_else(|| infer_role_from_next(&cur.next))
-                        .ok_or_else(|| {
+                let inferred_role = next_role
+                    .clone()
+                    .or_else(|| infer_role_from_next(&cur.next));
+                let caller_role = infer_role_from_next(&by);
+                let auto_wake_target = if !wake
+                    && !no_wake
+                    && cur.execution_mode == ExecutionMode::AlwaysOn
+                    && matches!(cur.state, WorkState::Ready | WorkState::Review)
+                {
+                    inferred_role
+                        .clone()
+                        .filter(|target| caller_role.as_deref() != Some(target.as_str()))
+                } else {
+                    None
+                };
+
+                if no_wake {
+                    payload["wake_status"] = json!("skipped_no_wake");
+                } else if wake || auto_wake_target.is_some() {
+                    let target_role = if wake {
+                        inferred_role.ok_or_else(|| {
                             OrbitError::invalid(
                                 "cannot infer target role for --wake; pass --next-role",
                             )
-                        })?;
+                        })?
+                    } else {
+                        auto_wake_target.expect("checked is_some")
+                    };
                     let trusted = is_root_trusted(&root, None)?;
                     match evaluate_wake_policy(&cur, &target_role, trusted) {
                         WakeDecision::SkipManual => {
@@ -2146,7 +2170,7 @@ fn handle_daemon_command(
                     }
                     return Ok(());
                 }
-                let daemon_dir = root.join(".orbit").join(".orbitd");
+                let daemon_dir = root.join(".orbit").join("daemon");
                 fs::create_dir_all(&daemon_dir)?;
                 let log_path = daemon_dir.join("daemon.log");
                 let log_out = fs::OpenOptions::new()
@@ -2368,7 +2392,11 @@ fn handle_index_command(_root: &std::path::Path, _action: IndexCommands) -> Resu
 
 fn infer_role_from_next(next: &str) -> Option<String> {
     let first = next.split_whitespace().next()?.to_ascii_lowercase();
-    let prefix = first.split('/').next().unwrap_or(&first);
+    let prefix = first
+        .split(['/', ':', '—'])
+        .next()
+        .unwrap_or(&first)
+        .trim_matches(|c: char| !c.is_ascii_alphanumeric());
     match prefix {
         "planner" | "executor" | "reviewer" | "solo" => Some(prefix.to_string()),
         _ => None,

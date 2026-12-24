@@ -640,6 +640,124 @@ fn scenario_03_handoff_wake_atomic_inbox_for_live_bound_seat() {
 }
 
 #[test]
+fn scenario_03b_always_on_auto_wake_default_and_no_wake_guard() {
+    let area = TempArea::new("auto-wake");
+    trust_add(&area);
+    success_json(&orbit_root(
+        &area,
+        &[
+            "init-task",
+            "--task",
+            "auto_wake_task",
+            "--goal",
+            "Auto-wake default E2E",
+            "--by",
+            "planner/p1",
+        ],
+    ));
+    success_json(&orbit_root(
+        &area,
+        &[
+            "mode",
+            "--task",
+            "auto_wake_task",
+            "--by",
+            "planner/p1",
+            "--execution",
+            "always-on",
+        ],
+    ));
+    let live_pid = std::process::id().to_string();
+    for (role, session, harness) in [
+        ("planner", "planner/p1", "antigravity"),
+        ("executor", "executor/e1", "pi"),
+    ] {
+        let bound = success_json(&orbit_root(
+            &area,
+            &[
+                "bind",
+                "--task",
+                "auto_wake_task",
+                "--role",
+                role,
+                "--session",
+                session,
+                "--harness",
+                harness,
+                "--transport",
+                "tmux_pane",
+                "--handle",
+                "%1",
+                "--pid",
+                &live_pid,
+            ],
+        ));
+        assert_eq!(bound["liveness"], "live");
+    }
+
+    // Cross-role handoff in always-on mode WITHOUT `--wake` auto-enqueues wake for target role.
+    let auto_review = success_json(&orbit_root(
+        &area,
+        &[
+            "handoff",
+            "--task",
+            "auto_wake_task",
+            "--by",
+            "executor/e1",
+            "--state",
+            "review",
+            "--next",
+            "Planner: review slice",
+            "--msg",
+            "slice complete",
+        ],
+    ));
+    assert_eq!(auto_review["wake_status"], "enqueued");
+    assert_eq!(auto_review["wake_target_role"], "planner");
+    assert_eq!(auto_review["hop_count"], 1);
+
+    // Explicit `--no-wake` suppresses auto-wake cleanly.
+    let suppressed = success_json(&orbit_root(
+        &area,
+        &[
+            "handoff",
+            "--task",
+            "auto_wake_task",
+            "--by",
+            "planner/p1",
+            "--state",
+            "ready",
+            "--next",
+            "Executor: wait",
+            "--msg",
+            "quiet update",
+            "--no-wake",
+        ],
+    ));
+    assert_eq!(suppressed["wake_status"], "skipped_no_wake");
+    assert!(suppressed.get("hop_count").is_none());
+
+    // Self-handoff or `running` state does not self-wake.
+    let self_running = success_json(&orbit_root(
+        &area,
+        &[
+            "handoff",
+            "--task",
+            "auto_wake_task",
+            "--by",
+            "planner/p1",
+            "--state",
+            "running",
+            "--next",
+            "Planner: auditing",
+            "--msg",
+            "working",
+        ],
+    ));
+    assert!(self_running.get("wake_status").is_none());
+}
+
+#[test]
 fn scenario_04_handoff_wake_fail_closed_decision_cards_never_spawn() {
     let area = TempArea::new("wake-fail");
     let root = area.root();
