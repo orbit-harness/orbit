@@ -341,6 +341,25 @@ enum Commands {
         #[command(subcommand)]
         action: DaemonCommands,
     },
+    /// Run a wrapped persistent session (binds seat in `.orbit/sessions.json`, runs child, auto-unbinds on exit)
+    Run {
+        #[arg(long)]
+        task: String,
+        #[arg(long)]
+        role: String,
+        #[arg(long)]
+        session: String,
+        #[arg(long)]
+        harness: Option<String>,
+        #[arg(long, default_value = "orbit_pty")]
+        transport: String,
+        #[arg(long)]
+        acp_session: Option<String>,
+        #[arg(long)]
+        replace: bool,
+        #[arg(last = true, required = true)]
+        cmd: Vec<String>,
+    },
     /// Launch the Ratatui terminal cockpit (Slice 1B/1C)
     Tui {
         #[arg(long)]
@@ -1619,6 +1638,73 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                 }
             }
             Ok(0)
+        }
+        Commands::Run {
+            task,
+            role,
+            session,
+            harness,
+            transport,
+            acp_session,
+            replace,
+            cmd,
+        } => {
+            let root = resolve_root(cli.root.as_deref(), None)?;
+            let parsed_transport = TransportKind::parse_str(&transport)?;
+            let (program, args) = cmd
+                .split_first()
+                .ok_or_else(|| OrbitError::invalid("orbit run requires a command after --"))?;
+            let handle = format!("cmd:{}", cmd.join(" "));
+            let wrapper_pid = std::process::id();
+
+            bind_role(
+                &root,
+                BindRoleRequest {
+                    task_id: task.clone(),
+                    role: role.clone(),
+                    session_id: session.clone(),
+                    harness,
+                    transport: parsed_transport,
+                    handle: Some(handle),
+                    acp_session_id: acp_session,
+                    host: None,
+                    pid: Some(wrapper_pid),
+                    replace,
+                    liveness_override: None,
+                },
+                cli.timeout,
+            )?;
+
+            let exit_code = if parsed_transport == TransportKind::OrbitPty {
+                let mut pty = orbitd::PtySession::spawn(program, args, &root)?;
+                let code = pty.wait_exit()?;
+                let out = pty.transcript();
+                if !out.is_empty() {
+                    print!("{out}");
+                }
+                code
+            } else {
+                let status = std::process::Command::new(program)
+                    .args(args)
+                    .current_dir(&root)
+                    .env("ORBIT_TASK_ID", &task)
+                    .env("ORBIT_ROLE", &role)
+                    .env("ORBIT_SESSION_ID", &session)
+                    .status()?;
+                status.code().unwrap_or(1)
+            };
+
+            let _ = unbind_role(
+                &root,
+                UnbindRoleRequest {
+                    task_id: task,
+                    role,
+                    session_id: Some(session),
+                    force: true,
+                },
+                cli.timeout,
+            );
+            Ok(exit_code)
         }
         Commands::Tui {
             task,

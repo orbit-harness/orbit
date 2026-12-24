@@ -8,14 +8,18 @@ use orbit_core::v4::{
     DecideRequest, HandoffRequest, ReleaseRequest, build_pickup_prompt, is_protected_path,
     resolve_stage_file,
 };
-use orbit_core::v5::schema::{CardStatus, DecisionCard, DecisionCardKind, TaskStateV5};
+use orbit_core::v5::schema::{
+    CardStatus, DecisionCard, DecisionCardKind, ExecutionMode, TaskStateV5,
+};
+use orbit_core::v5::sessions::SessionRecord;
 use ratatui::crossterm::event::{
     KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind,
 };
 use serde_json::Value;
 
 use crate::v5_adapter::{
-    CardAnswerAction, compute_watch_signature, is_v5_repo, load_v5_task_detail,
+    CardAnswerAction, ToggleModeAction, UnbindSeatAction, WakeRoleAction, compute_watch_signature,
+    is_v5_repo, load_repo_trusted, load_task_sessions, load_v5_task_detail,
 };
 use crate::views::diff::{DiffState, workspace_path_for};
 use crate::views::files::{FilesState, GrepHit, fuzzy_filter_files, grep_workspace};
@@ -293,6 +297,17 @@ pub enum ModalState {
         scroll: u16,
     },
     AnswerCard(Box<AnswerCardModal>),
+    ConfirmWake {
+        task_id: String,
+        roles: Vec<String>,
+        selected_idx: usize,
+        summary: String,
+    },
+    ConfirmUnbind {
+        task_id: String,
+        seats: Vec<SessionRecord>,
+        selected_idx: usize,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -346,6 +361,9 @@ pub enum AppAction {
     RunDecide(DecideRequest),
     RunRelease(ReleaseRequest),
     RunAnswerCard(CardAnswerAction),
+    RunToggleMode(ToggleModeAction),
+    RunWakeRole(WakeRoleAction),
+    RunUnbindSeat(UnbindSeatAction),
     CopyOsc52(String),
     OpenExternalEditor(PathBuf),
     Quit,
@@ -363,6 +381,8 @@ pub struct AppState {
     pub status: GlobalStatus,
     pub v5_active: bool,
     pub selected_v5_task: Option<TaskStateV5>,
+    pub selected_task_sessions: Vec<SessionRecord>,
+    pub repo_trusted: bool,
     pub selected_task: Option<String>,
     pub open_tabs: Vec<String>,
     pub active_mode: ViewMode,
@@ -409,11 +429,14 @@ impl AppState {
         };
         let rail_visible = terminal_size.0 >= 72;
         let v5_active = is_v5_repo(&root);
+        let repo_trusted = load_repo_trusted(&root);
         let mut app = Self {
             root,
             status,
             v5_active,
             selected_v5_task: None,
+            selected_task_sessions: Vec::new(),
+            repo_trusted,
             selected_task: None,
             open_tabs: Vec::new(),
             active_mode: ViewMode::Board,
@@ -681,14 +704,17 @@ impl AppState {
     }
 
     pub fn reload_active_doc(&mut self) {
+        self.repo_trusted = load_repo_trusted(&self.root);
         let Some(tid) = self.selected_task.clone() else {
             self.selected_v5_task = None;
+            self.selected_task_sessions.clear();
             self.doc_path = None;
             self.doc_content =
                 "# No Orbit tasks found\n\nRun `coord.py init-task` to create one.\n".to_string();
             return;
         };
         self.selected_v5_task = load_v5_task_detail(&self.root, &tid);
+        self.selected_task_sessions = load_task_sessions(&self.root, &tid);
         let path = match &self.active_doc {
             BoardDocKind::State => self.root.join(format!(".orbit/tasks/{tid}/state.md")),
             BoardDocKind::Stage(p) => p.clone(),
@@ -1366,6 +1392,15 @@ impl AppState {
             }
             KeyCode::Char('a') => {
                 self.open_answer_card_modal();
+                Vec::new()
+            }
+            KeyCode::Char('M') => self.trigger_toggle_mode(),
+            KeyCode::Char('W') => {
+                self.open_confirm_wake_modal();
+                Vec::new()
+            }
+            KeyCode::Char('U') => {
+                self.open_confirm_unbind_modal();
                 Vec::new()
             }
             KeyCode::Char('x') => {
@@ -2342,7 +2377,179 @@ impl AppState {
                 self.modal = Some(ModalState::AnswerCard(cm));
                 Vec::new()
             }
+            ModalState::ConfirmWake {
+                task_id,
+                roles,
+                mut selected_idx,
+                mut summary,
+            } => {
+                if key.code == KeyCode::Esc {
+                    return Vec::new();
+                }
+                match key.code {
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        selected_idx = selected_idx.saturating_sub(1);
+                    }
+                    KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => {
+                        if !roles.is_empty() {
+                            selected_idx = (selected_idx + 1) % roles.len();
+                        }
+                    }
+                    KeyCode::Backspace => {
+                        summary.pop();
+                    }
+                    KeyCode::Enter => {
+                        let role = roles
+                            .get(selected_idx)
+                            .cloned()
+                            .unwrap_or_else(|| "executor".to_string());
+                        let msg = if summary.trim().is_empty() {
+                            format!("wake {role} from orbit-tui")
+                        } else {
+                            summary.trim().to_string()
+                        };
+                        return vec![AppAction::RunWakeRole(WakeRoleAction {
+                            task_id,
+                            role,
+                            summary: msg,
+                        })];
+                    }
+                    KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        summary.push(c);
+                    }
+                    _ => {}
+                }
+                self.modal = Some(ModalState::ConfirmWake {
+                    task_id,
+                    roles,
+                    selected_idx,
+                    summary,
+                });
+                Vec::new()
+            }
+            ModalState::ConfirmUnbind {
+                task_id,
+                seats,
+                mut selected_idx,
+            } => {
+                if key.code == KeyCode::Esc || key.code == KeyCode::Char('n') {
+                    return Vec::new();
+                }
+                match key.code {
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        selected_idx = selected_idx.saturating_sub(1);
+                    }
+                    KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => {
+                        if !seats.is_empty() {
+                            selected_idx = (selected_idx + 1) % seats.len();
+                        }
+                    }
+                    KeyCode::Enter | KeyCode::Char('y') => {
+                        if let Some(seat) = seats.get(selected_idx) {
+                            return vec![AppAction::RunUnbindSeat(UnbindSeatAction {
+                                task_id,
+                                role: seat.role.clone(),
+                                session_id: seat.session_id.clone(),
+                            })];
+                        }
+                        return Vec::new();
+                    }
+                    _ => {}
+                }
+                self.modal = Some(ModalState::ConfirmUnbind {
+                    task_id,
+                    seats,
+                    selected_idx,
+                });
+                Vec::new()
+            }
         }
+    }
+
+    pub fn trigger_toggle_mode(&mut self) -> Vec<AppAction> {
+        if self.readonly {
+            self.set_toast(
+                ToastLevel::Warn,
+                "orbit: --readonly mode blocks toggling execution mode",
+            );
+            return Vec::new();
+        }
+        let Some(v5) = self.selected_v5_task.as_ref() else {
+            self.set_toast(ToastLevel::Info, "Execution mode toggle requires a v5 task");
+            return Vec::new();
+        };
+        let target_mode = match v5.execution_mode {
+            ExecutionMode::Manual => ExecutionMode::AlwaysOn,
+            ExecutionMode::AlwaysOn => ExecutionMode::Manual,
+        };
+        vec![AppAction::RunToggleMode(ToggleModeAction {
+            task_id: v5.task_id.clone(),
+            target_mode,
+        })]
+    }
+
+    pub fn open_confirm_wake_modal(&mut self) {
+        if self.readonly {
+            self.set_toast(
+                ToastLevel::Warn,
+                "orbit: --readonly mode blocks waking role seats",
+            );
+            return;
+        }
+        let Some(v5) = self.selected_v5_task.as_ref() else {
+            self.set_toast(ToastLevel::Info, "Confirm & Wake requires a v5 task");
+            return;
+        };
+        let roles = vec![
+            "executor".to_string(),
+            "planner".to_string(),
+            "reviewer".to_string(),
+            "solo".to_string(),
+        ];
+        let inferred = v5
+            .next
+            .split_whitespace()
+            .next()
+            .and_then(|tok| tok.split('/').next())
+            .map(str::to_ascii_lowercase);
+        let selected_idx = inferred
+            .as_deref()
+            .and_then(|r| roles.iter().position(|x| x == r))
+            .or_else(|| {
+                self.selected_task_sessions
+                    .first()
+                    .and_then(|s| roles.iter().position(|x| x == &s.role))
+            })
+            .unwrap_or(0);
+        self.modal = Some(ModalState::ConfirmWake {
+            task_id: v5.task_id.clone(),
+            roles,
+            selected_idx,
+            summary: format!("wake from orbit-tui on {}", v5.task_id),
+        });
+    }
+
+    pub fn open_confirm_unbind_modal(&mut self) {
+        if self.readonly {
+            self.set_toast(
+                ToastLevel::Warn,
+                "orbit: --readonly mode blocks unbinding role seats",
+            );
+            return;
+        }
+        let Some(v5) = self.selected_v5_task.as_ref() else {
+            self.set_toast(ToastLevel::Info, "Unbind seat requires a v5 task");
+            return;
+        };
+        if self.selected_task_sessions.is_empty() {
+            self.set_toast(ToastLevel::Info, "No bound role seats on this task");
+            return;
+        }
+        self.modal = Some(ModalState::ConfirmUnbind {
+            task_id: v5.task_id.clone(),
+            seats: self.selected_task_sessions.clone(),
+            selected_idx: 0,
+        });
     }
 
     fn execute_palette_item(&mut self, id: &str) -> Vec<AppAction> {

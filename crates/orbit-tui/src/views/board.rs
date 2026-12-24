@@ -128,6 +128,73 @@ fn render_context_strip(state: &AppState, frame: &mut Frame, area: Rect) {
     frame.render_widget(Paragraph::new(line), area);
 }
 
+fn render_role_roster_strip(
+    state: &AppState,
+    v5: &orbit_core::v5::schema::TaskStateV5,
+    frame: &mut Frame,
+    area: Rect,
+) {
+    let mut spans: Vec<Span> = Vec::new();
+    let (mode_txt, mode_color) = match v5.execution_mode {
+        orbit_core::v5::schema::ExecutionMode::Manual => ("[manual]".to_string(), Color::Gray),
+        orbit_core::v5::schema::ExecutionMode::AlwaysOn => (
+            format!("[always-on hops={}/{}]", v5.hop_count, v5.max_hops),
+            Color::Green,
+        ),
+    };
+    spans.push(Span::styled(
+        format!(" {mode_txt} "),
+        Style::default().fg(mode_color).add_modifier(Modifier::BOLD),
+    ));
+    let (trust_txt, trust_color) = if state.repo_trusted {
+        ("[TRUSTED] ", Color::Green)
+    } else {
+        ("[UNTRUSTED] ", Color::Yellow)
+    };
+    spans.push(Span::styled(trust_txt, Style::default().fg(trust_color)));
+    spans.push(Span::styled("| ", Style::default().fg(Color::DarkGray)));
+
+    for role in ["planner", "executor", "reviewer", "solo"] {
+        let live_rec = state.selected_task_sessions.iter().find(|s| s.role == role);
+        let seat_fallback = v5.seats.get(role);
+        if let Some(rec) = live_rec {
+            let (badge, color) = match rec.liveness {
+                LivenessState::Live => ("[live]", Color::Green),
+                LivenessState::Unverifiable => ("[unverif]", Color::Yellow),
+                LivenessState::Exited => ("[exited]", Color::Red),
+            };
+            let transport = rec.transport.as_str();
+            spans.push(Span::styled(
+                format!("{role}:{badge}({transport}) "),
+                Style::default().fg(color),
+            ));
+        } else if let Some(seat) = seat_fallback {
+            let (badge, color) = match seat.liveness {
+                LivenessState::Live => ("[live]", Color::Green),
+                LivenessState::Unverifiable => ("[unverif]", Color::Yellow),
+                LivenessState::Exited => ("[exited]", Color::Red),
+            };
+            spans.push(Span::styled(
+                format!("{role}:{badge} "),
+                Style::default().fg(color),
+            ));
+        } else {
+            spans.push(Span::styled(
+                format!("{role}:[unbound] "),
+                Style::default().fg(Color::DarkGray),
+            ));
+        }
+    }
+
+    let box_widget = Paragraph::new(Line::from(spans)).block(
+        Block::default()
+            .title(" Role Seat Roster — [M] mode · [W] wake · [U] unbind ")
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(Color::Cyan)),
+    );
+    frame.render_widget(box_widget, area);
+}
+
 fn render_board_body(state: &AppState, frame: &mut Frame, area: Rect, border_style: Style) {
     let pending_cards = state
         .selected_v5_task
@@ -138,8 +205,16 @@ fn render_board_body(state: &AppState, frame: &mut Frame, area: Rect, border_sty
         .selected_v5_task
         .as_ref()
         .is_some_and(|v5| !v5.slices.is_empty());
+    let has_roster = state.selected_v5_task.as_ref().is_some_and(|v5| {
+        !v5.seats.is_empty()
+            || !state.selected_task_sessions.is_empty()
+            || v5.execution_mode == orbit_core::v5::schema::ExecutionMode::AlwaysOn
+    });
 
     let mut constraints = Vec::new();
+    if has_roster {
+        constraints.push(Constraint::Length(3));
+    }
     if !pending_cards.is_empty() {
         let card_h = (pending_cards.len().min(3) as u16) + 2;
         constraints.push(Constraint::Length(card_h));
@@ -161,6 +236,10 @@ fn render_board_body(state: &AppState, frame: &mut Frame, area: Rect, border_sty
         .split(area);
 
     let mut idx = 0usize;
+    if has_roster && let Some(v5) = state.selected_v5_task.as_ref() {
+        render_role_roster_strip(state, v5, frame, chunks[idx]);
+        idx += 1;
+    }
     if !pending_cards.is_empty() {
         let lines: Vec<Line> = pending_cards
             .iter()

@@ -1167,6 +1167,16 @@ impl PtySession {
     pub fn kill(&mut self) {
         let _ = self.child.kill();
     }
+
+    pub fn wait_exit(&mut self) -> Result<i32, OrbitError> {
+        let status = self
+            .child
+            .wait()
+            .map_err(|e| OrbitError::invalid(format!("pty wait failed: {e}")))?;
+        // Allow reader thread a brief window to flush final output bytes before returning.
+        std::thread::sleep(Duration::from_millis(25));
+        Ok(i32::try_from(status.exit_code()).unwrap_or(1))
+    }
 }
 
 impl Drop for PtySession {

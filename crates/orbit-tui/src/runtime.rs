@@ -11,7 +11,7 @@ use crate::app::{AppAction, AppEvent, AppState, ToastLevel};
 use crate::terminal::{TerminalGuard, write_osc52};
 use crate::v5_adapter::{
     compute_watch_signature, execute_answer_card, execute_decide, execute_handoff, execute_release,
-    load_status_auto,
+    execute_toggle_mode, execute_unbind_seat, execute_wake_role, load_status_auto,
 };
 use crate::views;
 
@@ -146,6 +146,30 @@ async fn run_async(opts: TuiOptions) -> Result<(), OrbitError> {
                     let tx_mut = tx.clone();
                     tokio::task::spawn_blocking(move || {
                         let outcome = execute_answer_card(&root, &req);
+                        let _ = tx_mut.send(AppEvent::MutationDone(outcome));
+                    });
+                }
+                AppAction::RunToggleMode(req) => {
+                    let root = opts.root.clone();
+                    let tx_mut = tx.clone();
+                    tokio::task::spawn_blocking(move || {
+                        let outcome = execute_toggle_mode(&root, &req);
+                        let _ = tx_mut.send(AppEvent::MutationDone(outcome));
+                    });
+                }
+                AppAction::RunWakeRole(req) => {
+                    let root = opts.root.clone();
+                    let tx_mut = tx.clone();
+                    tokio::task::spawn_blocking(move || {
+                        let outcome = execute_wake_role(&root, &req);
+                        let _ = tx_mut.send(AppEvent::MutationDone(outcome));
+                    });
+                }
+                AppAction::RunUnbindSeat(req) => {
+                    let root = opts.root.clone();
+                    let tx_mut = tx.clone();
+                    tokio::task::spawn_blocking(move || {
+                        let outcome = execute_unbind_seat(&root, &req);
                         let _ = tx_mut.send(AppEvent::MutationDone(outcome));
                     });
                 }

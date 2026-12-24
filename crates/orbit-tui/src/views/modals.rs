@@ -270,6 +270,9 @@ pub fn render(state: &AppState, modal: &ModalState, frame: &mut Frame, area: Rec
                 Line::raw("  l                Toggle live runs/*.log tail split"),
                 Line::raw("  h / D / S        Floating Handoff / Decide / Set-State modal"),
                 Line::raw("  a                Answer pending Decision Card (v5)"),
+                Line::raw(
+                    "  M / W / U        Toggle manual/always-on · Confirm & Wake · Unbind seat",
+                ),
                 Line::raw("  x                Confirm release of selected claim"),
                 Line::raw("  p                Copy canonical pickup prompt (OSC 52)"),
                 Line::raw("  e                Open editable doc in $EDITOR (guards protected)"),
@@ -289,6 +292,111 @@ pub fn render(state: &AppState, modal: &ModalState, frame: &mut Frame, area: Rec
             frame.render_widget(p, popup);
         }
         ModalState::AnswerCard(cm) => render_answer_card_modal(frame, area, cm),
+        ModalState::ConfirmWake {
+            task_id,
+            roles,
+            selected_idx,
+            summary,
+        } => {
+            let popup = centered_rect(68, 13, area);
+            frame.render_widget(Clear, popup);
+            let mut lines = vec![
+                Line::styled(
+                    format!("Confirm & Wake bound role on task '{task_id}' (never spawns):"),
+                    Style::default()
+                        .fg(Color::Cyan)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Line::default(),
+            ];
+            for (idx, role) in roles.iter().enumerate() {
+                let marker = if idx == *selected_idx { ">" } else { " " };
+                let seat_desc = state
+                    .selected_task_sessions
+                    .iter()
+                    .find(|s| &s.role == role)
+                    .map(|s| {
+                        format!(
+                            "{} [{}] ({})",
+                            s.session_id,
+                            s.liveness.as_str(),
+                            s.transport.as_str()
+                        )
+                    })
+                    .unwrap_or_else(|| "[unbound]".to_string());
+                let style = if idx == *selected_idx {
+                    Style::default()
+                        .fg(Color::Yellow)
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(Color::Gray)
+                };
+                lines.push(Line::styled(
+                    format!("  {marker} {role:<10} {seat_desc}"),
+                    style,
+                ));
+            }
+            lines.push(Line::default());
+            lines.push(Line::raw(format!("  Summary: {summary}")));
+            lines.push(Line::styled(
+                "  [↑/↓] select role · type summary · [Enter] enqueue wake · [Esc] cancel",
+                Style::default().fg(Color::DarkGray),
+            ));
+            let p = Paragraph::new(lines).block(
+                Block::default()
+                    .title(" Confirm & Wake ")
+                    .borders(Borders::ALL)
+                    .border_style(Style::default().fg(Color::Green)),
+            );
+            frame.render_widget(p, popup);
+        }
+        ModalState::ConfirmUnbind {
+            task_id,
+            seats,
+            selected_idx,
+        } => {
+            let popup = centered_rect(68, 12, area);
+            frame.render_widget(Clear, popup);
+            let mut lines = vec![
+                Line::styled(
+                    format!("Unbind a bound role seat from task '{task_id}'?"),
+                    Style::default()
+                        .fg(Color::Yellow)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Line::default(),
+            ];
+            for (idx, seat) in seats.iter().enumerate() {
+                let marker = if idx == *selected_idx { ">" } else { " " };
+                let style = if idx == *selected_idx {
+                    Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(Color::Gray)
+                };
+                lines.push(Line::styled(
+                    format!(
+                        "  {marker} {:<10} {} [{}] ({})",
+                        seat.role,
+                        seat.session_id,
+                        seat.liveness.as_str(),
+                        seat.transport.as_str()
+                    ),
+                    style,
+                ));
+            }
+            lines.push(Line::default());
+            lines.push(Line::styled(
+                "  [↑/↓] select seat · [y / Enter] confirm unbind · [n / Esc] cancel",
+                Style::default().fg(Color::Cyan),
+            ));
+            let p = Paragraph::new(lines).block(
+                Block::default()
+                    .title(" Confirm Seat Unbind ")
+                    .borders(Borders::ALL)
+                    .border_style(Style::default().fg(Color::Red)),
+            );
+            frame.render_widget(p, popup);
+        }
     }
 }
 
