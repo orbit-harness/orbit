@@ -41,6 +41,7 @@ class AssetTests(unittest.TestCase):
             "orbit/system-prompts/project.md": 110,
             "orbit/WORKFLOW.md": 550,
             "orbit/tools/README.md": 400,
+            "skills/bind-role/SKILL.md": 320,
             "skills/task-cleaner/SKILL.md": 430,
             "skills/fork-task/SKILL.md": 320,
             "skills/update-orbit/SKILL.md": 380,
@@ -59,6 +60,88 @@ class AssetTests(unittest.TestCase):
             words = len((ROOT / relative).read_text().split())
             with self.subTest(asset=relative, words=words, limit=limit):
                 self.assertLessEqual(words, limit, f"{relative} is {words} words (limit {limit})")
+
+    def test_bind_role_skill_budget_and_wake_capabilities_contract(self):
+        skill_path = SKILLS / "bind-role/SKILL.md"
+        skill = skill_path.read_text(encoding="utf-8")
+        self.assertLessEqual(len(skill.split()), 320, "bind-role skill word budget exceeded")
+        metadata = skill.split("---", 2)[1]
+        self.assertIn("name: bind-role\n", metadata)
+        self.assertIn("disable-model-invocation: true", metadata)
+        for required in (
+            "Usage: /bind-role",
+            "orbit bind --task",
+            "--replace",
+            ".orbit/tasks/<task_id>/state.md",
+            "stages/NN_*.md",
+            "never infer by recency",
+            "orbit trust add",
+            "orbit handoff --wake",
+            "Decision Card",
+            "never spawn",
+            "orbit unbind --task",
+        ):
+            self.assertIn(required, skill)
+        openai_yaml = (SKILLS / "bind-role/agents/openai.yaml").read_text(encoding="utf-8")
+        self.assertIn("allow_implicit_invocation: false", openai_yaml)
+
+        manifest = json.loads((SKILLS / "manifest.json").read_text(encoding="utf-8"))
+        bind_entries = [entry for entry in manifest["skills"] if entry["name"] == "bind-role"]
+        self.assertEqual(len(bind_entries), 1, "bind-role must be registered once in skills/manifest.json")
+        entry = bind_entries[0]
+        self.assertEqual(entry["tier"], "core-lifecycle")
+        self.assertEqual(entry["path"], "skills/bind-role/SKILL.md")
+        self.assertEqual(entry["openai_yaml"], "skills/bind-role/agents/openai.yaml")
+        self.assertIn(".orbit/sessions.json", entry.get("optional_files", []))
+        self.assertEqual(set(entry.get("harnesses", [])), {"pi", "antigravity", "codex", "claude-code"})
+
+        harnesses = json.loads(
+            (GENERAL / "adapters/harnesses.json").read_text(encoding="utf-8")
+        )["harnesses"]
+        self.assertEqual(set(harnesses.keys()), {"pi", "antigravity", "codex", "claude-code"})
+        for name, cfg in harnesses.items():
+            for existing in ("name", "version", "adapter_doc", "router_default", "skills_dir", "task_helper", "wake_capabilities"):
+                self.assertIn(existing, cfg, f"{name} missing existing field {existing}")
+            wake = cfg["wake_capabilities"]
+            self.assertIsInstance(wake, dict, f"{name} wake_capabilities must be a mapping")
+            self.assertIn(
+                wake.get("preferred_tier"),
+                {"pi_rpc", "acp", "tmux_pane", "orbit_pty", "cold_resume", "external_card"},
+            )
+            for field in ("supports_pi_rpc", "supports_acp_adapter", "supports_pty_tmux", "supports_draft_wait"):
+                self.assertIsInstance(wake.get(field), bool, f"{name} wake_capabilities.{field} must be bool")
+            self.assertIn("cold_resume_cmd", wake)
+            self.assertTrue(wake["cold_resume_cmd"] is None or isinstance(wake["cold_resume_cmd"], list))
+
+        pi_wake = harnesses["pi"]["wake_capabilities"]
+        self.assertEqual(pi_wake["preferred_tier"], "pi_rpc")
+        self.assertTrue(pi_wake["supports_pi_rpc"])
+        self.assertEqual(pi_wake["rpc_idle_event"], "agent_settled")
+        self.assertFalse(pi_wake["supports_acp_adapter"])
+        self.assertTrue(pi_wake["supports_pty_tmux"])
+        self.assertTrue(pi_wake["supports_draft_wait"])
+        self.assertEqual(pi_wake["cold_resume_cmd"][0], "pi")
+
+        antigravity_wake = harnesses["antigravity"]["wake_capabilities"]
+        self.assertEqual(antigravity_wake["preferred_tier"], "tmux_pane")
+        self.assertFalse(antigravity_wake["supports_pi_rpc"])
+        self.assertFalse(antigravity_wake["supports_acp_adapter"])
+        self.assertTrue(antigravity_wake["supports_pty_tmux"])
+        self.assertTrue(antigravity_wake["supports_draft_wait"])
+        self.assertIsNone(antigravity_wake["cold_resume_cmd"])
+
+        for name, bin_name, cmd0 in (
+            ("codex", "codex-acp", "codex"),
+            ("claude-code", "claude-agent-acp", "claude"),
+        ):
+            wake = harnesses[name]["wake_capabilities"]
+            self.assertEqual(wake["preferred_tier"], "tmux_pane")
+            self.assertFalse(wake["supports_pi_rpc"])
+            self.assertTrue(wake["supports_acp_adapter"])
+            self.assertEqual(wake["acp_adapter_bin"], bin_name)
+            self.assertTrue(wake["supports_pty_tmux"])
+            self.assertTrue(wake["supports_draft_wait"])
+            self.assertEqual(wake["cold_resume_cmd"][0], cmd0)
 
     def test_project_index_and_task_templates_are_separate(self):
         index = (GENERAL / "templates/ORBIT.template.md").read_text()
