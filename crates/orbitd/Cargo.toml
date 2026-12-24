@@ -1,0 +1,16 @@
+[package]
+name = "orbitd"
+description = "Optional always-on wake daemon for Orbit with isolated per-role EffectWorker lanes, 3-tier wake transports, trust-gated hooks, and capability-gated remote authority"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+chrono.workspace = true
+orbit-core = { path = "../orbit-core" }
+portable-pty.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { version = "1", features = ["io-util", "macros", "process", "rt-multi-thread", "signal", "sync", "time"] }

@@ -333,6 +333,11 @@ enum Commands {
         #[command(subcommand)]
         action: TrustCommands,
     },
+    /// Optional always-on wake daemon (`orbitd`: isolated per-role EffectWorker lanes)
+    Daemon {
+        #[command(subcommand)]
+        action: DaemonCommands,
+    },
     /// Launch the Ratatui terminal cockpit (Slice 1B/1C)
     Tui {
         #[arg(long)]
@@ -523,6 +528,31 @@ enum TrustCommands {
     },
     /// Check whether a project root is trusted
     Check { path: Option<PathBuf> },
+}
+
+#[derive(Debug, Subcommand)]
+enum DaemonCommands {
+    /// Run a single deterministic orbitd wake & recovery cycle
+    Tick {
+        #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
+        format: OutputFormat,
+    },
+    /// Run the async orbitd polling loop (bounded when `--max-ticks` is set)
+    Start {
+        #[arg(long, default_value_t = 500)]
+        poll_ms: u64,
+        #[arg(long)]
+        max_ticks: Option<u64>,
+        #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
+        format: OutputFormat,
+    },
+    /// Inspect orbitd PID liveness, effect journal counts, and pending role inboxes (read-only)
+    Status {
+        #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
+        format: OutputFormat,
+    },
+    /// Stop a locally running orbitd daemon process cleanly
+    Stop,
 }
 
 fn read_text_flag(
@@ -1499,6 +1529,88 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                         "root": target.to_string_lossy(),
                         "trusted": trusted,
                     }))?;
+                }
+            }
+            Ok(0)
+        }
+        Commands::Daemon { action } => {
+            let root = resolve_root(cli.root.as_deref(), None)?;
+            match action {
+                DaemonCommands::Tick { format } => {
+                    let rt = tokio::runtime::Builder::new_multi_thread()
+                        .enable_all()
+                        .build()
+                        .map_err(|e| OrbitError::invalid(format!("build tokio runtime: {e}")))?;
+                    let cfg = orbitd::LaneConfig::new(&root).with_timeout_secs(cli.timeout);
+                    let report = rt.block_on(orbitd::run_tick(&cfg))?;
+                    match format {
+                        OutputFormat::Json => print_json(&report)?,
+                        OutputFormat::Text => {
+                            println!(
+                                "orbitd tick: skipped_untrusted={} recovered_stranded={} outcomes={}",
+                                report.skipped_untrusted,
+                                report.recovered_stranded.len(),
+                                report.lane_outcomes.len()
+                            );
+                            for o in &report.lane_outcomes {
+                                println!(
+                                    "  role={} task={} ticket={} transport={} status={} detail={}",
+                                    o.role,
+                                    o.task_id,
+                                    o.ticket_id,
+                                    o.transport,
+                                    o.status.as_str(),
+                                    o.detail
+                                );
+                            }
+                        }
+                    }
+                }
+                DaemonCommands::Start {
+                    poll_ms,
+                    max_ticks,
+                    format,
+                } => {
+                    let rt = tokio::runtime::Builder::new_multi_thread()
+                        .enable_all()
+                        .build()
+                        .map_err(|e| OrbitError::invalid(format!("build tokio runtime: {e}")))?;
+                    let reports =
+                        rt.block_on(orbitd::run_daemon_loop(orbitd::DaemonLoopOptions {
+                            root,
+                            poll_ms,
+                            max_ticks,
+                            timeout_secs: cli.timeout,
+                            trust_file: None,
+                        }))?;
+                    match format {
+                        OutputFormat::Json => print_json(&json!({
+                            "ticks": reports.len(),
+                            "reports": reports,
+                        }))?,
+                        OutputFormat::Text => {
+                            println!("orbitd stopped cleanly after {} tick(s)", reports.len());
+                        }
+                    }
+                }
+                DaemonCommands::Status { format } => {
+                    let st = orbitd::daemon_status(&root)?;
+                    match format {
+                        OutputFormat::Json => print_json(&st)?,
+                        OutputFormat::Text => {
+                            println!(
+                                "orbitd: running={} liveness={} total_effects={}",
+                                st.running, st.liveness, st.total_effects
+                            );
+                            for (role, count) in &st.pending_inbox_by_role {
+                                println!("  inbox[{role}]: {count} pending");
+                            }
+                        }
+                    }
+                }
+                DaemonCommands::Stop => {
+                    let res = orbitd::stop_daemon(&root)?;
+                    print_json(&res)?;
                 }
             }
             Ok(0)

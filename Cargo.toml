@@ -5,6 +5,7 @@ members = [
     "crates/orbit-index",
     "crates/orbit-cli",
     "crates/orbit-tui",
+    "crates/orbitd",
 ]
 
 [workspace.package]
@@ -20,6 +21,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 clap = { version = "4", features = ["derive"] }
 ignore = "0.4"
 nucleo-matcher = "0.3"
+portable-pty = "0.9"
 pulldown-cmark = "0.13"
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
