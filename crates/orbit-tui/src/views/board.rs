@@ -1,4 +1,6 @@
 use orbit_core::v4::{is_protected_path, resolve_workspace};
+use orbit_core::v5::dag::unresolved_blockers_for_slice;
+use orbit_core::v5::schema::{LivenessState, TaskStateV5};
 use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
@@ -24,24 +26,7 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect) {
 
     match state.active_mode {
         ViewMode::Board => {
-            let doc_title = state
-                .doc_path
-                .as_ref()
-                .and_then(|p| p.file_name())
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_else(|| "Board".to_string());
-            let block = Block::default()
-                .title(format!(" {doc_title} (s: cycle docs · w: wrap) "))
-                .borders(Borders::ALL)
-                .border_style(border_style);
-            let rendered = render_markdown(&state.doc_content);
-            let mut para = Paragraph::new(rendered)
-                .block(block)
-                .scroll((state.main_scroll, 0));
-            if state.wrap_lines {
-                para = para.wrap(Wrap { trim: false });
-            }
-            frame.render_widget(para, split[1]);
+            render_board_body(state, frame, split[1], border_style);
         }
         ViewMode::Files => {
             crate::views::files::render(state, frame, split[1]);
@@ -87,7 +72,13 @@ fn render_context_strip(state: &AppState, frame: &mut Frame, area: Rect) {
         _ => Color::DarkGray,
     };
 
-    let line = Line::from(vec![
+    let storage_badge = if state.selected_v5_task.is_some() || state.v5_active {
+        "[v5] "
+    } else {
+        "[v4] "
+    };
+
+    let mut spans = vec![
         Span::styled(
             format!(" {} ", t.task),
             Style::default()
@@ -100,6 +91,7 @@ fn render_context_strip(state: &AppState, frame: &mut Frame, area: Rect) {
                 .fg(state_color)
                 .add_modifier(Modifier::BOLD),
         ),
+        Span::styled(storage_badge, Style::default().fg(Color::Cyan)),
         Span::styled(
             format!("stage={} ", t.stage),
             Style::default().fg(Color::Gray),
@@ -113,8 +105,174 @@ fn render_context_strip(state: &AppState, frame: &mut Frame, area: Rect) {
             Style::default().fg(Color::DarkGray),
         ),
         Span::styled(mode_badge, Style::default().fg(Color::Magenta)),
-    ]);
+    ];
+
+    if let Some(v5) = state.selected_v5_task.as_ref()
+        && !v5.seats.is_empty()
+    {
+        spans.push(Span::styled(" | ", Style::default().fg(Color::DarkGray)));
+        for (role, seat) in &v5.seats {
+            let (badge, color) = match seat.liveness {
+                LivenessState::Live => ("[live]", Color::Green),
+                LivenessState::Unverifiable => ("[unverif]", Color::Yellow),
+                LivenessState::Exited => ("[exited]", Color::Red),
+            };
+            spans.push(Span::styled(
+                format!("{role}:{badge} "),
+                Style::default().fg(color),
+            ));
+        }
+    }
+
+    let line = Line::from(spans);
     frame.render_widget(Paragraph::new(line), area);
+}
+
+fn render_board_body(state: &AppState, frame: &mut Frame, area: Rect, border_style: Style) {
+    let pending_cards = state
+        .selected_v5_task
+        .as_ref()
+        .map(|v5| v5.pending_cards())
+        .unwrap_or_default();
+    let has_slices = state
+        .selected_v5_task
+        .as_ref()
+        .is_some_and(|v5| !v5.slices.is_empty());
+
+    let mut constraints = Vec::new();
+    if !pending_cards.is_empty() {
+        let card_h = (pending_cards.len().min(3) as u16) + 2;
+        constraints.push(Constraint::Length(card_h));
+    }
+    if has_slices {
+        let slice_count = state
+            .selected_v5_task
+            .as_ref()
+            .map(|v5| v5.slices.len())
+            .unwrap_or(0);
+        let slice_h = (slice_count.min(4) as u16) + 2;
+        constraints.push(Constraint::Length(slice_h));
+    }
+    constraints.push(Constraint::Min(3));
+
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints(constraints)
+        .split(area);
+
+    let mut idx = 0usize;
+    if !pending_cards.is_empty() {
+        let lines: Vec<Line> = pending_cards
+            .iter()
+            .take(3)
+            .map(|c| {
+                Line::from(vec![
+                    Span::styled(
+                        format!(" [!] ({}) ", c.kind.kind_name()),
+                        Style::default()
+                            .fg(Color::Yellow)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(
+                        format!("{}: ", c.title),
+                        Style::default()
+                            .fg(Color::White)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    Span::raw(c.prompt.as_str()),
+                ])
+            })
+            .collect();
+        let card_box = Paragraph::new(lines).block(
+            Block::default()
+                .title(format!(
+                    " [!] Pending Decision Cards ({}) — press a to answer ",
+                    pending_cards.len()
+                ))
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(Color::Yellow)),
+        );
+        frame.render_widget(card_box, chunks[idx]);
+        idx += 1;
+    }
+
+    if has_slices && let Some(v5) = state.selected_v5_task.as_ref() {
+        render_slices_strip(v5, frame, chunks[idx]);
+        idx += 1;
+    }
+
+    let doc_title = state
+        .doc_path
+        .as_ref()
+        .and_then(|p| p.file_name())
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "Board".to_string());
+    let block = Block::default()
+        .title(format!(" {doc_title} (s: cycle docs · w: wrap) "))
+        .borders(Borders::ALL)
+        .border_style(border_style);
+    let rendered = render_markdown(&state.doc_content);
+    let mut para = Paragraph::new(rendered)
+        .block(block)
+        .scroll((state.main_scroll, 0));
+    if state.wrap_lines {
+        para = para.wrap(Wrap { trim: false });
+    }
+    frame.render_widget(para, chunks[idx]);
+}
+
+fn render_slices_strip(v5: &TaskStateV5, frame: &mut Frame, area: Rect) {
+    let lines: Vec<Line> = v5
+        .slices
+        .iter()
+        .take(4)
+        .map(|s| {
+            let blockers = unresolved_blockers_for_slice(v5, s);
+            let blocker_txt = if blockers.is_empty() {
+                String::new()
+            } else {
+                format!(" blocked_by:[{}]", blockers.join(","))
+            };
+            let outcome_txt = s
+                .outcome
+                .map(|o| format!(" outcome:{}", o.as_str()))
+                .unwrap_or_default();
+            let owner = s.owner.as_deref().unwrap_or("-");
+            let st_color = match s.state.as_str() {
+                "done" => Color::Green,
+                "blocked" => Color::Red,
+                "review" => Color::Yellow,
+                "running" => Color::Cyan,
+                _ => Color::White,
+            };
+            Line::from(vec![
+                Span::styled(
+                    format!(" {} ", s.slice_id),
+                    Style::default()
+                        .fg(Color::White)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    format!("att#{} ", s.attempt_id),
+                    Style::default().fg(Color::DarkGray),
+                ),
+                Span::styled(
+                    format!("[{}] ", s.state.as_str().to_uppercase()),
+                    Style::default().fg(st_color).add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(format!("owner={owner}"), Style::default().fg(Color::Gray)),
+                Span::styled(outcome_txt, Style::default().fg(Color::Green)),
+                Span::styled(blocker_txt, Style::default().fg(Color::Red)),
+            ])
+        })
+        .collect();
+    let box_w = Paragraph::new(lines).block(
+        Block::default()
+            .title(format!(" Active Slices ({}) ", v5.slices.len()))
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(Color::Cyan)),
+    );
+    frame.render_widget(box_w, area);
 }
 
 fn short_path(p: &str) -> String {

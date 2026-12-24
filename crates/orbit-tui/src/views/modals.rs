@@ -1,3 +1,4 @@
+use orbit_core::v5::schema::DecisionCardKind;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -5,8 +6,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap};
 
 use crate::app::{
-    AppState, ComposerField, DECIDE_KINDS, HANDOFF_STATES, MAX_MSG_CHARS, ModalState, SET_STATES,
-    TextComposer,
+    AnswerCardModal, AppState, ComposerField, DECIDE_KINDS, HANDOFF_STATES, MAX_MSG_CHARS,
+    ModalState, SET_STATES, TextComposer,
 };
 use crate::views::files::fuzzy_filter_files;
 
@@ -268,6 +269,7 @@ pub fn render(state: &AppState, modal: &ModalState, frame: &mut Frame, area: Rec
                 Line::raw("  s / w            Cycle task docs / toggle line wrap"),
                 Line::raw("  l                Toggle live runs/*.log tail split"),
                 Line::raw("  h / D / S        Floating Handoff / Decide / Set-State modal"),
+                Line::raw("  a                Answer pending Decision Card (v5)"),
                 Line::raw("  x                Confirm release of selected claim"),
                 Line::raw("  p                Copy canonical pickup prompt (OSC 52)"),
                 Line::raw("  e                Open editable doc in $EDITOR (guards protected)"),
@@ -286,7 +288,204 @@ pub fn render(state: &AppState, modal: &ModalState, frame: &mut Frame, area: Rec
             );
             frame.render_widget(p, popup);
         }
+        ModalState::AnswerCard(cm) => render_answer_card_modal(frame, area, cm),
     }
+}
+
+fn render_answer_card_modal(frame: &mut Frame, area: Rect, cm: &AnswerCardModal) {
+    let popup = centered_rect(76, 18, area);
+    frame.render_widget(Clear, popup);
+    let block = Block::default()
+        .title(format!(
+            " Decision Card [{}] ({}) ",
+            cm.card.id,
+            cm.card.kind.kind_name()
+        ))
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(Color::Yellow));
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(3),
+            Constraint::Min(5),
+            Constraint::Length(2),
+        ])
+        .split(inner);
+
+    let mut header_lines = vec![
+        Line::styled(
+            cm.card.title.as_str(),
+            Style::default()
+                .fg(Color::White)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Line::raw(cm.card.prompt.as_str()),
+    ];
+    if !cm.card.context_refs.is_empty() {
+        header_lines.push(Line::styled(
+            format!("Refs: {}", cm.card.context_refs.join(", ")),
+            Style::default().fg(Color::DarkGray),
+        ));
+    }
+    frame.render_widget(
+        Paragraph::new(header_lines).wrap(Wrap { trim: true }),
+        chunks[0],
+    );
+
+    match &cm.card.kind {
+        DecisionCardKind::Select {
+            options,
+            recommended,
+            multi,
+        } => {
+            let items: Vec<ListItem> = options
+                .iter()
+                .map(|opt| {
+                    let rec = if recommended.as_deref() == Some(opt.id.as_str()) {
+                        " *"
+                    } else {
+                        ""
+                    };
+                    let check = if *multi {
+                        if cm.multi_selected.iter().any(|id| id == &opt.id) {
+                            "[x] "
+                        } else {
+                            "[ ] "
+                        }
+                    } else {
+                        ""
+                    };
+                    ListItem::new(Line::raw(format!(
+                        " {check}{} ({}){rec}",
+                        opt.label, opt.id
+                    )))
+                })
+                .collect();
+            let mut ls = ListState::default();
+            if !options.is_empty() {
+                ls.select(Some(cm.selected_idx.min(options.len() - 1)));
+            }
+            let list = List::new(items)
+                .block(
+                    Block::default()
+                        .title(if *multi {
+                            " Options (Space: toggle · Enter: submit) "
+                        } else {
+                            " Options (↑/↓ · Enter: submit) "
+                        })
+                        .borders(Borders::ALL)
+                        .border_style(Style::default().fg(Color::Cyan)),
+                )
+                .highlight_style(
+                    Style::default()
+                        .bg(Color::Blue)
+                        .fg(Color::White)
+                        .add_modifier(Modifier::BOLD),
+                );
+            frame.render_stateful_widget(list, chunks[1], &mut ls);
+        }
+        DecisionCardKind::Confirm {
+            confirm_label,
+            cancel_label,
+            ..
+        } => {
+            let yes_txt = confirm_label.as_deref().unwrap_or("Yes");
+            let no_txt = cancel_label.as_deref().unwrap_or("No");
+            let yes_style = if cm.confirm_value {
+                Style::default()
+                    .bg(Color::Green)
+                    .fg(Color::Black)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(Color::Gray)
+            };
+            let no_style = if !cm.confirm_value {
+                Style::default()
+                    .bg(Color::Red)
+                    .fg(Color::White)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(Color::Gray)
+            };
+            let line = Line::from(vec![
+                Span::raw("  "),
+                Span::styled(format!(" [ {yes_txt} ] "), yes_style),
+                Span::raw("    "),
+                Span::styled(format!(" [ {no_txt} ] "), no_style),
+            ]);
+            frame.render_widget(
+                Paragraph::new(vec![Line::default(), line]).block(
+                    Block::default()
+                        .title(" Confirm (←/→ / y / n · Enter: submit) ")
+                        .borders(Borders::ALL)
+                        .border_style(Style::default().fg(Color::Cyan)),
+                ),
+                chunks[1],
+            );
+        }
+        DecisionCardKind::Input {
+            placeholder,
+            max_len,
+            ..
+        } => {
+            let len = cm.input_text.chars().count();
+            let title = match max_len {
+                Some(max) => format!(" Input ({len}/{max}) "),
+                None => format!(" Input ({len}) "),
+            };
+            let display = if cm.input_text.is_empty() {
+                Span::styled(
+                    placeholder.as_deref().unwrap_or("Type response..."),
+                    Style::default().fg(Color::DarkGray),
+                )
+            } else {
+                Span::raw(cm.input_text.as_str())
+            };
+            frame.render_widget(
+                Paragraph::new(Line::from(vec![Span::raw(" "), display])).block(
+                    Block::default()
+                        .title(title)
+                        .borders(Borders::ALL)
+                        .border_style(Style::default().fg(Color::Cyan)),
+                ),
+                chunks[1],
+            );
+        }
+        DecisionCardKind::Editor { language_hint, .. } => {
+            let lang = language_hint.as_deref().unwrap_or("text");
+            let lines: Vec<Line> = cm
+                .editor
+                .lines
+                .iter()
+                .map(|l| Line::raw(l.as_str()))
+                .collect();
+            frame.render_widget(
+                Paragraph::new(lines).wrap(Wrap { trim: false }).block(
+                    Block::default()
+                        .title(format!(" Editor ({lang}) — Ctrl-S: submit "))
+                        .borders(Borders::ALL)
+                        .border_style(Style::default().fg(Color::Cyan)),
+                ),
+                chunks[1],
+            );
+        }
+    }
+
+    let footer = if let Some(err) = cm.error.as_deref() {
+        Line::styled(
+            err,
+            Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+        )
+    } else {
+        Line::styled(
+            "Enter / Ctrl-S: submit · Ctrl-D: dismiss · Esc: cancel",
+            Style::default().fg(Color::DarkGray),
+        )
+    };
+    frame.render_widget(Paragraph::new(footer).wrap(Wrap { trim: true }), chunks[2]);
 }
 
 #[allow(clippy::too_many_arguments)]

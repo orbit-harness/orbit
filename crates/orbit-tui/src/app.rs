@@ -8,10 +8,15 @@ use orbit_core::v4::{
     DecideRequest, HandoffRequest, ReleaseRequest, build_pickup_prompt, is_protected_path,
     resolve_stage_file,
 };
+use orbit_core::v5::schema::{CardStatus, DecisionCard, DecisionCardKind, TaskStateV5};
 use ratatui::crossterm::event::{
     KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind,
 };
+use serde_json::Value;
 
+use crate::v5_adapter::{
+    CardAnswerAction, compute_watch_signature, is_v5_repo, load_v5_task_detail,
+};
 use crate::views::diff::{DiffState, workspace_path_for};
 use crate::views::files::{FilesState, GrepHit, fuzzy_filter_files, grep_workspace};
 
@@ -228,6 +233,18 @@ pub enum ComposerField {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnswerCardModal {
+    pub task_id: String,
+    pub card: DecisionCard,
+    pub selected_idx: usize,
+    pub multi_selected: Vec<String>,
+    pub confirm_value: bool,
+    pub input_text: String,
+    pub editor: TextComposer,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ModalState {
     Handoff {
         task: String,
@@ -275,6 +292,7 @@ pub enum ModalState {
     Help {
         scroll: u16,
     },
+    AnswerCard(Box<AnswerCardModal>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -327,6 +345,7 @@ pub enum AppAction {
     RunHandoff(HandoffRequest),
     RunDecide(DecideRequest),
     RunRelease(ReleaseRequest),
+    RunAnswerCard(CardAnswerAction),
     CopyOsc52(String),
     OpenExternalEditor(PathBuf),
     Quit,
@@ -342,6 +361,8 @@ pub struct PaletteItem {
 pub struct AppState {
     pub root: PathBuf,
     pub status: GlobalStatus,
+    pub v5_active: bool,
+    pub selected_v5_task: Option<TaskStateV5>,
     pub selected_task: Option<String>,
     pub open_tabs: Vec<String>,
     pub active_mode: ViewMode,
@@ -387,9 +408,12 @@ impl AppState {
             CasBadge::Ok
         };
         let rail_visible = terminal_size.0 >= 72;
+        let v5_active = is_v5_repo(&root);
         let mut app = Self {
             root,
             status,
+            v5_active,
+            selected_v5_task: None,
             selected_task: None,
             open_tabs: Vec::new(),
             active_mode: ViewMode::Board,
@@ -658,11 +682,13 @@ impl AppState {
 
     pub fn reload_active_doc(&mut self) {
         let Some(tid) = self.selected_task.clone() else {
+            self.selected_v5_task = None;
             self.doc_path = None;
             self.doc_content =
                 "# No Orbit tasks found\n\nRun `coord.py init-task` to create one.\n".to_string();
             return;
         };
+        self.selected_v5_task = load_v5_task_detail(&self.root, &tid);
         let path = match &self.active_doc {
             BoardDocKind::State => self.root.join(format!(".orbit/tasks/{tid}/state.md")),
             BoardDocKind::Stage(p) => p.clone(),
@@ -790,6 +816,11 @@ impl AppState {
                 hint: "S".into(),
             },
             PaletteItem {
+                id: "act:answer_card".into(),
+                label: "Answer pending Decision Card".into(),
+                hint: "a".into(),
+            },
+            PaletteItem {
                 id: "act:copy".into(),
                 label: "Copy pickup prompt (OSC 52)".into(),
                 hint: "p".into(),
@@ -900,7 +931,7 @@ impl AppState {
                 if !self.focused {
                     return Vec::new();
                 }
-                let sig = orbit_core::v4::compute_signature(&self.root);
+                let sig = compute_watch_signature(&self.root);
                 if !self.last_watch_sig.is_empty() && sig != self.last_watch_sig {
                     self.last_watch_sig = sig;
                     return vec![AppAction::FetchStatus];
@@ -916,6 +947,7 @@ impl AppState {
             }
             AppEvent::RefreshDone(Ok(fresh)) => {
                 self.status = fresh;
+                self.v5_active = is_v5_repo(&self.root);
                 if self.selected_task.is_none()
                     || !self
                         .status
@@ -1019,6 +1051,9 @@ impl AppState {
                 | ModalState::Decide { error, .. }
                 | ModalState::SetState { error, .. } => {
                     *error = Some(msg.to_string());
+                }
+                ModalState::AnswerCard(card_modal) => {
+                    card_modal.error = Some(msg.to_string());
                 }
                 ModalState::ConfirmRelease { .. } => {
                     self.modal = None;
@@ -1329,6 +1364,10 @@ impl AppState {
                 self.open_set_state_modal();
                 Vec::new()
             }
+            KeyCode::Char('a') => {
+                self.open_answer_card_modal();
+                Vec::new()
+            }
             KeyCode::Char('x') => {
                 self.open_release_modal();
                 Vec::new()
@@ -1617,6 +1656,70 @@ impl AppState {
             ToastLevel::Info,
             "No active claim selected (press C to expand claims)",
         );
+    }
+
+    pub fn open_answer_card_modal(&mut self) {
+        if self.readonly {
+            self.set_toast(
+                ToastLevel::Warn,
+                "orbit: --readonly mode blocks answering decision cards",
+            );
+            return;
+        }
+        let Some(v5) = self.selected_v5_task.as_ref() else {
+            self.set_toast(
+                ToastLevel::Info,
+                "No pending decision cards (v5 task required)",
+            );
+            return;
+        };
+        let Some(card) = v5
+            .cards
+            .iter()
+            .find(|c| c.status == CardStatus::Pending)
+            .cloned()
+        else {
+            self.set_toast(ToastLevel::Info, "No pending decision cards on this task");
+            return;
+        };
+        let mut selected_idx = 0usize;
+        let mut confirm_value = true;
+        let mut input_text = String::new();
+        let mut editor = TextComposer::new("");
+
+        match &card.kind {
+            DecisionCardKind::Select {
+                options,
+                recommended,
+                ..
+            } => {
+                if let Some(rec) = recommended
+                    && let Some(pos) = options.iter().position(|o| &o.id == rec)
+                {
+                    selected_idx = pos;
+                }
+            }
+            DecisionCardKind::Confirm { default, .. } => {
+                confirm_value = default.unwrap_or(true);
+            }
+            DecisionCardKind::Input { default, .. } => {
+                input_text = default.clone().unwrap_or_default();
+            }
+            DecisionCardKind::Editor { initial_text, .. } => {
+                editor = TextComposer::new(initial_text);
+            }
+        }
+
+        self.modal = Some(ModalState::AnswerCard(Box::new(AnswerCardModal {
+            task_id: v5.task_id.clone(),
+            card,
+            selected_idx,
+            multi_selected: Vec::new(),
+            confirm_value,
+            input_text,
+            editor,
+            error: None,
+        })));
     }
 
     fn reduce_modal_key(&mut self, key: KeyEvent) -> Vec<AppAction> {
@@ -2072,6 +2175,173 @@ impl AppState {
                 });
                 Vec::new()
             }
+            ModalState::AnswerCard(mut cm) => {
+                if key.code == KeyCode::Esc {
+                    return Vec::new();
+                }
+                if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('d') {
+                    let action = CardAnswerAction {
+                        task_id: cm.task_id.clone(),
+                        card_id: cm.card.id.clone(),
+                        actor: "solo/orbit-tui".to_string(),
+                        status: CardStatus::Dismissed,
+                        value: Value::Null,
+                        note: Some("dismissed via orbit-tui".to_string()),
+                    };
+                    self.modal = Some(ModalState::AnswerCard(cm));
+                    return vec![AppAction::RunAnswerCard(action)];
+                }
+
+                let ctrl_s =
+                    key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('s');
+
+                match &cm.card.kind {
+                    DecisionCardKind::Select { options, multi, .. } => {
+                        let opt_len = options.len();
+                        let is_multi = *multi;
+                        if ctrl_s || key.code == KeyCode::Enter {
+                            if is_multi {
+                                if cm.multi_selected.is_empty() {
+                                    if let Some(opt) = options.get(cm.selected_idx) {
+                                        cm.multi_selected.push(opt.id.clone());
+                                    } else {
+                                        cm.error = Some("select at least one option".to_string());
+                                        self.modal = Some(ModalState::AnswerCard(cm));
+                                        return Vec::new();
+                                    }
+                                }
+                                let val = Value::Array(
+                                    cm.multi_selected
+                                        .iter()
+                                        .cloned()
+                                        .map(Value::String)
+                                        .collect(),
+                                );
+                                let action = CardAnswerAction {
+                                    task_id: cm.task_id.clone(),
+                                    card_id: cm.card.id.clone(),
+                                    actor: "solo/orbit-tui".to_string(),
+                                    status: CardStatus::Answered,
+                                    value: val,
+                                    note: None,
+                                };
+                                self.modal = Some(ModalState::AnswerCard(cm));
+                                return vec![AppAction::RunAnswerCard(action)];
+                            } else if let Some(opt) = options.get(cm.selected_idx) {
+                                let action = CardAnswerAction {
+                                    task_id: cm.task_id.clone(),
+                                    card_id: cm.card.id.clone(),
+                                    actor: "solo/orbit-tui".to_string(),
+                                    status: CardStatus::Answered,
+                                    value: Value::String(opt.id.clone()),
+                                    note: None,
+                                };
+                                self.modal = Some(ModalState::AnswerCard(cm));
+                                return vec![AppAction::RunAnswerCard(action)];
+                            }
+                        } else {
+                            cm.error = None;
+                            match key.code {
+                                KeyCode::Char('j') | KeyCode::Down if opt_len > 0 => {
+                                    cm.selected_idx = (cm.selected_idx + 1).min(opt_len - 1);
+                                }
+                                KeyCode::Char('k') | KeyCode::Up => {
+                                    cm.selected_idx = cm.selected_idx.saturating_sub(1);
+                                }
+                                KeyCode::Char(' ') if is_multi => {
+                                    if let Some(opt) = options.get(cm.selected_idx) {
+                                        if let Some(pos) =
+                                            cm.multi_selected.iter().position(|id| id == &opt.id)
+                                        {
+                                            cm.multi_selected.remove(pos);
+                                        } else {
+                                            cm.multi_selected.push(opt.id.clone());
+                                        }
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    DecisionCardKind::Confirm { .. } => {
+                        if ctrl_s || key.code == KeyCode::Enter {
+                            let action = CardAnswerAction {
+                                task_id: cm.task_id.clone(),
+                                card_id: cm.card.id.clone(),
+                                actor: "solo/orbit-tui".to_string(),
+                                status: CardStatus::Answered,
+                                value: Value::Bool(cm.confirm_value),
+                                note: None,
+                            };
+                            self.modal = Some(ModalState::AnswerCard(cm));
+                            return vec![AppAction::RunAnswerCard(action)];
+                        }
+                        cm.error = None;
+                        match key.code {
+                            KeyCode::Left | KeyCode::Right | KeyCode::Tab | KeyCode::Char(' ') => {
+                                cm.confirm_value = !cm.confirm_value;
+                            }
+                            KeyCode::Char('y') | KeyCode::Char('Y') => cm.confirm_value = true,
+                            KeyCode::Char('n') | KeyCode::Char('N') => cm.confirm_value = false,
+                            _ => {}
+                        }
+                    }
+                    DecisionCardKind::Input { max_len, .. } => {
+                        let limit = *max_len;
+                        if ctrl_s || key.code == KeyCode::Enter {
+                            let len = cm.input_text.chars().count();
+                            if let Some(max) = limit
+                                && len > max
+                            {
+                                cm.error =
+                                    Some(format!("input exceeds max_len {max} ({len}/{max})"));
+                            } else {
+                                let action = CardAnswerAction {
+                                    task_id: cm.task_id.clone(),
+                                    card_id: cm.card.id.clone(),
+                                    actor: "solo/orbit-tui".to_string(),
+                                    status: CardStatus::Answered,
+                                    value: Value::String(cm.input_text.clone()),
+                                    note: None,
+                                };
+                                self.modal = Some(ModalState::AnswerCard(cm));
+                                return vec![AppAction::RunAnswerCard(action)];
+                            }
+                        } else {
+                            cm.error = None;
+                            match key.code {
+                                KeyCode::Backspace => {
+                                    cm.input_text.pop();
+                                }
+                                KeyCode::Char(c)
+                                    if !key.modifiers.contains(KeyModifiers::CONTROL) =>
+                                {
+                                    cm.input_text.push(c);
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    DecisionCardKind::Editor { .. } => {
+                        if ctrl_s {
+                            let action = CardAnswerAction {
+                                task_id: cm.task_id.clone(),
+                                card_id: cm.card.id.clone(),
+                                actor: "solo/orbit-tui".to_string(),
+                                status: CardStatus::Answered,
+                                value: Value::String(cm.editor.lines.join("\n")),
+                                note: None,
+                            };
+                            self.modal = Some(ModalState::AnswerCard(cm));
+                            return vec![AppAction::RunAnswerCard(action)];
+                        }
+                        cm.error = None;
+                        cm.editor.handle_key(key);
+                    }
+                }
+                self.modal = Some(ModalState::AnswerCard(cm));
+                Vec::new()
+            }
         }
     }
 
@@ -2091,6 +2361,10 @@ impl AppState {
             }
             "act:state" => {
                 self.open_set_state_modal();
+                Vec::new()
+            }
+            "act:answer_card" => {
+                self.open_answer_card_modal();
                 Vec::new()
             }
             "act:copy" => self.trigger_copy_pickup(),

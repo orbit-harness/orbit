@@ -14,6 +14,7 @@ nucleo-matcher.workspace = true
 orbit-core = { path = "../orbit-core" }
 pulldown-cmark.workspace = true
 ratatui.workspace = true
+serde_json.workspace = true
 similar.workspace = true
 syntect.workspace = true
 tokio.workspace = true

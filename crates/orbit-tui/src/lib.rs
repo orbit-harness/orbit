@@ -9,6 +9,7 @@ pub mod highlight;
 pub mod popup;
 pub mod runtime;
 pub mod terminal;
+pub mod v5_adapter;
 pub mod views;
 
 use std::path::PathBuf;

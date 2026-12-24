@@ -3,13 +3,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use orbit_core::OrbitError;
-use orbit_core::v4::{CoordBridge, read_global_status};
 use ratatui::crossterm::event::{self, Event};
 use tokio::sync::mpsc;
 
 use crate::TuiOptions;
-use crate::app::{AppAction, AppEvent, AppState, MutationOutcome, ToastLevel};
+use crate::app::{AppAction, AppEvent, AppState, ToastLevel};
 use crate::terminal::{TerminalGuard, write_osc52};
+use crate::v5_adapter::{
+    compute_watch_signature, execute_answer_card, execute_decide, execute_handoff, execute_release,
+    load_status_auto,
+};
 use crate::views;
 
 pub fn run_app(opts: TuiOptions) -> Result<(), OrbitError> {
@@ -21,7 +24,7 @@ pub fn run_app(opts: TuiOptions) -> Result<(), OrbitError> {
 }
 
 async fn run_async(opts: TuiOptions) -> Result<(), OrbitError> {
-    let initial_status = read_global_status(&opts.root, true, false)?;
+    let initial_status = load_status_auto(&opts.root)?;
     let ascii = std::env::var("ORBIT_ASCII").ok().as_deref() == Some("1");
     let mut guard = TerminalGuard::enter(opts.inline)?;
     let size = guard.terminal.size()?;
@@ -34,7 +37,7 @@ async fn run_async(opts: TuiOptions) -> Result<(), OrbitError> {
         ascii,
         (size.width, size.height),
     );
-    state.last_watch_sig = orbit_core::v4::compute_signature(&opts.root);
+    state.last_watch_sig = compute_watch_signature(&opts.root);
 
     let (tx, mut rx) = mpsc::unbounded_channel::<AppEvent>();
     let input_paused = Arc::new(AtomicBool::new(false));
@@ -109,7 +112,7 @@ async fn run_async(opts: TuiOptions) -> Result<(), OrbitError> {
                         let root = opts.root.clone();
                         let tx_ref = tx.clone();
                         tokio::task::spawn_blocking(move || {
-                            let res = read_global_status(&root, true, false).map_err(|e| e.message);
+                            let res = load_status_auto(&root).map_err(|e| e.message);
                             let _ = tx_ref.send(AppEvent::RefreshDone(res));
                         });
                     }
@@ -118,21 +121,7 @@ async fn run_async(opts: TuiOptions) -> Result<(), OrbitError> {
                     let root = opts.root.clone();
                     let tx_mut = tx.clone();
                     tokio::task::spawn_blocking(move || {
-                        let bridge = CoordBridge::new(root, 2.0);
-                        let outcome = match bridge.handoff(&req) {
-                            Ok(_) => MutationOutcome {
-                                ok: true,
-                                exit_code: 0,
-                                label: "handoff".into(),
-                                message: format!("Recorded handoff on {}", req.task),
-                            },
-                            Err(e) => MutationOutcome {
-                                ok: false,
-                                exit_code: e.code,
-                                label: "handoff".into(),
-                                message: e.message,
-                            },
-                        };
+                        let outcome = execute_handoff(&root, &req);
                         let _ = tx_mut.send(AppEvent::MutationDone(outcome));
                     });
                 }
@@ -140,21 +129,7 @@ async fn run_async(opts: TuiOptions) -> Result<(), OrbitError> {
                     let root = opts.root.clone();
                     let tx_mut = tx.clone();
                     tokio::task::spawn_blocking(move || {
-                        let bridge = CoordBridge::new(root, 2.0);
-                        let outcome = match bridge.decide(&req) {
-                            Ok(_) => MutationOutcome {
-                                ok: true,
-                                exit_code: 0,
-                                label: "decide".into(),
-                                message: format!("Recorded decision on {}", req.task),
-                            },
-                            Err(e) => MutationOutcome {
-                                ok: false,
-                                exit_code: e.code,
-                                label: "decide".into(),
-                                message: e.message,
-                            },
-                        };
+                        let outcome = execute_decide(&root, &req);
                         let _ = tx_mut.send(AppEvent::MutationDone(outcome));
                     });
                 }
@@ -162,21 +137,15 @@ async fn run_async(opts: TuiOptions) -> Result<(), OrbitError> {
                     let root = opts.root.clone();
                     let tx_mut = tx.clone();
                     tokio::task::spawn_blocking(move || {
-                        let bridge = CoordBridge::new(root, 2.0);
-                        let outcome = match bridge.release(&req) {
-                            Ok(_) => MutationOutcome {
-                                ok: true,
-                                exit_code: 0,
-                                label: "release".into(),
-                                message: format!("Released claim on {}", req.task),
-                            },
-                            Err(e) => MutationOutcome {
-                                ok: false,
-                                exit_code: e.code,
-                                label: "release".into(),
-                                message: e.message,
-                            },
-                        };
+                        let outcome = execute_release(&root, &req);
+                        let _ = tx_mut.send(AppEvent::MutationDone(outcome));
+                    });
+                }
+                AppAction::RunAnswerCard(req) => {
+                    let root = opts.root.clone();
+                    let tx_mut = tx.clone();
+                    tokio::task::spawn_blocking(move || {
+                        let outcome = execute_answer_card(&root, &req);
                         let _ = tx_mut.send(AppEvent::MutationDone(outcome));
                     });
                 }

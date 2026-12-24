@@ -948,6 +948,7 @@ dependencies = [
  "orbit-core",
  "pulldown-cmark",
  "ratatui",
+ "serde_json",
  "similar",
  "syntect",
  "tokio",
