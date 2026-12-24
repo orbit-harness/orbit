@@ -3,11 +3,16 @@ mod power;
 mod v5_detect;
 
 use std::fs;
-use std::io::{self, Read};
+use std::io::{self, BufRead, IsTerminal, Read, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand, ValueEnum};
+use orbit_core::bundle::{EMBEDDED_SKILLS, SUPPORTED_HARNESSES, skills_for_profile};
+use orbit_core::install::{
+    InitRepoRequest, InstallGlobalRequest, OrbitGlobalPaths, UpdateGlobalRequest, detect_harnesses,
+    init_repo, install_global, normalize_harnesses, normalize_skills, update_global,
+};
 use orbit_core::storage::{
     AcquireClaimRequest, AnswerCardRequest, CreateTaskRequest, DecisionV5Request, HandoffV5Request,
     JsonlDirStorage, OpenCardRequest, OpenMode, ReleaseClaimRequest, SetStateV5Request, Storage,
@@ -370,6 +375,93 @@ enum Commands {
         popup: bool,
         #[arg(long)]
         inline: bool,
+    },
+    /// Install Orbit globally (`~/.local/bin/orbit`, `~/.config/orbit/`, harnesses & opt-in skills)
+    Install {
+        /// Install globally into user home (respects ORBIT_HOME / ORBIT_CONFIG_DIR)
+        #[arg(long)]
+        global: bool,
+        /// Force interactive guided module picker (also auto-enabled on TTY when no flags given)
+        #[arg(long, conflicts_with = "yes")]
+        interactive: bool,
+        /// Accept detected defaults without prompting
+        #[arg(long, conflicts_with = "interactive")]
+        yes: bool,
+        /// Skill preset profile: core | full | minimal
+        #[arg(long, default_value = "core")]
+        profile: String,
+        /// Comma-separated harnesses (pi,antigravity,codex,claude-code)
+        #[arg(long = "harnesses")]
+        harnesses: Vec<String>,
+        /// Comma-separated skills to install globally
+        #[arg(long = "skills")]
+        skills: Vec<String>,
+        /// Install ~28-word conditional global router activating only when ORBIT.md exists
+        #[arg(long)]
+        global_router: bool,
+        /// Write optional tmux display-popup helper snippet (`~/.config/orbit/tmux-popup.conf`)
+        #[arg(long)]
+        tui_popup: bool,
+        /// Disable disposable local SQLite search index in global settings
+        #[arg(long)]
+        no_local_index: bool,
+        /// Override destination bin directory (defaults to ~/.local/bin)
+        #[arg(long)]
+        bin_dir: Option<PathBuf>,
+        /// Preview install actions without modifying any files
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
+        format: OutputFormat,
+    },
+    /// 1-second per-repo Orbit data-root init (worktree & non-Git aware, optional --vendor fallback)
+    Init {
+        /// Comma-separated harnesses (defaults to global settings or auto-detected)
+        #[arg(long = "harnesses")]
+        harnesses: Vec<String>,
+        /// Skill preset recorded in install-manifest.json: core | full | minimal
+        #[arg(long, default_value = "core")]
+        profile: String,
+        /// Bundle standalone Python `.orbit/tools/coord.py` + `coord_lib/` fallback
+        #[arg(long)]
+        vendor: bool,
+        /// Overwrite existing ORBIT.md / template scaffolds
+        #[arg(long)]
+        force: bool,
+        /// Preview init actions without modifying files
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
+        format: OutputFormat,
+    },
+    /// Verify SHA256SUMS and update global Orbit binary + skills once for all repos
+    Update {
+        /// Verify checksums and display CHANGELOG delta without modifying files
+        #[arg(long, conflicts_with = "apply")]
+        dry_run: bool,
+        /// Apply verified update atomically
+        #[arg(long, conflicts_with = "dry_run")]
+        apply: bool,
+        /// Local staging/release directory containing binary, SHA256SUMS, and optional CHANGELOG.md
+        #[arg(long)]
+        source_dir: PathBuf,
+        /// Explicit path to SHA256SUMS (defaults to `<source-dir>/SHA256SUMS`)
+        #[arg(long)]
+        checksums: Option<PathBuf>,
+        /// Explicit path to CHANGELOG.md (defaults to `<source-dir>/CHANGELOG.md`)
+        #[arg(long)]
+        changelog: Option<PathBuf>,
+        /// Binary filename inside source_dir & SHA256SUMS (defaults to `orbit` / `orbit.exe`)
+        #[arg(long)]
+        binary_name: Option<String>,
+        /// Target version label recorded in global settings.json
+        #[arg(long, default_value = env!("CARGO_PKG_VERSION"))]
+        target_version: String,
+        /// Override destination bin directory (defaults to ~/.local/bin)
+        #[arg(long)]
+        bin_dir: Option<PathBuf>,
+        #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
+        format: OutputFormat,
     },
 }
 
@@ -1559,84 +1651,7 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
         }
         Commands::Daemon { action } => {
             let root = resolve_root(cli.root.as_deref(), None)?;
-            match action {
-                DaemonCommands::Tick { format } => {
-                    let rt = tokio::runtime::Builder::new_multi_thread()
-                        .enable_all()
-                        .build()
-                        .map_err(|e| OrbitError::invalid(format!("build tokio runtime: {e}")))?;
-                    let cfg = orbitd::LaneConfig::new(&root).with_timeout_secs(cli.timeout);
-                    let report = rt.block_on(orbitd::run_tick(&cfg))?;
-                    match format {
-                        OutputFormat::Json => print_json(&report)?,
-                        OutputFormat::Text => {
-                            println!(
-                                "orbitd tick: skipped_untrusted={} recovered_stranded={} outcomes={}",
-                                report.skipped_untrusted,
-                                report.recovered_stranded.len(),
-                                report.lane_outcomes.len()
-                            );
-                            for o in &report.lane_outcomes {
-                                println!(
-                                    "  role={} task={} ticket={} transport={} status={} detail={}",
-                                    o.role,
-                                    o.task_id,
-                                    o.ticket_id,
-                                    o.transport,
-                                    o.status.as_str(),
-                                    o.detail
-                                );
-                            }
-                        }
-                    }
-                }
-                DaemonCommands::Start {
-                    poll_ms,
-                    max_ticks,
-                    format,
-                } => {
-                    let rt = tokio::runtime::Builder::new_multi_thread()
-                        .enable_all()
-                        .build()
-                        .map_err(|e| OrbitError::invalid(format!("build tokio runtime: {e}")))?;
-                    let reports =
-                        rt.block_on(orbitd::run_daemon_loop(orbitd::DaemonLoopOptions {
-                            root,
-                            poll_ms,
-                            max_ticks,
-                            timeout_secs: cli.timeout,
-                            trust_file: None,
-                        }))?;
-                    match format {
-                        OutputFormat::Json => print_json(&json!({
-                            "ticks": reports.len(),
-                            "reports": reports,
-                        }))?,
-                        OutputFormat::Text => {
-                            println!("orbitd stopped cleanly after {} tick(s)", reports.len());
-                        }
-                    }
-                }
-                DaemonCommands::Status { format } => {
-                    let st = orbitd::daemon_status(&root)?;
-                    match format {
-                        OutputFormat::Json => print_json(&st)?,
-                        OutputFormat::Text => {
-                            println!(
-                                "orbitd: running={} liveness={} total_effects={}",
-                                st.running, st.liveness, st.total_effects
-                            );
-                            for (role, count) in &st.pending_inbox_by_role {
-                                println!("  inbox[{role}]: {count} pending");
-                            }
-                        }
-                    }
-                }
-                DaemonCommands::Stop => {
-                    let res = orbitd::stop_daemon(&root)?;
-                    print_json(&res)?;
-                }
-            }
+            handle_daemon_command(&root, action, cli.timeout)?;
             Ok(0)
         }
         Commands::Run {
@@ -1676,13 +1691,7 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
             )?;
 
             let exit_code = if parsed_transport == TransportKind::OrbitPty {
-                let mut pty = orbitd::PtySession::spawn(program, args, &root)?;
-                let code = pty.wait_exit()?;
-                let out = pty.transcript();
-                if !out.is_empty() {
-                    print!("{out}");
-                }
-                code
+                run_pty_session(program, args, &root)?
             } else {
                 let status = std::process::Command::new(program)
                     .args(args)
@@ -1713,16 +1722,432 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
             inline,
         } => {
             let root = resolve_root(cli.root.as_deref(), None)?;
-            orbit_tui::run(orbit_tui::TuiOptions {
-                root,
-                task,
-                readonly,
-                popup,
-                inline,
+            handle_tui_command(root, task, readonly, popup, inline)?;
+            Ok(0)
+        }
+        Commands::Install {
+            global,
+            interactive,
+            yes,
+            profile,
+            harnesses,
+            skills,
+            global_router,
+            tui_popup,
+            no_local_index,
+            bin_dir,
+            dry_run,
+            format,
+        } => {
+            if !global {
+                return Err(OrbitError::invalid(
+                    "pass `--global` for global install (or run `orbit init` for per-repo setup)",
+                ));
+            }
+            let paths = OrbitGlobalPaths::resolve(bin_dir.as_deref());
+            let mut chosen_harnesses = if harnesses.is_empty() {
+                detect_harnesses(&paths.home_dir)
+            } else {
+                normalize_harnesses(&harnesses)?
+            };
+            let mut chosen_skills = if skills.is_empty() {
+                skills_for_profile(&profile)
+            } else {
+                normalize_skills(&skills)?
+            };
+            let mut chosen_global_router = global_router;
+            let mut chosen_tui_popup = tui_popup;
+            let mut chosen_local_index = !no_local_index;
+
+            let auto_interactive = !yes
+                && harnesses.is_empty()
+                && skills.is_empty()
+                && io::stdin().is_terminal()
+                && io::stdout().is_terminal();
+            if interactive || auto_interactive {
+                let guided = prompt_guided_install(
+                    &chosen_harnesses,
+                    &chosen_skills,
+                    chosen_tui_popup,
+                    chosen_global_router,
+                    chosen_local_index,
+                )?;
+                chosen_harnesses = guided.harnesses;
+                chosen_skills = guided.skills;
+                chosen_tui_popup = guided.enable_tui_popup;
+                chosen_global_router = guided.enable_global_router;
+                chosen_local_index = guided.enable_local_index;
+            }
+
+            let binary_source = std::env::current_exe().ok();
+            let report = install_global(InstallGlobalRequest {
+                binary_source,
+                bin_dir,
+                harnesses: chosen_harnesses,
+                skills: chosen_skills,
+                enable_tui_popup: chosen_tui_popup,
+                enable_global_router: chosen_global_router,
+                enable_local_index: chosen_local_index,
+                orbit_version: env!("CARGO_PKG_VERSION").to_string(),
+                dry_run,
             })?;
+            match format {
+                OutputFormat::Json => print_json(&report)?,
+                OutputFormat::Text => {
+                    println!(
+                        "Orbit global install ({}): binary={}",
+                        if report.dry_run { "dry-run" } else { "applied" },
+                        report.binary_path
+                    );
+                    println!("  harnesses: {}", report.harnesses.join(", "));
+                    println!("  skills: {}", report.skills.join(", "));
+                    println!(
+                        "  modules: tui_popup={} global_router={} local_index={}",
+                        report.enable_tui_popup,
+                        report.enable_global_router,
+                        report.enable_local_index
+                    );
+                    if let Some(snippet) = &report.tmux_popup_snippet {
+                        println!("  tmux snippet: {snippet}");
+                    }
+                }
+            }
+            Ok(0)
+        }
+        Commands::Init {
+            harnesses,
+            profile,
+            vendor,
+            force,
+            dry_run,
+            format,
+        } => {
+            let target_dir = match cli.root {
+                Some(p) => p,
+                None => std::env::current_dir()?,
+            };
+            let report = init_repo(InitRepoRequest {
+                target_dir,
+                harnesses,
+                profile,
+                vendor,
+                force,
+                dry_run,
+                orbit_version: env!("CARGO_PKG_VERSION").to_string(),
+            })?;
+            match format {
+                OutputFormat::Json => print_json(&report)?,
+                OutputFormat::Text => {
+                    println!(
+                        "Orbit init ({}): root={} git={} worktree={} vendor={}",
+                        if report.dry_run { "dry-run" } else { "applied" },
+                        report.canonical_root,
+                        report.is_git_repo,
+                        report.is_linked_worktree,
+                        report.vendored
+                    );
+                    println!("  harnesses: {}", report.harnesses.join(", "));
+                    println!("  files: {}", report.created_or_updated.join(", "));
+                }
+            }
+            Ok(0)
+        }
+        Commands::Update {
+            dry_run,
+            apply,
+            source_dir,
+            checksums,
+            changelog,
+            binary_name,
+            target_version,
+            bin_dir,
+            format,
+        } => {
+            let do_apply = apply && !dry_run;
+            let bin_name = binary_name.unwrap_or_else(|| {
+                if cfg!(windows) {
+                    "orbit.exe".to_string()
+                } else {
+                    "orbit".to_string()
+                }
+            });
+            let report = update_global(UpdateGlobalRequest {
+                source_dir,
+                checksums_path: checksums,
+                changelog_path: changelog,
+                bin_dir,
+                binary_name: bin_name,
+                target_version,
+                apply: do_apply,
+            })?;
+            match format {
+                OutputFormat::Json => print_json(&report)?,
+                OutputFormat::Text => {
+                    println!(
+                        "Orbit update ({}): {} -> {} sha256={}",
+                        if report.applied { "applied" } else { "dry-run" },
+                        report.previous_version,
+                        report.target_version,
+                        &report.verified_sha256[..12]
+                    );
+                    if !report.changelog_delta.is_empty() {
+                        println!("\nNew changes:\n{}", report.changelog_delta);
+                    }
+                }
+            }
             Ok(0)
         }
     }
+}
+
+struct GuidedInstallSelection {
+    harnesses: Vec<String>,
+    skills: Vec<String>,
+    enable_tui_popup: bool,
+    enable_global_router: bool,
+    enable_local_index: bool,
+}
+
+fn prompt_line(reader: &mut dyn BufRead, prompt: &str) -> Result<String, OrbitError> {
+    let mut err = io::stderr();
+    write!(err, "{prompt}")?;
+    err.flush()?;
+    let mut line = String::new();
+    reader.read_line(&mut line)?;
+    Ok(line.trim().to_string())
+}
+
+fn prompt_yes_no(
+    reader: &mut dyn BufRead,
+    prompt: &str,
+    default: bool,
+) -> Result<bool, OrbitError> {
+    let suffix = if default { "[Y/n]" } else { "[y/N]" };
+    let raw = prompt_line(reader, &format!("{prompt} {suffix}: "))?;
+    match raw.to_ascii_lowercase().as_str() {
+        "" => Ok(default),
+        "y" | "yes" | "1" | "true" => Ok(true),
+        "n" | "no" | "0" | "false" => Ok(false),
+        _ => Ok(default),
+    }
+}
+
+fn prompt_guided_install(
+    default_harnesses: &[String],
+    default_skills: &[String],
+    default_tui_popup: bool,
+    default_global_router: bool,
+    default_local_index: bool,
+) -> Result<GuidedInstallSelection, OrbitError> {
+    let stdin = io::stdin();
+    let mut reader = io::BufReader::new(stdin.lock());
+    let mut err = io::stderr();
+    writeln!(err, "=== Orbit Guided Global Setup ===")?;
+    writeln!(
+        err,
+        "Supported harnesses: {}",
+        SUPPORTED_HARNESSES.join(", ")
+    )?;
+    let h_raw = prompt_line(
+        &mut reader,
+        &format!("1) Harnesses [{}]: ", default_harnesses.join(",")),
+    )?;
+    let harnesses = if h_raw.is_empty() {
+        default_harnesses.to_vec()
+    } else {
+        normalize_harnesses(&[h_raw])?
+    };
+
+    writeln!(err, "Available skills:")?;
+    for sk in EMBEDDED_SKILLS {
+        writeln!(err, "  - {:<18} [{}] {}", sk.name, sk.tier, sk.summary)?;
+    }
+    let s_raw = prompt_line(
+        &mut reader,
+        &format!("2) Skills [{}]: ", default_skills.join(",")),
+    )?;
+    let skills = if s_raw.is_empty() {
+        default_skills.to_vec()
+    } else {
+        normalize_skills(&[s_raw])?
+    };
+
+    let enable_tui_popup = prompt_yes_no(
+        &mut reader,
+        "3) Save tmux popup shortcut snippet (`orbit tui --popup`)?",
+        default_tui_popup,
+    )?;
+    let enable_global_router = prompt_yes_no(
+        &mut reader,
+        "4) Install ~28-word conditional global router (active only when ORBIT.md exists)?",
+        default_global_router,
+    )?;
+    let enable_local_index = prompt_yes_no(
+        &mut reader,
+        "5) Enable disposable local SQLite search index (~/.cache/orbit/index.sqlite)?",
+        default_local_index,
+    )?;
+
+    Ok(GuidedInstallSelection {
+        harnesses,
+        skills,
+        enable_tui_popup,
+        enable_global_router,
+        enable_local_index,
+    })
+}
+
+#[cfg(feature = "daemon")]
+fn handle_daemon_command(
+    root: &std::path::Path,
+    action: DaemonCommands,
+    timeout: f64,
+) -> Result<(), OrbitError> {
+    match action {
+        DaemonCommands::Tick { format } => {
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .map_err(|e| OrbitError::invalid(format!("build tokio runtime: {e}")))?;
+            let cfg = orbitd::LaneConfig::new(root).with_timeout_secs(timeout);
+            let report = rt.block_on(orbitd::run_tick(&cfg))?;
+            match format {
+                OutputFormat::Json => print_json(&report)?,
+                OutputFormat::Text => {
+                    println!(
+                        "orbitd tick: skipped_untrusted={} recovered_stranded={} outcomes={}",
+                        report.skipped_untrusted,
+                        report.recovered_stranded.len(),
+                        report.lane_outcomes.len()
+                    );
+                    for o in &report.lane_outcomes {
+                        println!(
+                            "  role={} task={} ticket={} transport={} status={} detail={}",
+                            o.role,
+                            o.task_id,
+                            o.ticket_id,
+                            o.transport,
+                            o.status.as_str(),
+                            o.detail
+                        );
+                    }
+                }
+            }
+        }
+        DaemonCommands::Start {
+            poll_ms,
+            max_ticks,
+            format,
+        } => {
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .map_err(|e| OrbitError::invalid(format!("build tokio runtime: {e}")))?;
+            let reports = rt.block_on(orbitd::run_daemon_loop(orbitd::DaemonLoopOptions {
+                root: root.to_path_buf(),
+                poll_ms,
+                max_ticks,
+                timeout_secs: timeout,
+                trust_file: None,
+            }))?;
+            match format {
+                OutputFormat::Json => print_json(&json!({
+                    "ticks": reports.len(),
+                    "reports": reports,
+                }))?,
+                OutputFormat::Text => {
+                    println!("orbitd stopped cleanly after {} tick(s)", reports.len());
+                }
+            }
+        }
+        DaemonCommands::Status { format } => {
+            let st = orbitd::daemon_status(root)?;
+            match format {
+                OutputFormat::Json => print_json(&st)?,
+                OutputFormat::Text => {
+                    println!(
+                        "orbitd: running={} liveness={} total_effects={}",
+                        st.running, st.liveness, st.total_effects
+                    );
+                    for (role, count) in &st.pending_inbox_by_role {
+                        println!("  inbox[{role}]: {count} pending");
+                    }
+                }
+            }
+        }
+        DaemonCommands::Stop => {
+            let res = orbitd::stop_daemon(root)?;
+            print_json(&res)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(feature = "daemon"))]
+fn handle_daemon_command(
+    _root: &std::path::Path,
+    _action: DaemonCommands,
+    _timeout: f64,
+) -> Result<(), OrbitError> {
+    Err(OrbitError::invalid(
+        "orbit-cli was compiled without the `daemon` feature; rebuild with `--features daemon`",
+    ))
+}
+
+#[cfg(feature = "daemon")]
+fn run_pty_session(
+    program: &str,
+    args: &[String],
+    root: &std::path::Path,
+) -> Result<i32, OrbitError> {
+    let mut pty = orbitd::PtySession::spawn(program, args, root)?;
+    let code = pty.wait_exit()?;
+    let out = pty.transcript();
+    if !out.is_empty() {
+        print!("{out}");
+    }
+    Ok(code)
+}
+
+#[cfg(not(feature = "daemon"))]
+fn run_pty_session(
+    _program: &str,
+    _args: &[String],
+    _root: &std::path::Path,
+) -> Result<i32, OrbitError> {
+    Err(OrbitError::invalid(
+        "orbit_pty requires the `daemon` feature; rebuild with `--features daemon` or use another transport",
+    ))
+}
+
+#[cfg(feature = "tui")]
+fn handle_tui_command(
+    root: PathBuf,
+    task: Option<String>,
+    readonly: bool,
+    popup: bool,
+    inline: bool,
+) -> Result<(), OrbitError> {
+    orbit_tui::run(orbit_tui::TuiOptions {
+        root,
+        task,
+        readonly,
+        popup,
+        inline,
+    })
+}
+
+#[cfg(not(feature = "tui"))]
+fn handle_tui_command(
+    _root: PathBuf,
+    _task: Option<String>,
+    _readonly: bool,
+    _popup: bool,
+    _inline: bool,
+) -> Result<(), OrbitError> {
+    Err(OrbitError::invalid(
+        "orbit-cli was compiled without the `tui` feature; rebuild with `--features tui`",
+    ))
 }
 
 #[cfg(feature = "index")]

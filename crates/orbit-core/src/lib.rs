@@ -6,8 +6,10 @@
 //! - Native read-only v4 reader with differential parity against `coord.py`,
 //!   paired with a thin `CoordBridge` for CAS-safe v4 mutations.
 
+pub mod bundle;
 pub mod error;
 pub mod guide;
+pub mod install;
 pub mod lock;
 pub mod model;
 pub mod root;

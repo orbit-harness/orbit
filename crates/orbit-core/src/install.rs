@@ -1,0 +1,972 @@
+//! Pure-Rust global install (`orbit install --global`), 1-second per-repo init
+//! (`orbit init [--vendor]`), declarative `.orbit/settings.json` skill scoping,
+//! and SHA-256 verified self-update (`orbit update --dry-run | --apply`).
+
+use std::collections::BTreeSet;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, json};
+
+use crate::OrbitError;
+use crate::bundle::{
+    AGY_TASK_OPENAI_YAML, AGY_TASK_SKILL_MD, EMBEDDED_SHARE_FILES, EMBEDDED_VENDOR_TOOLS,
+    GLOBAL_ROUTER_SNIPPET, ORBIT_TEMPLATE_MD, PI_TASK_PROMPT_MD, ROUTER_PROJECT_MD,
+    SHARED_TEMPLATE_MD, SUPPORTED_HARNESSES, TASKS_INDEX_TEMPLATE_MD, TMUX_POPUP_SNIPPET,
+    WORKFLOW_MD, find_skill, skills_for_profile,
+};
+use crate::root::validate_canonical_root;
+use crate::v4::reader::sha256_hex;
+use crate::v5::now_board_timestamp;
+use crate::v5::policy::TrustRegistry;
+
+const ROUTER_START: &str = "<!-- orbit:router:start -->";
+const ROUTER_END: &str = "<!-- orbit:router:end -->";
+const GLOBAL_ROUTER_START: &str = "<!-- orbit:global-router:start -->";
+const GLOBAL_ROUTER_END: &str = "<!-- orbit:global-router:end -->";
+const EXCLUDE_START: &str = "# orbit:exclude:start";
+const EXCLUDE_END: &str = "# orbit:exclude:end";
+
+#[derive(Debug, Clone)]
+pub struct OrbitGlobalPaths {
+    pub home_dir: PathBuf,
+    pub bin_dir: PathBuf,
+    pub config_dir: PathBuf,
+    pub share_dir: PathBuf,
+    pub settings_file: PathBuf,
+    pub repos_file: PathBuf,
+    pub trust_file: PathBuf,
+}
+
+impl OrbitGlobalPaths {
+    pub fn resolve(explicit_bin_dir: Option<&Path>) -> Self {
+        let home_dir = std::env::var_os("ORBIT_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .or_else(|| std::env::var_os("USERPROFILE"))
+                    .map(PathBuf::from)
+            })
+            .unwrap_or_else(|| PathBuf::from("."));
+
+        let config_dir = std::env::var_os("ORBIT_CONFIG_DIR")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home_dir.join(".config").join("orbit"));
+
+        let bin_dir = explicit_bin_dir
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| home_dir.join(".local").join("bin"));
+
+        let share_dir = config_dir.join("share");
+        let settings_file = config_dir.join("settings.json");
+        let repos_file = config_dir.join("repos.json");
+        let trust_file = std::env::var_os("ORBIT_TRUST_FILE")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| config_dir.join("trust.json"));
+
+        Self {
+            home_dir,
+            bin_dir,
+            config_dir,
+            share_dir,
+            settings_file,
+            repos_file,
+            trust_file,
+        }
+    }
+
+    pub fn installed_binary_path(&self) -> PathBuf {
+        let name = if cfg!(windows) { "orbit.exe" } else { "orbit" };
+        self.bin_dir.join(name)
+    }
+}
+
+/// Auto-detect which supported harnesses exist in `home_dir`.
+pub fn detect_harnesses(home_dir: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    if home_dir.join(".pi").exists() {
+        found.push("pi".to_string());
+    }
+    if home_dir.join(".gemini").exists() || home_dir.join(".agents").exists() {
+        found.push("antigravity".to_string());
+    }
+    if home_dir.join(".codex").exists() {
+        found.push("codex".to_string());
+    }
+    if home_dir.join(".claude").exists() {
+        found.push("claude-code".to_string());
+    }
+    if found.is_empty() {
+        found.push("pi".to_string());
+        found.push("antigravity".to_string());
+    }
+    found
+}
+
+pub fn normalize_harnesses(raw: &[String]) -> Result<Vec<String>, OrbitError> {
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+    for item in raw {
+        for part in item.split(',') {
+            let norm = match part.trim().to_ascii_lowercase().as_str() {
+                "" => continue,
+                "pi" => "pi",
+                "antigravity" | "agy" => "antigravity",
+                "codex" => "codex",
+                "claude-code" | "claude" => "claude-code",
+                other => {
+                    return Err(OrbitError::invalid(format!(
+                        "unsupported harness '{other}'; expected one of: {}",
+                        SUPPORTED_HARNESSES.join(", ")
+                    )));
+                }
+            };
+            if seen.insert(norm.to_string()) {
+                out.push(norm.to_string());
+            }
+        }
+    }
+    Ok(out)
+}
+
+pub fn normalize_skills(raw: &[String]) -> Result<Vec<String>, OrbitError> {
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+    for item in raw {
+        for part in item.split(',') {
+            let trimmed = part.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if find_skill(trimmed).is_none() {
+                return Err(OrbitError::invalid(format!(
+                    "unknown Orbit skill '{trimmed}'"
+                )));
+            }
+            if seen.insert(trimmed.to_string()) {
+                out.push(trimmed.to_string());
+            }
+        }
+    }
+    Ok(out)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GlobalSettingsV5 {
+    pub schema_version: u32,
+    pub orbit_version: String,
+    pub harnesses: Vec<String>,
+    pub skills: Vec<String>,
+    #[serde(default)]
+    pub enable_tui_popup: bool,
+    #[serde(default)]
+    pub enable_global_router: bool,
+    #[serde(default = "default_true")]
+    pub enable_local_index: bool,
+    pub updated_at: String,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RegisteredRepo {
+    pub root: String,
+    pub harnesses: Vec<String>,
+    pub vendored: bool,
+    pub initialized_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ReposRegistryV5 {
+    pub schema_version: u32,
+    #[serde(default)]
+    pub repos: Vec<RegisteredRepo>,
+}
+
+impl Default for ReposRegistryV5 {
+    fn default() -> Self {
+        Self {
+            schema_version: 1,
+            repos: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RepoSettingsV5 {
+    pub schema_version: u32,
+    /// Declarative overrides relative to global skills, e.g. `["-dream-reflect", "+fork-task"]`.
+    #[serde(default)]
+    pub skills: Vec<String>,
+    #[serde(default = "default_true")]
+    pub autoload: bool,
+}
+
+impl Default for RepoSettingsV5 {
+    fn default() -> Self {
+        Self {
+            schema_version: 1,
+            skills: Vec::new(),
+            autoload: true,
+        }
+    }
+}
+
+/// Resolve effective skill list by applying `.orbit/settings.json` overrides
+/// (`-skill` removes, `+skill` or `skill` adds, `autoload: false` starts from empty unless explicitly added).
+pub fn resolve_effective_skills(
+    global_skills: &[String],
+    repo_settings: &RepoSettingsV5,
+) -> Vec<String> {
+    let mut active: BTreeSet<String> = if repo_settings.autoload {
+        global_skills.iter().cloned().collect()
+    } else {
+        BTreeSet::new()
+    };
+    for rule in &repo_settings.skills {
+        let trimmed = rule.trim();
+        if let Some(rem) = trimmed.strip_prefix('-') {
+            active.remove(rem.trim());
+        } else if let Some(add) = trimmed.strip_prefix('+') {
+            let name = add.trim();
+            if !name.is_empty() {
+                active.insert(name.to_string());
+            }
+        } else if !trimmed.is_empty() {
+            active.insert(trimmed.to_string());
+        }
+    }
+    active.into_iter().collect()
+}
+
+#[derive(Debug, Clone)]
+pub struct InstallGlobalRequest {
+    pub binary_source: Option<PathBuf>,
+    pub bin_dir: Option<PathBuf>,
+    pub harnesses: Vec<String>,
+    pub skills: Vec<String>,
+    pub enable_tui_popup: bool,
+    pub enable_global_router: bool,
+    pub enable_local_index: bool,
+    pub orbit_version: String,
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InstallGlobalReport {
+    pub dry_run: bool,
+    pub home_dir: String,
+    pub binary_path: String,
+    pub config_dir: String,
+    pub harnesses: Vec<String>,
+    pub skills: Vec<String>,
+    pub enable_tui_popup: bool,
+    pub enable_global_router: bool,
+    pub enable_local_index: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tmux_popup_snippet: Option<String>,
+    pub written_paths: Vec<String>,
+}
+
+pub fn install_global(req: InstallGlobalRequest) -> Result<InstallGlobalReport, OrbitError> {
+    let paths = OrbitGlobalPaths::resolve(req.bin_dir.as_deref());
+    let harnesses = if req.harnesses.is_empty() {
+        detect_harnesses(&paths.home_dir)
+    } else {
+        normalize_harnesses(&req.harnesses)?
+    };
+    let skills = normalize_skills(&req.skills)?;
+    let bin_dest = paths.installed_binary_path();
+    let mut written_paths = Vec::new();
+
+    if let Some(src) = req.binary_source.as_deref()
+        && src.is_file()
+    {
+        if !req.dry_run {
+            copy_binary_atomic(src, &bin_dest)?;
+        }
+        written_paths.push(bin_dest.display().to_string());
+    }
+
+    // 1. Global share files (WORKFLOW.md, templates, harnesses.json, manifest.json)
+    for f in EMBEDDED_SHARE_FILES {
+        let dest = paths.share_dir.join(f.rel_path);
+        if !req.dry_run {
+            write_atomic_str(&dest, f.content)?;
+        }
+        written_paths.push(dest.display().to_string());
+    }
+
+    // 2. Global skills per selected harness (deduplicating shared `~/.agents/skills`)
+    let mut skill_roots: BTreeSet<PathBuf> = BTreeSet::new();
+    for h in &harnesses {
+        match h.as_str() {
+            "pi" => {
+                skill_roots.insert(paths.home_dir.join(".agents").join("skills"));
+                skill_roots.insert(paths.home_dir.join(".pi").join("agent").join("skills"));
+                let pi_prompt = paths
+                    .home_dir
+                    .join(".pi")
+                    .join("agent")
+                    .join("prompts")
+                    .join("task.md");
+                if !req.dry_run {
+                    write_atomic_str(&pi_prompt, PI_TASK_PROMPT_MD)?;
+                }
+                written_paths.push(pi_prompt.display().to_string());
+            }
+            "antigravity" | "codex" => {
+                let root = paths.home_dir.join(".agents").join("skills");
+                skill_roots.insert(root.clone());
+                let task_skill = root.join("task").join("SKILL.md");
+                let task_yaml = root.join("task").join("agents").join("openai.yaml");
+                if !req.dry_run {
+                    write_atomic_str(&task_skill, AGY_TASK_SKILL_MD)?;
+                    write_atomic_str(&task_yaml, AGY_TASK_OPENAI_YAML)?;
+                }
+                written_paths.push(task_skill.display().to_string());
+            }
+            "claude-code" => {
+                let root = paths.home_dir.join(".claude").join("skills");
+                skill_roots.insert(root.clone());
+                let task_skill = root.join("task").join("SKILL.md");
+                let task_yaml = root.join("task").join("agents").join("openai.yaml");
+                if !req.dry_run {
+                    write_atomic_str(&task_skill, AGY_TASK_SKILL_MD)?;
+                    write_atomic_str(&task_yaml, AGY_TASK_OPENAI_YAML)?;
+                }
+                written_paths.push(task_skill.display().to_string());
+            }
+            _ => {}
+        }
+    }
+
+    for skill_root in &skill_roots {
+        for skill_name in &skills {
+            if let Some(sk) = find_skill(skill_name) {
+                let md_path = skill_root.join(sk.name).join("SKILL.md");
+                let yaml_path = skill_root.join(sk.name).join("agents").join("openai.yaml");
+                if !req.dry_run {
+                    write_atomic_str(&md_path, sk.skill_md)?;
+                    write_atomic_str(&yaml_path, sk.openai_yaml)?;
+                }
+                written_paths.push(md_path.display().to_string());
+            }
+        }
+    }
+
+    // 3. Optional global conditional router (~28 words, active only when ORBIT.md exists)
+    if req.enable_global_router {
+        let global_agents = paths.home_dir.join(".agents").join("AGENTS.md");
+        if !req.dry_run {
+            upsert_marked_block(
+                &global_agents,
+                GLOBAL_ROUTER_START,
+                GLOBAL_ROUTER_END,
+                GLOBAL_ROUTER_SNIPPET,
+            )?;
+        }
+        written_paths.push(global_agents.display().to_string());
+    }
+
+    // 4. Optional tmux popup snippet saved under config dir
+    let tmux_popup_snippet = if req.enable_tui_popup {
+        let tmux_conf = paths.config_dir.join("tmux-popup.conf");
+        if !req.dry_run {
+            write_atomic_str(&tmux_conf, &format!("{TMUX_POPUP_SNIPPET}\n"))?;
+        }
+        written_paths.push(tmux_conf.display().to_string());
+        Some(TMUX_POPUP_SNIPPET.to_string())
+    } else {
+        None
+    };
+
+    // 5. Initialize ~/.config/orbit/{settings.json,repos.json,trust.json} without wiping existing trust/repos
+    let settings = GlobalSettingsV5 {
+        schema_version: 1,
+        orbit_version: req.orbit_version.clone(),
+        harnesses: harnesses.clone(),
+        skills: skills.clone(),
+        enable_tui_popup: req.enable_tui_popup,
+        enable_global_router: req.enable_global_router,
+        enable_local_index: req.enable_local_index,
+        updated_at: now_board_timestamp(),
+    };
+    if !req.dry_run {
+        write_atomic_json(&paths.settings_file, &settings)?;
+        if !paths.repos_file.exists() {
+            write_atomic_json(&paths.repos_file, &ReposRegistryV5::default())?;
+        }
+        if !paths.trust_file.exists() {
+            write_atomic_json(&paths.trust_file, &TrustRegistry::default())?;
+        }
+    }
+    written_paths.push(paths.settings_file.display().to_string());
+    written_paths.push(paths.repos_file.display().to_string());
+    written_paths.push(paths.trust_file.display().to_string());
+
+    Ok(InstallGlobalReport {
+        dry_run: req.dry_run,
+        home_dir: paths.home_dir.display().to_string(),
+        binary_path: bin_dest.display().to_string(),
+        config_dir: paths.config_dir.display().to_string(),
+        harnesses,
+        skills,
+        enable_tui_popup: req.enable_tui_popup,
+        enable_global_router: req.enable_global_router,
+        enable_local_index: req.enable_local_index,
+        tmux_popup_snippet,
+        written_paths,
+    })
+}
+
+#[derive(Debug, Clone)]
+pub struct InitRepoRequest {
+    pub target_dir: PathBuf,
+    pub harnesses: Vec<String>,
+    pub profile: String,
+    pub vendor: bool,
+    pub force: bool,
+    pub dry_run: bool,
+    pub orbit_version: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InitRepoReport {
+    pub dry_run: bool,
+    pub canonical_root: String,
+    pub is_git_repo: bool,
+    pub is_linked_worktree: bool,
+    pub harnesses: Vec<String>,
+    pub profile: String,
+    pub vendored: bool,
+    pub created_or_updated: Vec<String>,
+    pub git_exclude_updated: bool,
+}
+
+/// Resolve canonical project root for `orbit init`:
+/// - In a regular Git repo or linked `git worktree`: returns the main repo root (zero duplication in worktrees!).
+/// - Outside Git: returns the canonicalized `target_dir` cleanly (non-Git fallback).
+pub fn resolve_init_canonical_root(target_dir: &Path) -> Result<(PathBuf, bool, bool), OrbitError> {
+    let start = validate_canonical_root(target_dir)?;
+    let top_out = Command::new("git")
+        .args(["rev-parse", "--show-toplevel"])
+        .current_dir(&start)
+        .output();
+    let Ok(top_out) = top_out else {
+        return Ok((start, false, false));
+    };
+    if !top_out.status.success() {
+        return Ok((start, false, false));
+    }
+    let toplevel = PathBuf::from(String::from_utf8_lossy(&top_out.stdout).trim());
+    let common_out = Command::new("git")
+        .args(["rev-parse", "--git-common-dir"])
+        .current_dir(&start)
+        .output()?;
+    let git_dir_out = Command::new("git")
+        .args(["rev-parse", "--git-dir"])
+        .current_dir(&start)
+        .output()?;
+
+    let common_raw = PathBuf::from(String::from_utf8_lossy(&common_out.stdout).trim());
+    let common_abs = if common_raw.is_absolute() {
+        common_raw
+    } else {
+        start.join(common_raw)
+    };
+    let common_canon = fs::canonicalize(&common_abs).unwrap_or(common_abs);
+
+    let git_dir_raw = PathBuf::from(String::from_utf8_lossy(&git_dir_out.stdout).trim());
+    let git_dir_abs = if git_dir_raw.is_absolute() {
+        git_dir_raw
+    } else {
+        start.join(git_dir_raw)
+    };
+    let git_dir_canon = fs::canonicalize(&git_dir_abs).unwrap_or(git_dir_abs);
+
+    let is_linked_worktree = common_canon != git_dir_canon;
+    let canonical_root = if common_canon.file_name().and_then(|n| n.to_str()) == Some(".git") {
+        common_canon
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or(toplevel)
+    } else {
+        toplevel
+    };
+    let canonical_root = fs::canonicalize(&canonical_root).unwrap_or(canonical_root);
+    Ok((canonical_root, true, is_linked_worktree))
+}
+
+pub fn init_repo(req: InitRepoRequest) -> Result<InitRepoReport, OrbitError> {
+    let (canonical_root, is_git_repo, is_linked_worktree) =
+        resolve_init_canonical_root(&req.target_dir)?;
+    let paths = OrbitGlobalPaths::resolve(None);
+    let harnesses = if req.harnesses.is_empty() {
+        if let Ok(raw) = fs::read(&paths.settings_file)
+            && let Ok(gs) = serde_json::from_slice::<GlobalSettingsV5>(&raw)
+            && !gs.harnesses.is_empty()
+        {
+            gs.harnesses
+        } else {
+            detect_harnesses(&paths.home_dir)
+        }
+    } else {
+        normalize_harnesses(&req.harnesses)?
+    };
+
+    let mut created_or_updated = Vec::new();
+    let now = now_board_timestamp();
+
+    // 1. Data root files: ORBIT.md, .orbit/shared/README.md, .orbit/tasks/README.md, .orbit/WORKFLOW.md
+    let orbit_md = canonical_root.join("ORBIT.md");
+    if req.force || !orbit_md.exists() {
+        let rendered =
+            ORBIT_TEMPLATE_MD.replace("<canonical-root>", &canonical_root.display().to_string());
+        if !req.dry_run {
+            write_atomic_str(&orbit_md, &rendered)?;
+        }
+        created_or_updated.push("ORBIT.md".to_string());
+    }
+
+    let shared_md = canonical_root.join(".orbit/shared/README.md");
+    if req.force || !shared_md.exists() {
+        if !req.dry_run {
+            write_atomic_str(&shared_md, SHARED_TEMPLATE_MD)?;
+        }
+        created_or_updated.push(".orbit/shared/README.md".to_string());
+    }
+
+    let tasks_md = canonical_root.join(".orbit/tasks/README.md");
+    if req.force || !tasks_md.exists() {
+        if !req.dry_run {
+            write_atomic_str(&tasks_md, TASKS_INDEX_TEMPLATE_MD)?;
+        }
+        created_or_updated.push(".orbit/tasks/README.md".to_string());
+    }
+
+    let workflow_md = canonical_root.join(".orbit/WORKFLOW.md");
+    if req.force || !workflow_md.exists() {
+        if !req.dry_run {
+            write_atomic_str(&workflow_md, WORKFLOW_MD)?;
+        }
+        created_or_updated.push(".orbit/WORKFLOW.md".to_string());
+    }
+
+    let repo_settings_path = canonical_root.join(".orbit/settings.json");
+    if !repo_settings_path.exists() {
+        if !req.dry_run {
+            write_atomic_json(&repo_settings_path, &RepoSettingsV5::default())?;
+        }
+        created_or_updated.push(".orbit/settings.json".to_string());
+    }
+
+    // 2. Per-repo router blocks (preserving existing user prose in AGENTS.md / .claude/rules/orbit.md)
+    let agents_md = canonical_root.join("AGENTS.md");
+    if !req.dry_run {
+        upsert_marked_block(&agents_md, ROUTER_START, ROUTER_END, ROUTER_PROJECT_MD)?;
+    }
+    created_or_updated.push("AGENTS.md".to_string());
+
+    if harnesses.iter().any(|h| h == "claude-code") {
+        let claude_rule = canonical_root.join(".claude/rules/orbit.md");
+        if !req.dry_run {
+            upsert_marked_block(&claude_rule, ROUTER_START, ROUTER_END, ROUTER_PROJECT_MD)?;
+        }
+        created_or_updated.push(".claude/rules/orbit.md".to_string());
+    }
+
+    // 3. Optional `--vendor` fallback bundling standalone Python `coord.py` + `coord_lib/`
+    if req.vendor {
+        for f in EMBEDDED_VENDOR_TOOLS {
+            let dest = canonical_root.join(f.rel_path);
+            if !req.dry_run {
+                write_atomic_str(&dest, f.content)?;
+                #[cfg(unix)]
+                if f.rel_path.ends_with("coord.py") {
+                    use std::os::unix::fs::PermissionsExt;
+                    let mut perms = fs::metadata(&dest)?.permissions();
+                    perms.set_mode(0o755);
+                    fs::set_permissions(&dest, perms)?;
+                }
+            }
+            created_or_updated.push(f.rel_path.to_string());
+        }
+    }
+
+    // 4. Extended `.orbit/install-manifest.json`
+    let manifest_path = canonical_root.join(".orbit/install-manifest.json");
+    let manifest = json!({
+        "schema_version": 3,
+        "orbit_version": req.orbit_version,
+        "install_method": if req.vendor { "vendor" } else { "global" },
+        "profile": req.profile,
+        "harnesses": harnesses,
+        "skills": skills_for_profile(&req.profile),
+        "updated_at": now,
+    });
+    if !req.dry_run {
+        write_atomic_json(&manifest_path, &manifest)?;
+    }
+    created_or_updated.push(".orbit/install-manifest.json".to_string());
+
+    // 5. Selective `.git/info/exclude` (never mutates tracked `.gitignore`)
+    let mut git_exclude_updated = false;
+    if is_git_repo {
+        let exclude_path = canonical_root.join(".git/info/exclude");
+        let block = "/.orbit/\n/ORBIT.md";
+        if !req.dry_run {
+            upsert_marked_block(&exclude_path, EXCLUDE_START, EXCLUDE_END, block)?;
+        }
+        git_exclude_updated = true;
+        created_or_updated.push(".git/info/exclude".to_string());
+    }
+
+    // 6. Register canonical root in ~/.config/orbit/repos.json
+    if !req.dry_run {
+        let mut reg: ReposRegistryV5 = fs::read(&paths.repos_file)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        let root_str = canonical_root.display().to_string();
+        reg.repos.retain(|r| r.root != root_str);
+        reg.repos.push(RegisteredRepo {
+            root: root_str,
+            harnesses: harnesses.clone(),
+            vendored: req.vendor,
+            initialized_at: now,
+        });
+        reg.repos.sort_by(|a, b| a.root.cmp(&b.root));
+        write_atomic_json(&paths.repos_file, &reg)?;
+    }
+
+    Ok(InitRepoReport {
+        dry_run: req.dry_run,
+        canonical_root: canonical_root.display().to_string(),
+        is_git_repo,
+        is_linked_worktree,
+        harnesses,
+        profile: req.profile,
+        vendored: req.vendor,
+        created_or_updated,
+        git_exclude_updated,
+    })
+}
+
+/// Verify `<sha256>  <filename>` entry in a `SHA256SUMS` manifest using pure-Rust SHA-256.
+/// Fails closed with exit `3` (`code: "checksum_mismatch"`) on missing or mismatched hash!
+pub fn verify_sha256sums(
+    checksums_text: &str,
+    filename: &str,
+    file_bytes: &[u8],
+) -> Result<String, OrbitError> {
+    let expected = checksums_text
+        .lines()
+        .filter_map(|line| {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                return None;
+            }
+            let mut parts = trimmed.split_whitespace();
+            let hash = parts.next()?.to_ascii_lowercase();
+            let name = parts.next()?.trim_start_matches('*');
+            Some((hash, name.to_string()))
+        })
+        .find(|(_, name)| name == filename || name.ends_with(&format!("/{filename}")))
+        .map(|(h, _)| h);
+
+    let Some(expected_hash) = expected else {
+        let mut details = Map::new();
+        details.insert("code".to_string(), json!("checksum_missing"));
+        details.insert("filename".to_string(), json!(filename));
+        return Err(OrbitError::conflict(format!(
+            "SHA256SUMS does not contain an entry for '{filename}'; refusing unverified update"
+        ))
+        .with_details(details));
+    };
+
+    let actual_hash = sha256_hex(file_bytes);
+    if actual_hash != expected_hash {
+        let mut details = Map::new();
+        details.insert("code".to_string(), json!("checksum_mismatch"));
+        details.insert("filename".to_string(), json!(filename));
+        details.insert("expected".to_string(), json!(expected_hash));
+        details.insert("actual".to_string(), json!(actual_hash));
+        return Err(OrbitError::conflict(format!(
+            "SHA-256 checksum mismatch for '{filename}' (expected {expected_hash}, got {actual_hash}); aborting update"
+        ))
+        .with_details(details));
+    }
+
+    Ok(actual_hash)
+}
+
+/// Extract only `CHANGELOG.md` release sections strictly newer than `since_version`.
+pub fn extract_changelog_delta(changelog: &str, since_version: &str) -> String {
+    let needle = since_version.trim().trim_start_matches('v');
+    let mut out = Vec::new();
+    let mut started = false;
+    for line in changelog.lines() {
+        if let Some(rest) = line.strip_prefix("## ") {
+            let heading_ver = rest
+                .trim()
+                .trim_start_matches('[')
+                .split([']', ' ', '-'])
+                .next()
+                .unwrap_or("")
+                .trim_start_matches('v');
+            if !needle.is_empty() && heading_ver == needle {
+                break;
+            }
+            started = true;
+        }
+        if started {
+            out.push(line);
+        }
+    }
+    out.join("\n").trim().to_string()
+}
+
+#[derive(Debug, Clone)]
+pub struct UpdateGlobalRequest {
+    pub source_dir: PathBuf,
+    pub checksums_path: Option<PathBuf>,
+    pub changelog_path: Option<PathBuf>,
+    pub bin_dir: Option<PathBuf>,
+    pub binary_name: String,
+    pub target_version: String,
+    pub apply: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateGlobalReport {
+    pub applied: bool,
+    pub previous_version: String,
+    pub target_version: String,
+    pub verified_sha256: String,
+    pub binary_path: String,
+    pub refreshed_skills: Vec<String>,
+    pub changelog_delta: String,
+}
+
+pub fn update_global(req: UpdateGlobalRequest) -> Result<UpdateGlobalReport, OrbitError> {
+    let paths = OrbitGlobalPaths::resolve(req.bin_dir.as_deref());
+    let prev_settings: Option<GlobalSettingsV5> = fs::read(&paths.settings_file)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok());
+    let previous_version = prev_settings
+        .as_ref()
+        .map(|s| s.orbit_version.clone())
+        .unwrap_or_else(|| "0.0.0".to_string());
+
+    let candidate_bin = req.source_dir.join(&req.binary_name);
+    if !candidate_bin.is_file() {
+        return Err(OrbitError::invalid(format!(
+            "update binary '{}' not found in {}",
+            req.binary_name,
+            req.source_dir.display()
+        )));
+    }
+    let checksums_path = req
+        .checksums_path
+        .unwrap_or_else(|| req.source_dir.join("SHA256SUMS"));
+    let checksums_text = fs::read_to_string(&checksums_path).map_err(|e| {
+        OrbitError::invalid(format!(
+            "failed to read SHA256SUMS at {}: {e}",
+            checksums_path.display()
+        ))
+    })?;
+    let bin_bytes = fs::read(&candidate_bin)?;
+    let verified_sha256 = verify_sha256sums(&checksums_text, &req.binary_name, &bin_bytes)?;
+
+    let changelog_path = req
+        .changelog_path
+        .unwrap_or_else(|| req.source_dir.join("CHANGELOG.md"));
+    let changelog_delta = if changelog_path.is_file() {
+        let raw = fs::read_to_string(&changelog_path).unwrap_or_default();
+        extract_changelog_delta(&raw, &previous_version)
+    } else {
+        String::new()
+    };
+
+    let harnesses = prev_settings
+        .as_ref()
+        .map(|s| s.harnesses.clone())
+        .unwrap_or_else(|| detect_harnesses(&paths.home_dir));
+    let skills = prev_settings
+        .as_ref()
+        .map(|s| s.skills.clone())
+        .unwrap_or_else(|| skills_for_profile("core"));
+    let enable_tui_popup = prev_settings.as_ref().is_some_and(|s| s.enable_tui_popup);
+    let enable_global_router = prev_settings
+        .as_ref()
+        .is_some_and(|s| s.enable_global_router);
+    let enable_local_index = prev_settings.as_ref().is_none_or(|s| s.enable_local_index);
+
+    let install_report = install_global(InstallGlobalRequest {
+        binary_source: Some(candidate_bin),
+        bin_dir: req.bin_dir,
+        harnesses,
+        skills: skills.clone(),
+        enable_tui_popup,
+        enable_global_router,
+        enable_local_index,
+        orbit_version: req.target_version.clone(),
+        dry_run: !req.apply,
+    })?;
+
+    Ok(UpdateGlobalReport {
+        applied: req.apply,
+        previous_version,
+        target_version: req.target_version,
+        verified_sha256,
+        binary_path: install_report.binary_path,
+        refreshed_skills: skills,
+        changelog_delta,
+    })
+}
+
+fn upsert_marked_block(
+    path: &Path,
+    start_marker: &str,
+    end_marker: &str,
+    body: &str,
+) -> Result<(), OrbitError> {
+    let existing = if path.exists() {
+        fs::read_to_string(path)?
+    } else {
+        String::new()
+    };
+    let block = format!("{start_marker}\n{}\n{end_marker}", body.trim_end());
+    let updated = if let (Some(s_idx), Some(e_idx)) =
+        (existing.find(start_marker), existing.find(end_marker))
+        && e_idx > s_idx
+    {
+        let before = &existing[..s_idx];
+        let after = &existing[e_idx + end_marker.len()..];
+        format!("{before}{block}{after}")
+    } else if existing.trim().is_empty() {
+        format!("{block}\n")
+    } else {
+        format!("{}\n\n{block}\n", existing.trim_end())
+    };
+    write_atomic_str(path, &updated)
+}
+
+fn write_atomic_json<T: Serialize>(path: &Path, value: &T) -> Result<(), OrbitError> {
+    let text = serde_json::to_string_pretty(value)
+        .map_err(|e| OrbitError::invalid(format!("serialize JSON: {e}")))?;
+    write_atomic_str(path, &format!("{text}\n"))
+}
+
+fn write_atomic_str(path: &Path, content: &str) -> Result<(), OrbitError> {
+    write_atomic_bytes(path, content.as_bytes())
+}
+
+fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> Result<(), OrbitError> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("orbit-tmp");
+    let tmp = path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join(format!(".{name}.tmp.{}", std::process::id()));
+    let mut f = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(&tmp)?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    drop(f);
+    fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+fn copy_binary_atomic(src: &Path, dest: &Path) -> Result<(), OrbitError> {
+    let bytes = fs::read(src)?;
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp = dest
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join(format!(".orbit-bin.tmp.{}", std::process::id()));
+    let mut f = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(&tmp)?;
+    f.write_all(&bytes)?;
+    f.sync_all()?;
+    drop(f);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = fs::metadata(&tmp)?.permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&tmp, perms)?;
+    }
+    fs::rename(&tmp, dest)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn checksum_verification_and_changelog_delta_and_skill_overrides() {
+        let data = b"fake-orbit-binary-v0.3.1";
+        let hash = sha256_hex(data);
+        let sums = format!("{hash}  orbit\n");
+        assert_eq!(verify_sha256sums(&sums, "orbit", data).unwrap(), hash);
+        let bad = verify_sha256sums(&sums, "orbit", b"tampered").unwrap_err();
+        assert_eq!(bad.code, 3);
+        assert_eq!(
+            bad.details.get("code").and_then(|v| v.as_str()),
+            Some("checksum_mismatch")
+        );
+
+        let log = "# Changelog\n\n## [0.3.1] - 2026-12-25\n- Added feature X\n\n## [0.3.0] - 2026-12-24\n- Initial v0.3\n";
+        let delta = extract_changelog_delta(log, "0.3.0");
+        assert!(delta.contains("0.3.1"));
+        assert!(delta.contains("Added feature X"));
+        assert!(!delta.contains("Initial v0.3"));
+
+        let global = vec![
+            "bind-role".to_string(),
+            "dream-reflect".to_string(),
+            "fork-task".to_string(),
+        ];
+        let overrides = RepoSettingsV5 {
+            schema_version: 1,
+            skills: vec![
+                "-dream-reflect".to_string(),
+                "+learn-from-target".to_string(),
+            ],
+            autoload: true,
+        };
+        let eff = resolve_effective_skills(&global, &overrides);
+        assert_eq!(
+            eff,
+            vec![
+                "bind-role".to_string(),
+                "fork-task".to_string(),
+                "learn-from-target".to_string()
+            ]
+        );
+    }
+}

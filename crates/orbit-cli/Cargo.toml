@@ -1,6 +1,6 @@
 [package]
 name = "orbit-cli"
-description = "Single-binary CLI for Orbit shared-board multi-agent coordination"
+description = "Single-binary CLI, TUI cockpit, and optional always-on wake daemon for Orbit multi-agent coordination"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,19 +12,29 @@ name = "orbit"
 path = "src/main.rs"
 
 [features]
-default = ["index"]
+default = ["index", "tui", "daemon"]
 index = ["dep:orbit-index"]
+tui = ["dep:orbit-tui"]
+daemon = ["dep:orbitd", "dep:tokio"]
+
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/orbit-v{ version }-{ target }{ archive-suffix }"
+bin-dir = "orbit{ binary-ext }"
+pkg-fmt = "tgz"
+
+[package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
+pkg-fmt = "zip"
 
 [dependencies]
 chrono.workspace = true
 clap.workspace = true
 orbit-core = { path = "../orbit-core" }
 orbit-index = { path = "../orbit-index", optional = true }
-orbit-tui = { path = "../orbit-tui" }
-orbitd = { path = "../orbitd" }
+orbit-tui = { path = "../orbit-tui", optional = true }
+orbitd = { path = "../orbitd", optional = true }
 serde.workspace = true
 serde_json.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, optional = true }
 
 [dev-dependencies]
 chrono.workspace = true
