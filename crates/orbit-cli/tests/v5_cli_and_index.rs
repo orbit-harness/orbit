@@ -1405,6 +1405,8 @@ fn scenario_07_index_rebuild_search_and_corruption_recovery() {
         &["index", "search", "oauth", "--format", "json"],
     ));
     assert!(!final_hits.as_array().expect("final search hits").is_empty());
+    let shortcut_hits = success_json(&orbit_root(area, &["search", "oauth", "--format", "json"]));
+    assert_eq!(shortcut_hits, final_hits);
     assert!(find_sqlite_files(&root.join(".orbit")).is_empty());
     assert!(db_path.is_file());
 }

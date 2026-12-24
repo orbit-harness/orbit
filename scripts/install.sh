@@ -86,8 +86,8 @@ detect_target() {
   case "$os" in
     Linux)
       case "$arch" in
-        x86_64|amd64) printf '%s\n' "x86_64-unknown-linux-gnu" ;;
-        aarch64|arm64) printf '%s\n' "aarch64-unknown-linux-gnu" ;;
+        x86_64|amd64) printf '%s\n' "x86_64-unknown-linux-musl" ;;
+        aarch64|arm64) printf '%s\n' "aarch64-unknown-linux-musl" ;;
         *) echo "error: unsupported Linux architecture: $arch" >&2; exit 2 ;;
       esac
       ;;

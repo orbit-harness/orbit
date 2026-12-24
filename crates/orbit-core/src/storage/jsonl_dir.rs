@@ -297,6 +297,58 @@ impl Storage for JsonlDirStorage {
         Ok(out)
     }
 
+    fn list_archived_only_tasks(&self) -> Result<Vec<crate::model::TaskSummary>, OrbitError> {
+        let tasks_dir = self.root.join(STATE_DIR).join("tasks");
+        if !tasks_dir.is_dir() {
+            return Ok(Vec::new());
+        }
+        let mut archived = Vec::new();
+        for entry in fs::read_dir(&tasks_dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                continue;
+            }
+            let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+                continue;
+            };
+            if !is_valid_task_id(&name) {
+                continue;
+            }
+            if path.join(V5_STATE_FILE).exists() || path.join("state.md").exists() {
+                continue;
+            }
+            let readme = path.join("README.md");
+            if let Ok(rmeta) = fs::symlink_metadata(&readme)
+                && !rmeta.file_type().is_symlink()
+                && rmeta.is_file()
+            {
+                archived.push(crate::model::TaskSummary {
+                    task: name,
+                    mode: "archived".to_string(),
+                    state: "archived".to_string(),
+                    stage: String::new(),
+                    workspace: "(current workspace)".to_string(),
+                    board_revision: String::new(),
+                    next: "archived (README.md only)".to_string(),
+                    owner: String::new(),
+                    planner: String::new(),
+                    executors: String::new(),
+                    blocked: String::new(),
+                    handoff_count: None,
+                    decision_count: None,
+                    archived_only: Some(true),
+                    attention_reasons: Vec::new(),
+                });
+            }
+        }
+        archived.sort_by(|a, b| a.task.cmp(&b.task));
+        Ok(archived)
+    }
+
     fn get_task(&self, task_id: &str) -> Result<TaskStateV5, OrbitError> {
         self.read_state_file(task_id)
     }

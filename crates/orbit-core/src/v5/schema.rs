@@ -17,6 +17,10 @@ pub const V5_CLAIMS_REL: &str = ".orbit/shared/claims.json";
 pub const V5_SESSIONS_REL: &str = ".orbit/sessions.json";
 pub const V5_INBOX_DIR: &str = ".orbit/inbox";
 
+fn is_zero_usize(v: &usize) -> bool {
+    *v == 0
+}
+
 pub fn default_max_hops() -> u32 {
     6
 }
@@ -374,6 +378,10 @@ pub struct TaskStateV5 {
     pub handoff_count: usize,
     #[serde(default)]
     pub decision_count: usize,
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub compacted_handoff_count: usize,
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub compacted_decision_count: usize,
     pub created_at: String,
     pub updated_at: String,
     pub rev_seq: u64,
@@ -388,6 +396,16 @@ impl TaskStateV5 {
         let hash = sha256_hex(&canonical);
         self.board_revision = hash.clone();
         Ok(hash)
+    }
+
+    pub fn active_handoff_count(&self) -> usize {
+        self.handoff_count
+            .saturating_sub(self.compacted_handoff_count)
+    }
+
+    pub fn active_decision_count(&self) -> usize {
+        self.decision_count
+            .saturating_sub(self.compacted_decision_count)
     }
 
     pub fn pending_cards(&self) -> Vec<&DecisionCard> {
@@ -413,10 +431,10 @@ impl TaskStateV5 {
         {
             attention_reasons.push("stale_claim".to_string());
         }
-        if self.handoff_count > 15 {
+        if self.active_handoff_count() > 15 {
             attention_reasons.push("handoffs_high".to_string());
         }
-        if self.decision_count > 20 {
+        if self.active_decision_count() > 20 {
             attention_reasons.push("decisions_high".to_string());
         }
 
@@ -473,16 +491,16 @@ impl TaskStateV5 {
             };
 
         let mut readiness_warnings = Vec::new();
-        if self.handoff_count > 15 {
+        if self.active_handoff_count() > 15 {
             readiness_warnings.push(format!(
                 "handoffs={} (>15); consider compacting events",
-                self.handoff_count
+                self.active_handoff_count()
             ));
         }
-        if self.decision_count > 20 {
+        if self.active_decision_count() > 20 {
             readiness_warnings.push(format!(
                 "decisions={} (>20); consider compacting decisions",
-                self.decision_count
+                self.active_decision_count()
             ));
         }
         if !self.pending_cards().is_empty() {

@@ -277,6 +277,14 @@ enum Commands {
         #[command(subcommand)]
         action: IndexCommands,
     },
+    /// Search indexed tasks, slices, and events (shortcut for `orbit index search`)
+    Search {
+        query: String,
+        #[arg(long, default_value_t = 25)]
+        limit: usize,
+        #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
+        format: OutputFormat,
+    },
     /// Explicitly bind a human-controlled session to a v5 task role (refuses hijack unless --replace)
     Bind {
         #[arg(long)]
@@ -1480,6 +1488,22 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
         Commands::Index { action } => {
             let root = resolve_root(cli.root.as_deref(), None)?;
             handle_index_command(&root, action)?;
+            Ok(0)
+        }
+        Commands::Search {
+            query,
+            limit,
+            format,
+        } => {
+            let root = resolve_root(cli.root.as_deref(), None)?;
+            handle_index_command(
+                &root,
+                IndexCommands::Search {
+                    query,
+                    limit,
+                    format,
+                },
+            )?;
             Ok(0)
         }
         Commands::Bind {

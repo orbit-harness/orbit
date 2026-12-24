@@ -801,10 +801,10 @@ class AuditMixin:
                         if name.startswith(".") or name == "__pycache__":
                             continue
                         if entry.is_dir() and not entry.is_symlink():
-                            if name not in ("stages", "assets", "runs"):
+                            if name not in ("stages", "assets", "runs", "inbox"):
                                 extra_items.append(f"{name}/")
                         elif entry.is_file() and not entry.is_symlink():
-                            if name not in ("README.md", "state.md", "history.md"):
+                            if name not in ("README.md", "state.md", "history.md", "state.json", "events.jsonl"):
                                 extra_items.append(name)
                     if extra_items:
                         warnings.append(

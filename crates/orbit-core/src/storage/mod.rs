@@ -10,7 +10,7 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use crate::OrbitError;
-use crate::model::{ClaimItem, GlobalStatus, STATUS_SCHEMA_VERSION, TaskStatus};
+use crate::model::{ClaimItem, GlobalStatus, STATUS_SCHEMA_VERSION, TaskStatus, TaskSummary};
 use crate::v4::reader::{check_task, sanitize_line, sha256_hex};
 use crate::v5::dag::{
     ReadyItem, ready_slices as dag_ready_slices, ready_tasks as dag_ready_tasks,
@@ -252,16 +252,22 @@ pub trait Storage {
     fn append_inbox(&mut self, role: &str, msg: InboxMessage) -> Result<(), OrbitError>;
     fn read_inbox(&self, role: &str) -> Result<Vec<InboxMessage>, OrbitError>;
 
+    fn list_archived_only_tasks(&self) -> Result<Vec<TaskSummary>, OrbitError> {
+        Ok(Vec::new())
+    }
+
     fn global_status(
         &self,
         include_closed: bool,
         attention: bool,
     ) -> Result<GlobalStatus, OrbitError> {
         let all_tasks = self.list_tasks(true)?;
+        let archived_only = self.list_archived_only_tasks()?;
         let claims_v5 = self.list_claims()?;
         let claims: Vec<ClaimItem> = claims_v5.iter().map(|c| c.to_claim_item()).collect();
 
-        let closed_tasks = all_tasks.iter().filter(|t| t.state.is_terminal()).count();
+        let closed_tasks =
+            all_tasks.iter().filter(|t| t.state.is_terminal()).count() + archived_only.len();
         let mut summaries = Vec::new();
         for t in &all_tasks {
             if !include_closed && t.state.is_terminal() {
@@ -273,6 +279,10 @@ pub trait Storage {
             }
             summaries.push(summary);
         }
+        if include_closed && !attention {
+            summaries.extend(archived_only);
+        }
+        summaries.sort_by(|a, b| a.task.cmp(&b.task));
 
         Ok(GlobalStatus {
             schema_version: STATUS_SCHEMA_VERSION,
@@ -479,6 +489,8 @@ pub(crate) fn build_created_task(
         head_event_id: Some(ev_id),
         handoff_count: 0,
         decision_count: 0,
+        compacted_handoff_count: 0,
+        compacted_decision_count: 0,
         created_at: now.clone(),
         updated_at: now,
         rev_seq: 1,
@@ -1129,6 +1141,15 @@ pub(crate) fn apply_compact_events(
     check_actor(&req.actor)?;
     let summary = sanitize_msg(&req.summary, 1024)?;
     let archived_count = events.len().saturating_sub(req.keep_recent);
+    let archived_slice = &events[..archived_count];
+    let compacted_handoffs = archived_slice
+        .iter()
+        .filter(|e| e.kind == EventKind::Handoff)
+        .count();
+    let compacted_decisions = archived_slice
+        .iter()
+        .filter(|e| e.kind == EventKind::Decision)
+        .count();
     let now = now_board_timestamp();
     let ev_id = next_event_id(events, &state.task_id);
     let event = OrbitEvent {
@@ -1146,6 +1167,8 @@ pub(crate) fn apply_compact_events(
         }),
         evidence: Vec::new(),
     };
+    state.compacted_handoff_count = state.compacted_handoff_count.max(compacted_handoffs);
+    state.compacted_decision_count = state.compacted_decision_count.max(compacted_decisions);
     state.head_event_id = Some(ev_id);
     state.updated_at = now;
     state.rev_seq += 1;

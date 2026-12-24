@@ -29,7 +29,7 @@ CHANGELOG = ROOT / "CHANGELOG.md"
 SECURITY = ROOT / "SECURITY.md"
 UI_README = ROOT / "ui/orbit-ui/README.md"
 
-TARGET = "x86_64-unknown-linux-gnu"
+TARGET = "x86_64-unknown-linux-musl"
 
 
 def _make_tarball_archive(staging: Path, asset_name: str, binary_bytes: bytes) -> str:
@@ -157,7 +157,7 @@ class InstallScriptTests(unittest.TestCase):
             _write_sums(
                 staging,
                 [
-                    f"{'0' * 64}  orbit-v0.3.0-aarch64-unknown-linux-gnu.tar.gz",
+                    f"{'0' * 64}  orbit-v0.3.0-aarch64-unknown-linux-musl.tar.gz",
                     f"{archive_sha}  {asset}",
                 ],
             )
@@ -320,11 +320,13 @@ class ReleaseContractTests(unittest.TestCase):
         for required in (
             "name: Release",
             "workflow_dispatch",
-            "x86_64-unknown-linux-gnu",
-            "aarch64-unknown-linux-gnu",
+            "x86_64-unknown-linux-musl",
+            "aarch64-unknown-linux-musl",
             "aarch64-apple-darwin",
             "x86_64-apple-darwin",
             "x86_64-pc-windows-msvc",
+            "musl-tools",
+            "+crt-static",
             "cargo build --release --locked --target",
             "SHA256SUMS",
             "LC_ALL=C sha256sum",
@@ -353,8 +355,8 @@ class ReleaseContractTests(unittest.TestCase):
             self.assertEqual(
                 set(targets),
                 {
-                    "x86_64-unknown-linux-gnu",
-                    "aarch64-unknown-linux-gnu",
+                    "x86_64-unknown-linux-musl",
+                    "aarch64-unknown-linux-musl",
                     "aarch64-apple-darwin",
                     "x86_64-apple-darwin",
                     "x86_64-pc-windows-msvc",
@@ -409,8 +411,8 @@ class ReleaseContractTests(unittest.TestCase):
             "orbit init",
             "orbit-@TAG@-aarch64-apple-darwin.tar.gz",
             "orbit-@TAG@-x86_64-apple-darwin.tar.gz",
-            "orbit-@TAG@-aarch64-unknown-linux-gnu.tar.gz",
-            "orbit-@TAG@-x86_64-unknown-linux-gnu.tar.gz",
+            "orbit-@TAG@-aarch64-unknown-linux-musl.tar.gz",
+            "orbit-@TAG@-x86_64-unknown-linux-musl.tar.gz",
         ):
             self.assertIn(required, template)
         for placeholder in (
@@ -482,7 +484,7 @@ class ReleaseContractTests(unittest.TestCase):
         ]
         self.assertGreaterEqual(len(headings), 2)
         self.assertIn("0.3.0", headings[0])
-        self.assertIn("0.2.0", headings[1])
+        self.assertIn("0.2.0", headings[-1])
 
     def test_security_trust_boundary_contract(self):
         self.assertTrue(SECURITY.is_file())

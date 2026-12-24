@@ -366,6 +366,8 @@ pub fn parse_v4_board_to_v5(
             }
         }
     }
+    let compacted_decision_count = archived_decisions.len();
+    let compacted_handoff_count = archived_handoffs.len();
     archived_decisions.extend(decision_bullets);
     archived_handoffs.extend(handoff_bullets);
 
@@ -490,6 +492,8 @@ pub fn parse_v4_board_to_v5(
         head_event_id: prev_id,
         handoff_count: archived_handoffs.len(),
         decision_count: archived_decisions.len(),
+        compacted_handoff_count,
+        compacted_decision_count,
         created_at: now.clone(),
         updated_at: now,
         rev_seq: 1,

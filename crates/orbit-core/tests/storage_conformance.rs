@@ -2559,4 +2559,31 @@ fn conformance_10_filesystem_safety_hot_cold_projector_and_migration() {
     assert_eq!(claims[0].claim_id, "0123456789abcdef0123456789abcdef");
     assert_eq!(claims[0].pid, Some(999999));
     assert_eq!(claims[0].ttl_seconds, Some(1800));
+    assert_eq!(active_v5.compacted_handoff_count, 1);
+    assert_eq!(active_v5.compacted_decision_count, 1);
+    assert_eq!(active_v5.active_handoff_count(), 1);
+    assert_eq!(active_v5.active_decision_count(), 1);
+
+    // Archived README-only legacy directories stay visible in v5 `global_status(true, false)`.
+    write_fixture_file(
+        mig_root,
+        ".orbit/tasks/archived_readme_only/README.md",
+        "# Archived legacy record\n",
+    );
+    let global_all = mig_store.global_status(true, false).unwrap();
+    assert!(
+        global_all
+            .tasks
+            .iter()
+            .any(|t| t.task == "archived_readme_only"
+                && t.state == "archived"
+                && t.archived_only == Some(true))
+    );
+    let global_active = mig_store.global_status(false, false).unwrap();
+    assert!(
+        !global_active
+            .tasks
+            .iter()
+            .any(|t| t.task == "archived_readme_only")
+    );
 }

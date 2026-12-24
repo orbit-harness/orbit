@@ -1455,6 +1455,9 @@ class CoordinationTests(unittest.TestCase):
         (tdir / "assets").mkdir()
         (tdir / "assets/keep.md").write_text("# Keep\n", encoding="utf-8")
         (tdir / "history.md").write_text("# History\n", encoding="utf-8")
+        (tdir / "state.json").write_text("{}\n", encoding="utf-8")
+        (tdir / "events.jsonl").write_text("", encoding="utf-8")
+        (tdir / "inbox").mkdir()
         (tdir / ".DS_Store").write_text("ignore\n", encoding="utf-8")
 
         chk = self.cli("check", "--task", "legacy_files")
@@ -1468,6 +1471,9 @@ class CoordinationTests(unittest.TestCase):
         self.assertIn(".orbit/tasks/legacy_files/assets/", matching[0])
         self.assertNotIn("assets/", matching[0].split("(")[1].split(")")[0])
         self.assertNotIn("history.md", matching[0])
+        self.assertNotIn("state.json", matching[0])
+        self.assertNotIn("events.jsonl", matching[0])
+        self.assertNotIn("inbox/", matching[0])
         self.assertNotIn(".DS_Store", matching[0])
 
         # Closed tasks preserve legacy layout without warnings.
