@@ -1,0 +1,1795 @@
+use std::collections::HashSet;
+use std::fs::{self, File};
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+
+use orbit_core::model::{ClaimItem, GlobalStatus, TaskSummary};
+use orbit_core::v4::{
+    DecideRequest, HandoffRequest, ReleaseRequest, build_pickup_prompt, is_protected_path,
+    resolve_stage_file,
+};
+use ratatui::crossterm::event::{
+    KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind,
+};
+
+pub const MAX_MSG_CHARS: usize = 1024;
+pub const MAX_OPEN_TABS: usize = 6;
+pub const HANDOFF_STATES: &[&str] = &["(keep)", "ready", "running", "blocked", "review"];
+pub const SET_STATES: &[&str] = &["ready", "running", "blocked", "review"];
+pub const DECIDE_KINDS: &[&str] = &["decision", "correction"];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViewMode {
+    Board,
+    Files,
+    Diff,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FocusPane {
+    Rail,
+    Main,
+    Logs,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BoardDocKind {
+    State,
+    Stage(PathBuf),
+    Readme,
+    History,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RailRow {
+    SearchBar,
+    SectionHeader(String),
+    Task {
+        task_id: String,
+        needs_attention: bool,
+        closed: bool,
+    },
+    TaskDoc {
+        task_id: String,
+        label: String,
+        doc: BoardDocKind,
+    },
+    ClosedToggle,
+    ClaimsToggle,
+    ClaimRow(usize),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToastLevel {
+    Info,
+    Warn,
+    Error,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Toast {
+    pub level: ToastLevel,
+    pub text: String,
+    pub remaining_ticks: u8,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CasBadge {
+    Ok,
+    Busy,
+    Stale,
+    ReadOnly,
+    Error(String),
+}
+
+/// Self-contained UTF-8 multiline composer normalizing to a single <=1024-char line on submit.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TextComposer {
+    pub lines: Vec<String>,
+    pub row: usize,
+    pub col: usize, // char index within current line
+}
+
+impl TextComposer {
+    pub fn new(initial: &str) -> Self {
+        let mut lines: Vec<String> = if initial.is_empty() {
+            vec![String::new()]
+        } else {
+            initial.lines().map(str::to_string).collect()
+        };
+        if lines.is_empty() {
+            lines.push(String::new());
+        }
+        let row = lines.len() - 1;
+        let col = lines[row].chars().count();
+        Self { lines, row, col }
+    }
+
+    pub fn handle_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                let byte_idx = char_to_byte_idx(&self.lines[self.row], self.col);
+                self.lines[self.row].insert(byte_idx, c);
+                self.col += 1;
+            }
+            KeyCode::Enter => {
+                let byte_idx = char_to_byte_idx(&self.lines[self.row], self.col);
+                let tail = self.lines[self.row].split_off(byte_idx);
+                self.row += 1;
+                self.lines.insert(self.row, tail);
+                self.col = 0;
+            }
+            KeyCode::Backspace => {
+                if self.col > 0 {
+                    let prev = char_to_byte_idx(&self.lines[self.row], self.col - 1);
+                    let cur = char_to_byte_idx(&self.lines[self.row], self.col);
+                    self.lines[self.row].drain(prev..cur);
+                    self.col -= 1;
+                } else if self.row > 0 {
+                    let cur_line = self.lines.remove(self.row);
+                    self.row -= 1;
+                    self.col = self.lines[self.row].chars().count();
+                    self.lines[self.row].push_str(&cur_line);
+                }
+            }
+            KeyCode::Delete => {
+                let len = self.lines[self.row].chars().count();
+                if self.col < len {
+                    let cur = char_to_byte_idx(&self.lines[self.row], self.col);
+                    let next = char_to_byte_idx(&self.lines[self.row], self.col + 1);
+                    self.lines[self.row].drain(cur..next);
+                } else if self.row + 1 < self.lines.len() {
+                    let next_line = self.lines.remove(self.row + 1);
+                    self.lines[self.row].push_str(&next_line);
+                }
+            }
+            KeyCode::Left => {
+                if self.col > 0 {
+                    self.col -= 1;
+                } else if self.row > 0 {
+                    self.row -= 1;
+                    self.col = self.lines[self.row].chars().count();
+                }
+            }
+            KeyCode::Right => {
+                let len = self.lines[self.row].chars().count();
+                if self.col < len {
+                    self.col += 1;
+                } else if self.row + 1 < self.lines.len() {
+                    self.row += 1;
+                    self.col = 0;
+                }
+            }
+            KeyCode::Up => {
+                if self.row > 0 {
+                    self.row -= 1;
+                    self.col = self.col.min(self.lines[self.row].chars().count());
+                }
+            }
+            KeyCode::Down => {
+                if self.row + 1 < self.lines.len() {
+                    self.row += 1;
+                    self.col = self.col.min(self.lines[self.row].chars().count());
+                }
+            }
+            KeyCode::Home => self.col = 0,
+            KeyCode::End => self.col = self.lines[self.row].chars().count(),
+            _ => {}
+        }
+    }
+
+    pub fn normalized_single_line(&self) -> Result<String, String> {
+        let joined = self
+            .lines
+            .iter()
+            .map(|l| l.trim())
+            .filter(|l| !l.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        if joined.is_empty() {
+            return Err("message cannot be empty".to_string());
+        }
+        let count = joined.chars().count();
+        if count > MAX_MSG_CHARS {
+            return Err(format!(
+                "message exceeds {MAX_MSG_CHARS} characters ({count}/{MAX_MSG_CHARS})"
+            ));
+        }
+        Ok(joined)
+    }
+
+    pub fn normalized_char_count(&self) -> usize {
+        self.lines
+            .iter()
+            .map(|l| l.trim())
+            .filter(|l| !l.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .count()
+    }
+}
+
+fn char_to_byte_idx(s: &str, char_idx: usize) -> usize {
+    s.char_indices()
+        .nth(char_idx)
+        .map(|(b, _)| b)
+        .unwrap_or(s.len())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ComposerField {
+    StateOrKind,
+    Next,
+    Message,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ModalState {
+    Handoff {
+        task: String,
+        expected_rev: String,
+        state_idx: usize,
+        next_input: String,
+        msg: TextComposer,
+        active_field: ComposerField,
+        error: Option<String>,
+    },
+    Decide {
+        task: String,
+        expected_rev: String,
+        kind_idx: usize,
+        msg: TextComposer,
+        active_field: ComposerField,
+        error: Option<String>,
+    },
+    SetState {
+        task: String,
+        expected_rev: String,
+        state_idx: usize,
+        next_input: String,
+        msg: TextComposer,
+        active_field: ComposerField,
+        error: Option<String>,
+    },
+    ConfirmRelease {
+        claim: ClaimItem,
+    },
+    CommandPalette {
+        query: String,
+        selected: usize,
+    },
+    Help {
+        scroll: u16,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogTailState {
+    pub visible: bool,
+    pub path: Option<PathBuf>,
+    pub offset: u64,
+    pub lines: Vec<String>,
+    pub scroll: usize,
+    pub follow: bool,
+}
+
+impl Default for LogTailState {
+    fn default() -> Self {
+        Self {
+            visible: false,
+            path: None,
+            offset: 0,
+            lines: Vec::new(),
+            scroll: 0,
+            follow: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct MutationOutcome {
+    pub ok: bool,
+    pub exit_code: i32,
+    pub label: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone)]
+pub enum AppEvent {
+    Key(KeyEvent),
+    Mouse(MouseEvent),
+    Resize(u16, u16),
+    FocusGained,
+    FocusLost,
+    TickWatch,
+    TickLog,
+    RefreshDone(Result<GlobalStatus, String>),
+    MutationDone(MutationOutcome),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AppAction {
+    FetchStatus,
+    RunHandoff(HandoffRequest),
+    RunDecide(DecideRequest),
+    RunRelease(ReleaseRequest),
+    CopyOsc52(String),
+    OpenExternalEditor(PathBuf),
+    Quit,
+}
+
+#[derive(Debug, Clone)]
+pub struct PaletteItem {
+    pub id: String,
+    pub label: String,
+    pub hint: String,
+}
+
+pub struct AppState {
+    pub root: PathBuf,
+    pub status: GlobalStatus,
+    pub selected_task: Option<String>,
+    pub open_tabs: Vec<String>,
+    pub active_mode: ViewMode,
+    pub focus: FocusPane,
+    pub active_doc: BoardDocKind,
+    pub doc_content: String,
+    pub doc_path: Option<PathBuf>,
+    pub main_scroll: u16,
+    pub wrap_lines: bool,
+    pub rail_visible: bool,
+    pub rail_user_override: Option<bool>,
+    pub rail_cursor: usize,
+    pub show_closed: bool,
+    pub show_claims: bool,
+    pub expanded_tasks: HashSet<String>,
+    pub logs: LogTailState,
+    pub modal: Option<ModalState>,
+    pub readonly: bool,
+    pub ascii: bool,
+    pub focused: bool,
+    pub terminal_size: (u16, u16),
+    pub last_watch_sig: String,
+    pub cas_badge: CasBadge,
+    pub toast: Option<Toast>,
+    pub should_quit: bool,
+}
+
+impl AppState {
+    pub fn new(
+        root: PathBuf,
+        status: GlobalStatus,
+        initial_task: Option<String>,
+        readonly: bool,
+        ascii: bool,
+        terminal_size: (u16, u16),
+    ) -> Self {
+        let cas_badge = if readonly {
+            CasBadge::ReadOnly
+        } else {
+            CasBadge::Ok
+        };
+        let rail_visible = terminal_size.0 >= 72;
+        let mut app = Self {
+            root,
+            status,
+            selected_task: None,
+            open_tabs: Vec::new(),
+            active_mode: ViewMode::Board,
+            focus: FocusPane::Rail,
+            active_doc: BoardDocKind::State,
+            doc_content: String::new(),
+            doc_path: None,
+            main_scroll: 0,
+            wrap_lines: true,
+            rail_visible,
+            rail_user_override: None,
+            rail_cursor: 0,
+            show_closed: false,
+            show_claims: false,
+            expanded_tasks: HashSet::new(),
+            logs: LogTailState::default(),
+            modal: None,
+            readonly,
+            ascii,
+            focused: true,
+            terminal_size,
+            last_watch_sig: String::new(),
+            cas_badge,
+            toast: None,
+            should_quit: false,
+        };
+        app.seed_tabs_and_selection(initial_task);
+        app.reload_active_doc();
+        app.sync_rail_cursor_to_selected();
+        app
+    }
+
+    pub fn rail_width(&self) -> u16 {
+        if !self.rail_visible {
+            return 0;
+        }
+        let cols = self.terminal_size.0;
+        if cols >= 120 {
+            34
+        } else if cols >= 90 {
+            26
+        } else {
+            20
+        }
+    }
+
+    pub fn selected_task_summary(&self) -> Option<&TaskSummary> {
+        let tid = self.selected_task.as_deref()?;
+        self.status.tasks.iter().find(|t| t.task == tid)
+    }
+
+    pub fn classified_tasks(&self) -> (Vec<&TaskSummary>, Vec<&TaskSummary>, Vec<&TaskSummary>) {
+        let stale_tasks: HashSet<&str> = self
+            .status
+            .claims
+            .iter()
+            .filter(|c| !c.stale_hints.is_empty())
+            .map(|c| c.task.as_str())
+            .collect();
+        let mut attention = Vec::new();
+        let mut active = Vec::new();
+        let mut closed = Vec::new();
+        for t in &self.status.tasks {
+            let st = t.state.trim().to_ascii_lowercase();
+            if st == "done"
+                || st == "cancelled"
+                || st == "archived"
+                || t.archived_only == Some(true)
+            {
+                closed.push(t);
+            } else {
+                let holder = if t.mode == "solo" {
+                    t.owner.trim()
+                } else {
+                    t.planner.trim()
+                };
+                let unassigned = holder.is_empty() || holder.eq_ignore_ascii_case("(unassigned)");
+                if st == "blocked"
+                    || st == "review"
+                    || unassigned
+                    || stale_tasks.contains(t.task.as_str())
+                {
+                    attention.push(t);
+                } else {
+                    active.push(t);
+                }
+            }
+        }
+        (attention, active, closed)
+    }
+
+    pub fn build_rail_rows(&self) -> Vec<RailRow> {
+        let (attention, active, closed) = self.classified_tasks();
+        let mut rows = vec![RailRow::SearchBar];
+
+        if !attention.is_empty() {
+            rows.push(RailRow::SectionHeader(format!(
+                "NEEDS YOU ({})",
+                attention.len()
+            )));
+            for t in &attention {
+                rows.push(RailRow::Task {
+                    task_id: t.task.clone(),
+                    needs_attention: true,
+                    closed: false,
+                });
+                if self.expanded_tasks.contains(&t.task) {
+                    self.push_task_doc_rows(&mut rows, t);
+                }
+            }
+        }
+
+        rows.push(RailRow::SectionHeader(format!("ACTIVE ({})", active.len())));
+        for t in &active {
+            rows.push(RailRow::Task {
+                task_id: t.task.clone(),
+                needs_attention: false,
+                closed: false,
+            });
+            if self.expanded_tasks.contains(&t.task) {
+                self.push_task_doc_rows(&mut rows, t);
+            }
+        }
+
+        rows.push(RailRow::ClosedToggle);
+        if self.show_closed {
+            for t in &closed {
+                rows.push(RailRow::Task {
+                    task_id: t.task.clone(),
+                    needs_attention: false,
+                    closed: true,
+                });
+            }
+        }
+
+        rows.push(RailRow::ClaimsToggle);
+        if self.show_claims {
+            for idx in 0..self.status.claims.len() {
+                rows.push(RailRow::ClaimRow(idx));
+            }
+        }
+
+        rows
+    }
+
+    fn push_task_doc_rows(&self, rows: &mut Vec<RailRow>, t: &TaskSummary) {
+        rows.push(RailRow::TaskDoc {
+            task_id: t.task.clone(),
+            label: "state.md".to_string(),
+            doc: BoardDocKind::State,
+        });
+        if let Some(sr) = resolve_stage_file(&self.root, &t.task, &t.stage)
+            && sr.exists
+        {
+            let p = PathBuf::from(&sr.path);
+            let label = p
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| "stage.md".to_string());
+            rows.push(RailRow::TaskDoc {
+                task_id: t.task.clone(),
+                label,
+                doc: BoardDocKind::Stage(p),
+            });
+        }
+        let readme = self.root.join(format!(".orbit/tasks/{}/README.md", t.task));
+        if readme.is_file() {
+            rows.push(RailRow::TaskDoc {
+                task_id: t.task.clone(),
+                label: "README.md".to_string(),
+                doc: BoardDocKind::Readme,
+            });
+        }
+        let hist = self
+            .root
+            .join(format!(".orbit/tasks/{}/history.md", t.task));
+        if hist.is_file() {
+            rows.push(RailRow::TaskDoc {
+                task_id: t.task.clone(),
+                label: "history.md".to_string(),
+                doc: BoardDocKind::History,
+            });
+        }
+    }
+
+    fn seed_tabs_and_selection(&mut self, explicit: Option<String>) {
+        let (tabs, selected) = {
+            let (attention, active, closed) = self.classified_tasks();
+            let mut tabs = Vec::new();
+            for t in attention.iter().chain(active.iter()) {
+                if tabs.len() < MAX_OPEN_TABS && !tabs.contains(&t.task) {
+                    tabs.push(t.task.clone());
+                }
+            }
+            if let Some(ref tid) = explicit
+                && !tabs.contains(tid)
+            {
+                if tabs.len() >= MAX_OPEN_TABS {
+                    tabs.remove(0);
+                }
+                tabs.push(tid.clone());
+            }
+            let selected = explicit
+                .filter(|id| self.status.tasks.iter().any(|t| &t.task == id))
+                .or_else(|| attention.first().map(|t| t.task.clone()))
+                .or_else(|| active.first().map(|t| t.task.clone()))
+                .or_else(|| closed.first().map(|t| t.task.clone()));
+            (tabs, selected)
+        };
+        self.open_tabs = tabs;
+        self.selected_task = selected;
+        if let Some(ref tid) = self.selected_task {
+            self.expanded_tasks.insert(tid.clone());
+        }
+    }
+
+    fn ensure_tab(&mut self, tid: &str) {
+        if self.open_tabs.iter().any(|t| t == tid) {
+            return;
+        }
+        if self.open_tabs.len() >= MAX_OPEN_TABS {
+            self.open_tabs.remove(0);
+        }
+        self.open_tabs.push(tid.to_string());
+    }
+
+    pub fn select_task(&mut self, tid: String) {
+        self.selected_task = Some(tid.clone());
+        self.ensure_tab(&tid);
+        self.expanded_tasks.insert(tid);
+        self.active_doc = BoardDocKind::State;
+        self.main_scroll = 0;
+        self.reload_active_doc();
+        if self.logs.visible {
+            self.refresh_log_target();
+        }
+    }
+
+    pub fn reload_active_doc(&mut self) {
+        let Some(tid) = self.selected_task.clone() else {
+            self.doc_path = None;
+            self.doc_content =
+                "# No Orbit tasks found\n\nRun `coord.py init-task` to create one.\n".to_string();
+            return;
+        };
+        let path = match &self.active_doc {
+            BoardDocKind::State => self.root.join(format!(".orbit/tasks/{tid}/state.md")),
+            BoardDocKind::Stage(p) => p.clone(),
+            BoardDocKind::Readme => self.root.join(format!(".orbit/tasks/{tid}/README.md")),
+            BoardDocKind::History => self.root.join(format!(".orbit/tasks/{tid}/history.md")),
+        };
+        self.doc_path = Some(path.clone());
+        self.doc_content = fs::read_to_string(&path).unwrap_or_else(|_| {
+            format!(
+                "# Missing file\n\n`{}` does not exist yet.\n",
+                path.display()
+            )
+        });
+    }
+
+    pub fn cycle_board_doc(&mut self) {
+        let Some(t) = self.selected_task_summary().cloned() else {
+            return;
+        };
+        let mut docs = vec![BoardDocKind::State];
+        if let Some(sr) = resolve_stage_file(&self.root, &t.task, &t.stage)
+            && sr.exists
+        {
+            docs.push(BoardDocKind::Stage(PathBuf::from(sr.path)));
+        }
+        let readme = self.root.join(format!(".orbit/tasks/{}/README.md", t.task));
+        if readme.is_file() {
+            docs.push(BoardDocKind::Readme);
+        }
+        let hist = self
+            .root
+            .join(format!(".orbit/tasks/{}/history.md", t.task));
+        if hist.is_file() {
+            docs.push(BoardDocKind::History);
+        }
+        let idx = docs.iter().position(|d| d == &self.active_doc).unwrap_or(0);
+        self.active_doc = docs[(idx + 1) % docs.len()].clone();
+        self.main_scroll = 0;
+        self.reload_active_doc();
+    }
+
+    pub fn refresh_log_target(&mut self) {
+        let Some(tid) = self.selected_task.as_deref() else {
+            self.logs.path = None;
+            self.logs.lines.clear();
+            self.logs.offset = 0;
+            return;
+        };
+        let runs_dir = self.root.join(format!(".orbit/tasks/{tid}/runs"));
+        let newest = find_newest_log_file(&runs_dir);
+        if newest != self.logs.path {
+            self.logs.path = newest;
+            self.logs.offset = 0;
+            self.logs.lines.clear();
+            self.logs.scroll = 0;
+            self.logs.follow = true;
+        }
+        self.poll_log_append();
+    }
+
+    /// Incrementally read newly appended bytes from `self.logs.path` without re-reading the entire file.
+    pub fn poll_log_append(&mut self) {
+        let Some(ref path) = self.logs.path else {
+            return;
+        };
+        let Ok(meta) = fs::metadata(path) else {
+            return;
+        };
+        let len = meta.len();
+        if len < self.logs.offset {
+            // File truncated or rotated; reset from start.
+            self.logs.offset = 0;
+            self.logs.lines.clear();
+        }
+        if len == self.logs.offset {
+            return;
+        }
+        let Ok(mut file) = File::open(path) else {
+            return;
+        };
+        if file.seek(SeekFrom::Start(self.logs.offset)).is_err() {
+            return;
+        }
+        let mut buf = Vec::new();
+        if file.read_to_end(&mut buf).is_err() {
+            return;
+        }
+        self.logs.offset += buf.len() as u64;
+        let chunk = String::from_utf8_lossy(&buf);
+        for line in chunk.lines() {
+            self.logs.lines.push(line.to_string());
+        }
+        if self.logs.lines.len() > 5000 {
+            let drain = self.logs.lines.len() - 5000;
+            self.logs.lines.drain(0..drain);
+        }
+        if self.logs.follow {
+            self.logs.scroll = self.logs.lines.len().saturating_sub(1);
+        }
+    }
+
+    pub fn set_toast(&mut self, level: ToastLevel, text: impl Into<String>) {
+        self.toast = Some(Toast {
+            level,
+            text: text.into(),
+            remaining_ticks: 4,
+        });
+    }
+
+    pub fn palette_items(&self, query: &str) -> Vec<PaletteItem> {
+        let mut all = vec![
+            PaletteItem {
+                id: "act:handoff".into(),
+                label: "Handoff selected task".into(),
+                hint: "h".into(),
+            },
+            PaletteItem {
+                id: "act:decide".into(),
+                label: "Record decision".into(),
+                hint: "D".into(),
+            },
+            PaletteItem {
+                id: "act:state".into(),
+                label: "Set task state".into(),
+                hint: "S".into(),
+            },
+            PaletteItem {
+                id: "act:copy".into(),
+                label: "Copy pickup prompt (OSC 52)".into(),
+                hint: "p".into(),
+            },
+            PaletteItem {
+                id: "act:logs".into(),
+                label: "Toggle live runs/*.log split".into(),
+                hint: "l".into(),
+            },
+            PaletteItem {
+                id: "act:editor".into(),
+                label: "Open active doc in $EDITOR".into(),
+                hint: "e".into(),
+            },
+            PaletteItem {
+                id: "act:refresh".into(),
+                label: "Force board refresh".into(),
+                hint: "r".into(),
+            },
+            PaletteItem {
+                id: "act:help".into(),
+                label: "Open help cheatsheet".into(),
+                hint: "?".into(),
+            },
+            PaletteItem {
+                id: "act:quit".into(),
+                label: "Quit orbit-tui".into(),
+                hint: "q".into(),
+            },
+        ];
+        for t in &self.status.tasks {
+            all.push(PaletteItem {
+                id: format!("task:{}", t.task),
+                label: format!("Switch task: {}", t.task),
+                hint: format!("[{}]", t.state),
+            });
+        }
+        let q = query.trim().to_ascii_lowercase();
+        if q.is_empty() {
+            return all;
+        }
+        all.into_iter()
+            .filter(|item| {
+                item.label.to_ascii_lowercase().contains(&q)
+                    || item.hint.to_ascii_lowercase().contains(&q)
+            })
+            .collect()
+    }
+
+    fn sync_rail_cursor_to_selected(&mut self) {
+        let rows = self.build_rail_rows();
+        if let Some(ref tid) = self.selected_task
+            && let Some(pos) = rows
+                .iter()
+                .position(|r| matches!(r, RailRow::Task { task_id, .. } if task_id == tid))
+        {
+            self.rail_cursor = pos;
+            return;
+        }
+        self.rail_cursor = self.rail_cursor.min(rows.len().saturating_sub(1));
+    }
+
+    fn move_rail_cursor(&mut self, delta: isize) {
+        let rows = self.build_rail_rows();
+        if rows.is_empty() {
+            self.rail_cursor = 0;
+            return;
+        }
+        let mut idx = self.rail_cursor.min(rows.len() - 1) as isize;
+        for _ in 0..rows.len() {
+            idx = (idx + delta).clamp(0, (rows.len() - 1) as isize);
+            if !matches!(rows[idx as usize], RailRow::SectionHeader(_)) {
+                self.rail_cursor = idx as usize;
+                return;
+            }
+            if idx == 0 || idx as usize == rows.len() - 1 {
+                break;
+            }
+        }
+    }
+
+    /// Pure Elm state transition function. Returns side-effect `AppAction`s for `runtime.rs`.
+    pub fn reduce(&mut self, event: AppEvent) -> Vec<AppAction> {
+        match event {
+            AppEvent::Resize(cols, rows) => {
+                self.terminal_size = (cols, rows);
+                if self.rail_user_override.is_none() {
+                    self.rail_visible = cols >= 72;
+                }
+                Vec::new()
+            }
+            AppEvent::FocusLost => {
+                self.focused = false;
+                Vec::new()
+            }
+            AppEvent::FocusGained => {
+                self.focused = true;
+                vec![AppAction::FetchStatus]
+            }
+            AppEvent::TickWatch => {
+                if let Some(ref mut toast) = self.toast {
+                    if toast.remaining_ticks <= 1 {
+                        self.toast = None;
+                    } else {
+                        toast.remaining_ticks -= 1;
+                    }
+                }
+                if !self.focused {
+                    return Vec::new();
+                }
+                let sig = orbit_core::v4::compute_signature(&self.root);
+                if !self.last_watch_sig.is_empty() && sig != self.last_watch_sig {
+                    self.last_watch_sig = sig;
+                    return vec![AppAction::FetchStatus];
+                }
+                self.last_watch_sig = sig;
+                Vec::new()
+            }
+            AppEvent::TickLog => {
+                if self.logs.visible {
+                    self.poll_log_append();
+                }
+                Vec::new()
+            }
+            AppEvent::RefreshDone(Ok(fresh)) => {
+                self.status = fresh;
+                if self.selected_task.is_none()
+                    || !self
+                        .status
+                        .tasks
+                        .iter()
+                        .any(|t| Some(&t.task) == self.selected_task.as_ref())
+                {
+                    self.seed_tabs_and_selection(self.selected_task.clone());
+                }
+                // Update expected_rev in open composer modals after stale refresh.
+                if let Some(
+                    ModalState::Handoff {
+                        task, expected_rev, ..
+                    }
+                    | ModalState::Decide {
+                        task, expected_rev, ..
+                    }
+                    | ModalState::SetState {
+                        task, expected_rev, ..
+                    },
+                ) = self.modal.as_mut()
+                    && let Some(t) = self.status.tasks.iter().find(|t| &t.task == task)
+                {
+                    *expected_rev = t.board_revision.clone();
+                }
+                self.reload_active_doc();
+                Vec::new()
+            }
+            AppEvent::RefreshDone(Err(msg)) => {
+                self.cas_badge = CasBadge::Error(msg.clone());
+                self.set_toast(ToastLevel::Error, format!("refresh failed: {msg}"));
+                Vec::new()
+            }
+            AppEvent::MutationDone(outcome) => {
+                if outcome.ok {
+                    self.modal = None;
+                    self.cas_badge = if self.readonly {
+                        CasBadge::ReadOnly
+                    } else {
+                        CasBadge::Ok
+                    };
+                    self.set_toast(ToastLevel::Info, outcome.message);
+                    return vec![AppAction::FetchStatus];
+                }
+                match outcome.exit_code {
+                    3 => {
+                        self.cas_badge = CasBadge::Stale;
+                        let notice = format!(
+                            "Stale revision/conflict ({}) — refreshed; review and retry",
+                            outcome.message
+                        );
+                        self.set_modal_error(&notice);
+                        self.set_toast(ToastLevel::Warn, notice);
+                        vec![AppAction::FetchStatus]
+                    }
+                    4 => {
+                        self.cas_badge = CasBadge::Busy;
+                        let notice = "Coordination lock busy; retry shortly".to_string();
+                        self.set_modal_error(&notice);
+                        self.set_toast(ToastLevel::Warn, notice);
+                        Vec::new()
+                    }
+                    _ => {
+                        let notice = format!("{}: {}", outcome.label, outcome.message);
+                        self.set_modal_error(&notice);
+                        self.set_toast(ToastLevel::Error, notice);
+                        Vec::new()
+                    }
+                }
+            }
+            AppEvent::Mouse(m) => {
+                match m.kind {
+                    MouseEventKind::ScrollDown => self.scroll_focused(3),
+                    MouseEventKind::ScrollUp => self.scroll_focused(-3),
+                    _ => {}
+                }
+                Vec::new()
+            }
+            AppEvent::Key(key) => {
+                if key.kind == KeyEventKind::Release {
+                    return Vec::new();
+                }
+                if key.modifiers.contains(KeyModifiers::CONTROL)
+                    && matches!(key.code, KeyCode::Char('q') | KeyCode::Char('c'))
+                {
+                    self.should_quit = true;
+                    return vec![AppAction::Quit];
+                }
+                if self.modal.is_some() {
+                    return self.reduce_modal_key(key);
+                }
+                self.reduce_normal_key(key)
+            }
+        }
+    }
+
+    fn set_modal_error(&mut self, msg: &str) {
+        if let Some(ref mut modal) = self.modal {
+            match modal {
+                ModalState::Handoff { error, .. }
+                | ModalState::Decide { error, .. }
+                | ModalState::SetState { error, .. } => {
+                    *error = Some(msg.to_string());
+                }
+                ModalState::ConfirmRelease { .. } => {
+                    self.modal = None;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn scroll_focused(&mut self, delta: isize) {
+        match self.focus {
+            FocusPane::Rail => self.move_rail_cursor(if delta >= 0 { 1 } else { -1 }),
+            FocusPane::Main => {
+                if delta >= 0 {
+                    self.main_scroll = self.main_scroll.saturating_add(delta as u16);
+                } else {
+                    self.main_scroll = self.main_scroll.saturating_sub((-delta) as u16);
+                }
+            }
+            FocusPane::Logs => {
+                if delta >= 0 {
+                    let max_idx = self.logs.lines.len().saturating_sub(1);
+                    self.logs.scroll = (self.logs.scroll + delta as usize).min(max_idx);
+                    if self.logs.scroll >= max_idx {
+                        self.logs.follow = true;
+                    }
+                } else {
+                    self.logs.follow = false;
+                    self.logs.scroll = self.logs.scroll.saturating_sub((-delta) as usize);
+                }
+            }
+        }
+    }
+
+    fn reduce_normal_key(&mut self, key: KeyEvent) -> Vec<AppAction> {
+        if key.modifiers.contains(KeyModifiers::CONTROL) {
+            match key.code {
+                KeyCode::Char('p') => {
+                    self.modal = Some(ModalState::CommandPalette {
+                        query: String::new(),
+                        selected: 0,
+                    });
+                    return Vec::new();
+                }
+                KeyCode::Char('d') => {
+                    self.scroll_focused(10);
+                    return Vec::new();
+                }
+                KeyCode::Char('u') => {
+                    self.scroll_focused(-10);
+                    return Vec::new();
+                }
+                _ => {}
+            }
+        }
+
+        match key.code {
+            KeyCode::Char('Q') | KeyCode::Char('q') => {
+                self.should_quit = true;
+                vec![AppAction::Quit]
+            }
+            KeyCode::Esc => {
+                self.focus = FocusPane::Rail;
+                Vec::new()
+            }
+            KeyCode::Char('1') => {
+                self.active_mode = ViewMode::Board;
+                Vec::new()
+            }
+            KeyCode::Char('2') => {
+                self.active_mode = ViewMode::Files;
+                Vec::new()
+            }
+            KeyCode::Char('3') => {
+                self.active_mode = ViewMode::Diff;
+                Vec::new()
+            }
+            KeyCode::Tab => {
+                self.focus = match self.focus {
+                    FocusPane::Rail => FocusPane::Main,
+                    FocusPane::Main => {
+                        if self.logs.visible {
+                            FocusPane::Logs
+                        } else if self.rail_visible {
+                            FocusPane::Rail
+                        } else {
+                            FocusPane::Main
+                        }
+                    }
+                    FocusPane::Logs => {
+                        if self.rail_visible {
+                            FocusPane::Rail
+                        } else {
+                            FocusPane::Main
+                        }
+                    }
+                };
+                Vec::new()
+            }
+            KeyCode::BackTab => {
+                if self.open_tabs.len() > 1 {
+                    let cur = self
+                        .selected_task
+                        .as_deref()
+                        .and_then(|id| self.open_tabs.iter().position(|t| t == id))
+                        .unwrap_or(0);
+                    let next_id = self.open_tabs[(cur + 1) % self.open_tabs.len()].clone();
+                    self.select_task(next_id);
+                }
+                Vec::new()
+            }
+            KeyCode::Char('b') => {
+                self.rail_visible = !self.rail_visible;
+                self.rail_user_override = Some(self.rail_visible);
+                if !self.rail_visible && self.focus == FocusPane::Rail {
+                    self.focus = FocusPane::Main;
+                }
+                Vec::new()
+            }
+            KeyCode::Char('c') => {
+                self.show_closed = !self.show_closed;
+                Vec::new()
+            }
+            KeyCode::Char('C') => {
+                self.show_claims = !self.show_claims;
+                Vec::new()
+            }
+            KeyCode::Char('s') => {
+                self.cycle_board_doc();
+                Vec::new()
+            }
+            KeyCode::Char('w') => {
+                self.wrap_lines = !self.wrap_lines;
+                self.set_toast(
+                    ToastLevel::Info,
+                    if self.wrap_lines {
+                        "[WRAP ON]"
+                    } else {
+                        "[WRAP OFF]"
+                    },
+                );
+                Vec::new()
+            }
+            KeyCode::Char('l') => {
+                self.logs.visible = !self.logs.visible;
+                if self.logs.visible {
+                    self.refresh_log_target();
+                } else if self.focus == FocusPane::Logs {
+                    self.focus = FocusPane::Main;
+                }
+                Vec::new()
+            }
+            KeyCode::Char('r') => {
+                self.set_toast(ToastLevel::Info, "Refreshing board…");
+                vec![AppAction::FetchStatus]
+            }
+            KeyCode::Char('?') => {
+                self.modal = Some(ModalState::Help { scroll: 0 });
+                Vec::new()
+            }
+            KeyCode::Char('p') => self.trigger_copy_pickup(),
+            KeyCode::Char('h') => {
+                self.open_handoff_modal();
+                Vec::new()
+            }
+            KeyCode::Char('D') => {
+                self.open_decide_modal();
+                Vec::new()
+            }
+            KeyCode::Char('S') => {
+                self.open_set_state_modal();
+                Vec::new()
+            }
+            KeyCode::Char('x') => {
+                self.open_release_modal();
+                Vec::new()
+            }
+            KeyCode::Char('e') => self.trigger_open_editor(),
+            KeyCode::Char('j') | KeyCode::Down => {
+                self.scroll_focused(1);
+                Vec::new()
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                self.scroll_focused(-1);
+                Vec::new()
+            }
+            KeyCode::PageDown => {
+                self.scroll_focused(15);
+                Vec::new()
+            }
+            KeyCode::PageUp => {
+                self.scroll_focused(-15);
+                Vec::new()
+            }
+            KeyCode::Char('g') => {
+                match self.focus {
+                    FocusPane::Main => self.main_scroll = 0,
+                    FocusPane::Logs => {
+                        self.logs.follow = false;
+                        self.logs.scroll = 0;
+                    }
+                    FocusPane::Rail => self.rail_cursor = 0,
+                }
+                Vec::new()
+            }
+            KeyCode::Char('G') => {
+                match self.focus {
+                    FocusPane::Main => {
+                        self.main_scroll =
+                            self.doc_content.lines().count().min(u16::MAX as usize) as u16;
+                    }
+                    FocusPane::Logs => {
+                        self.logs.follow = true;
+                        self.logs.scroll = self.logs.lines.len().saturating_sub(1);
+                    }
+                    FocusPane::Rail => {
+                        let len = self.build_rail_rows().len();
+                        self.rail_cursor = len.saturating_sub(1);
+                    }
+                }
+                Vec::new()
+            }
+            KeyCode::Enter | KeyCode::Char(' ') if self.focus == FocusPane::Rail => {
+                self.activate_rail_row()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn activate_rail_row(&mut self) -> Vec<AppAction> {
+        let rows = self.build_rail_rows();
+        let Some(row) = rows.get(self.rail_cursor).cloned() else {
+            return Vec::new();
+        };
+        match row {
+            RailRow::SearchBar => {
+                self.modal = Some(ModalState::CommandPalette {
+                    query: String::new(),
+                    selected: 0,
+                });
+            }
+            RailRow::ClosedToggle => self.show_closed = !self.show_closed,
+            RailRow::ClaimsToggle => self.show_claims = !self.show_claims,
+            RailRow::Task { task_id, .. } => {
+                if self.selected_task.as_deref() == Some(task_id.as_str()) {
+                    if self.expanded_tasks.contains(&task_id) {
+                        self.expanded_tasks.remove(&task_id);
+                    } else {
+                        self.expanded_tasks.insert(task_id);
+                    }
+                } else {
+                    self.select_task(task_id);
+                }
+            }
+            RailRow::TaskDoc { task_id, doc, .. } => {
+                self.selected_task = Some(task_id.clone());
+                self.ensure_tab(&task_id);
+                self.active_mode = ViewMode::Board;
+                self.active_doc = doc;
+                self.main_scroll = 0;
+                self.reload_active_doc();
+                self.focus = FocusPane::Main;
+            }
+            RailRow::ClaimRow(idx) => {
+                if let Some(claim) = self.status.claims.get(idx).cloned() {
+                    if self.readonly {
+                        self.set_toast(
+                            ToastLevel::Warn,
+                            "orbit: --readonly mode blocks claim release",
+                        );
+                    } else {
+                        self.modal = Some(ModalState::ConfirmRelease { claim });
+                    }
+                }
+            }
+            RailRow::SectionHeader(_) => {}
+        }
+        Vec::new()
+    }
+
+    fn trigger_copy_pickup(&mut self) -> Vec<AppAction> {
+        let Some(t) = self.selected_task_summary() else {
+            self.set_toast(ToastLevel::Warn, "No task selected");
+            return Vec::new();
+        };
+        let prompt = build_pickup_prompt(t, &self.root);
+        self.set_toast(
+            ToastLevel::Info,
+            format!("Copied pickup prompt for {} (OSC 52)", t.task),
+        );
+        vec![AppAction::CopyOsc52(prompt)]
+    }
+
+    fn trigger_open_editor(&mut self) -> Vec<AppAction> {
+        if self.readonly {
+            self.set_toast(ToastLevel::Warn, "orbit: --readonly mode blocks editing");
+            return Vec::new();
+        }
+        let Some(path) = self.doc_path.clone() else {
+            self.set_toast(ToastLevel::Warn, "No document open");
+            return Vec::new();
+        };
+        if is_protected_path(&self.root, &path) {
+            self.set_toast(
+                ToastLevel::Warn,
+                "orbit: protected file — use h/D/S to update via CAS",
+            );
+            return Vec::new();
+        }
+        vec![AppAction::OpenExternalEditor(path)]
+    }
+
+    fn open_handoff_modal(&mut self) {
+        if self.readonly {
+            self.set_toast(ToastLevel::Warn, "orbit: --readonly mode blocks mutations");
+            return;
+        }
+        let Some(t) = self.selected_task_summary().cloned() else {
+            self.set_toast(ToastLevel::Warn, "Select a task first");
+            return;
+        };
+        self.modal = Some(ModalState::Handoff {
+            task: t.task,
+            expected_rev: t.board_revision,
+            state_idx: 0,
+            next_input: t.next,
+            msg: TextComposer::new(""),
+            active_field: ComposerField::Message,
+            error: None,
+        });
+    }
+
+    fn open_decide_modal(&mut self) {
+        if self.readonly {
+            self.set_toast(ToastLevel::Warn, "orbit: --readonly mode blocks mutations");
+            return;
+        }
+        let Some(t) = self.selected_task_summary().cloned() else {
+            self.set_toast(ToastLevel::Warn, "Select a task first");
+            return;
+        };
+        self.modal = Some(ModalState::Decide {
+            task: t.task,
+            expected_rev: t.board_revision,
+            kind_idx: 0,
+            msg: TextComposer::new(""),
+            active_field: ComposerField::Message,
+            error: None,
+        });
+    }
+
+    fn open_set_state_modal(&mut self) {
+        if self.readonly {
+            self.set_toast(ToastLevel::Warn, "orbit: --readonly mode blocks mutations");
+            return;
+        }
+        let Some(t) = self.selected_task_summary().cloned() else {
+            self.set_toast(ToastLevel::Warn, "Select a task first");
+            return;
+        };
+        let state_idx = SET_STATES
+            .iter()
+            .position(|s| s.eq_ignore_ascii_case(t.state.trim()))
+            .unwrap_or(0);
+        self.modal = Some(ModalState::SetState {
+            task: t.task,
+            expected_rev: t.board_revision,
+            state_idx,
+            next_input: t.next,
+            msg: TextComposer::new(""),
+            active_field: ComposerField::StateOrKind,
+            error: None,
+        });
+    }
+
+    fn open_release_modal(&mut self) {
+        if self.readonly {
+            self.set_toast(
+                ToastLevel::Warn,
+                "orbit: --readonly mode blocks claim release",
+            );
+            return;
+        }
+        let rows = self.build_rail_rows();
+        if let Some(RailRow::ClaimRow(idx)) = rows.get(self.rail_cursor)
+            && let Some(claim) = self.status.claims.get(*idx).cloned()
+        {
+            self.modal = Some(ModalState::ConfirmRelease { claim });
+            return;
+        }
+        if let Some(tid) = self.selected_task.as_deref()
+            && let Some(claim) = self.status.claims.iter().find(|c| c.task == tid).cloned()
+        {
+            self.modal = Some(ModalState::ConfirmRelease { claim });
+            return;
+        }
+        self.set_toast(
+            ToastLevel::Info,
+            "No active claim selected (press C to expand claims)",
+        );
+    }
+
+    fn reduce_modal_key(&mut self, key: KeyEvent) -> Vec<AppAction> {
+        let Some(modal) = self.modal.take() else {
+            return Vec::new();
+        };
+        match modal {
+            ModalState::Help { mut scroll } => {
+                match key.code {
+                    KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('?') => {}
+                    KeyCode::Char('j') | KeyCode::Down => {
+                        scroll = scroll.saturating_add(1);
+                        self.modal = Some(ModalState::Help { scroll });
+                    }
+                    KeyCode::Char('k') | KeyCode::Up => {
+                        scroll = scroll.saturating_sub(1);
+                        self.modal = Some(ModalState::Help { scroll });
+                    }
+                    _ => self.modal = Some(ModalState::Help { scroll }),
+                }
+                Vec::new()
+            }
+            ModalState::ConfirmRelease { claim } => match key.code {
+                KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('q') => Vec::new(),
+                KeyCode::Char('y') | KeyCode::Enter => {
+                    vec![AppAction::RunRelease(ReleaseRequest {
+                        task: claim.task,
+                        session: claim.session,
+                        claim: claim.claim,
+                    })]
+                }
+                _ => {
+                    self.modal = Some(ModalState::ConfirmRelease { claim });
+                    Vec::new()
+                }
+            },
+            ModalState::CommandPalette {
+                mut query,
+                mut selected,
+            } => match key.code {
+                KeyCode::Esc => Vec::new(),
+                KeyCode::Up => {
+                    selected = selected.saturating_sub(1);
+                    self.modal = Some(ModalState::CommandPalette { query, selected });
+                    Vec::new()
+                }
+                KeyCode::Down => {
+                    let count = self.palette_items(&query).len();
+                    if count > 0 {
+                        selected = (selected + 1).min(count - 1);
+                    }
+                    self.modal = Some(ModalState::CommandPalette { query, selected });
+                    Vec::new()
+                }
+                KeyCode::Backspace => {
+                    query.pop();
+                    selected = 0;
+                    self.modal = Some(ModalState::CommandPalette { query, selected });
+                    Vec::new()
+                }
+                KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    query.push(c);
+                    selected = 0;
+                    self.modal = Some(ModalState::CommandPalette { query, selected });
+                    Vec::new()
+                }
+                KeyCode::Enter => {
+                    let items = self.palette_items(&query);
+                    let chosen = items.get(selected).cloned();
+                    if let Some(item) = chosen {
+                        return self.execute_palette_item(&item.id);
+                    }
+                    Vec::new()
+                }
+                _ => {
+                    self.modal = Some(ModalState::CommandPalette { query, selected });
+                    Vec::new()
+                }
+            },
+            ModalState::Handoff {
+                task,
+                expected_rev,
+                mut state_idx,
+                mut next_input,
+                mut msg,
+                mut active_field,
+                mut error,
+            } => {
+                if key.code == KeyCode::Esc {
+                    return Vec::new();
+                }
+                if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('s') {
+                    match msg.normalized_single_line() {
+                        Ok(text) => {
+                            let state = if state_idx == 0 {
+                                None
+                            } else {
+                                Some(HANDOFF_STATES[state_idx].to_string())
+                            };
+                            let next = if next_input.trim().is_empty() {
+                                None
+                            } else {
+                                Some(next_input.trim().to_string())
+                            };
+                            let req = HandoffRequest {
+                                task: task.clone(),
+                                by: "user/orbit-tui".to_string(),
+                                msg: text,
+                                state,
+                                stage: None,
+                                next,
+                                blocker: None,
+                                expected: (!expected_rev.is_empty())
+                                    .then_some(expected_rev.clone()),
+                                op_id: None,
+                                decisions: Vec::new(),
+                                print_prompt: false,
+                            };
+                            self.modal = Some(ModalState::Handoff {
+                                task,
+                                expected_rev,
+                                state_idx,
+                                next_input,
+                                msg,
+                                active_field,
+                                error: None,
+                            });
+                            return vec![AppAction::RunHandoff(req)];
+                        }
+                        Err(e) => error = Some(e),
+                    }
+                } else if key.code == KeyCode::Tab {
+                    active_field = match active_field {
+                        ComposerField::StateOrKind => ComposerField::Next,
+                        ComposerField::Next => ComposerField::Message,
+                        ComposerField::Message => ComposerField::StateOrKind,
+                    };
+                } else {
+                    error = None;
+                    match active_field {
+                        ComposerField::StateOrKind => match key.code {
+                            KeyCode::Left => {
+                                state_idx =
+                                    (state_idx + HANDOFF_STATES.len() - 1) % HANDOFF_STATES.len();
+                            }
+                            KeyCode::Right | KeyCode::Char(' ') => {
+                                state_idx = (state_idx + 1) % HANDOFF_STATES.len();
+                            }
+                            _ => {}
+                        },
+                        ComposerField::Next => match key.code {
+                            KeyCode::Backspace => {
+                                next_input.pop();
+                            }
+                            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                                next_input.push(c);
+                            }
+                            _ => {}
+                        },
+                        ComposerField::Message => msg.handle_key(key),
+                    }
+                }
+                self.modal = Some(ModalState::Handoff {
+                    task,
+                    expected_rev,
+                    state_idx,
+                    next_input,
+                    msg,
+                    active_field,
+                    error,
+                });
+                Vec::new()
+            }
+            ModalState::Decide {
+                task,
+                expected_rev,
+                mut kind_idx,
+                mut msg,
+                mut active_field,
+                mut error,
+            } => {
+                if key.code == KeyCode::Esc {
+                    return Vec::new();
+                }
+                if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('s') {
+                    match msg.normalized_single_line() {
+                        Ok(text) => {
+                            let req = DecideRequest {
+                                task: task.clone(),
+                                by: "user/orbit-tui".to_string(),
+                                msg: text,
+                                kind: Some(DECIDE_KINDS[kind_idx].to_string()),
+                                expected: (!expected_rev.is_empty())
+                                    .then_some(expected_rev.clone()),
+                                op_id: None,
+                            };
+                            self.modal = Some(ModalState::Decide {
+                                task,
+                                expected_rev,
+                                kind_idx,
+                                msg,
+                                active_field,
+                                error: None,
+                            });
+                            return vec![AppAction::RunDecide(req)];
+                        }
+                        Err(e) => error = Some(e),
+                    }
+                } else if key.code == KeyCode::Tab {
+                    active_field = match active_field {
+                        ComposerField::StateOrKind => ComposerField::Message,
+                        _ => ComposerField::StateOrKind,
+                    };
+                } else {
+                    error = None;
+                    match active_field {
+                        ComposerField::StateOrKind => {
+                            if matches!(
+                                key.code,
+                                KeyCode::Left | KeyCode::Right | KeyCode::Char(' ')
+                            ) {
+                                kind_idx = (kind_idx + 1) % DECIDE_KINDS.len();
+                            }
+                        }
+                        _ => msg.handle_key(key),
+                    }
+                }
+                self.modal = Some(ModalState::Decide {
+                    task,
+                    expected_rev,
+                    kind_idx,
+                    msg,
+                    active_field,
+                    error,
+                });
+                Vec::new()
+            }
+            ModalState::SetState {
+                task,
+                expected_rev,
+                mut state_idx,
+                mut next_input,
+                mut msg,
+                mut active_field,
+                mut error,
+            } => {
+                if key.code == KeyCode::Esc {
+                    return Vec::new();
+                }
+                if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('s') {
+                    let chosen_state = SET_STATES[state_idx].to_string();
+                    let note = match msg.normalized_single_line() {
+                        Ok(t) => t,
+                        Err(_) => format!("set state to {chosen_state} via orbit-tui"),
+                    };
+                    let next = if next_input.trim().is_empty() {
+                        None
+                    } else {
+                        Some(next_input.trim().to_string())
+                    };
+                    let req = HandoffRequest {
+                        task: task.clone(),
+                        by: "user/orbit-tui".to_string(),
+                        msg: note,
+                        state: Some(chosen_state),
+                        stage: None,
+                        next,
+                        blocker: None,
+                        expected: (!expected_rev.is_empty()).then_some(expected_rev.clone()),
+                        op_id: None,
+                        decisions: Vec::new(),
+                        print_prompt: false,
+                    };
+                    self.modal = Some(ModalState::SetState {
+                        task,
+                        expected_rev,
+                        state_idx,
+                        next_input,
+                        msg,
+                        active_field,
+                        error: None,
+                    });
+                    return vec![AppAction::RunHandoff(req)];
+                } else if key.code == KeyCode::Tab {
+                    active_field = match active_field {
+                        ComposerField::StateOrKind => ComposerField::Next,
+                        ComposerField::Next => ComposerField::Message,
+                        ComposerField::Message => ComposerField::StateOrKind,
+                    };
+                } else {
+                    error = None;
+                    match active_field {
+                        ComposerField::StateOrKind => match key.code {
+                            KeyCode::Left => {
+                                state_idx = (state_idx + SET_STATES.len() - 1) % SET_STATES.len();
+                            }
+                            KeyCode::Right | KeyCode::Char(' ') => {
+                                state_idx = (state_idx + 1) % SET_STATES.len();
+                            }
+                            _ => {}
+                        },
+                        ComposerField::Next => match key.code {
+                            KeyCode::Backspace => {
+                                next_input.pop();
+                            }
+                            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                                next_input.push(c);
+                            }
+                            _ => {}
+                        },
+                        ComposerField::Message => msg.handle_key(key),
+                    }
+                }
+                self.modal = Some(ModalState::SetState {
+                    task,
+                    expected_rev,
+                    state_idx,
+                    next_input,
+                    msg,
+                    active_field,
+                    error,
+                });
+                Vec::new()
+            }
+        }
+    }
+
+    fn execute_palette_item(&mut self, id: &str) -> Vec<AppAction> {
+        if let Some(tid) = id.strip_prefix("task:") {
+            self.select_task(tid.to_string());
+            return Vec::new();
+        }
+        match id {
+            "act:handoff" => {
+                self.open_handoff_modal();
+                Vec::new()
+            }
+            "act:decide" => {
+                self.open_decide_modal();
+                Vec::new()
+            }
+            "act:state" => {
+                self.open_set_state_modal();
+                Vec::new()
+            }
+            "act:copy" => self.trigger_copy_pickup(),
+            "act:logs" => {
+                self.logs.visible = !self.logs.visible;
+                if self.logs.visible {
+                    self.refresh_log_target();
+                }
+                Vec::new()
+            }
+            "act:editor" => self.trigger_open_editor(),
+            "act:refresh" => vec![AppAction::FetchStatus],
+            "act:help" => {
+                self.modal = Some(ModalState::Help { scroll: 0 });
+                Vec::new()
+            }
+            "act:quit" => {
+                self.should_quit = true;
+                vec![AppAction::Quit]
+            }
+            _ => Vec::new(),
+        }
+    }
+}
+
+fn find_newest_log_file(dir: &Path) -> Option<PathBuf> {
+    if !dir.is_dir() {
+        return None;
+    }
+    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(cur) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&cur) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            if meta.is_dir() {
+                stack.push(path);
+            } else if meta.is_file() {
+                let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+                if matches!(ext, "log" | "txt" | "out" | "jsonl") {
+                    let mtime = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+                    if best.as_ref().is_none_or(|(b, _)| mtime > *b) {
+                        best = Some((mtime, path));
+                    }
+                }
+            }
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn composer_normalizes_multiline_and_checks_limit() {
+        let mut c = TextComposer::new("first line");
+        c.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        c.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::NONE));
+        c.handle_key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE));
+        assert_eq!(c.normalized_single_line().unwrap(), "first line ok");
+
+        let huge = TextComposer::new(&"a".repeat(MAX_MSG_CHARS + 1));
+        assert!(huge.normalized_single_line().is_err());
+    }
+}

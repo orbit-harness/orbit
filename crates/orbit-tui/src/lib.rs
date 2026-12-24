@@ -1,7 +1,14 @@
 //! Ratatui 0.30 terminal cockpit for Orbit.
 //!
-//! Slice 1A provides the clean compile boundary and option types;
-//! Slice 1B/1C implement the interactive views, watcher, and diff engine.
+//! Pure Elm-style state machine (`app`) decoupled from async runtime & terminal I/O
+//! (`runtime`, `terminal`, `popup`) so all views, breakpoints, modals, and CAS flows
+//! are deterministically testable via `ratatui::backend::TestBackend`.
+
+pub mod app;
+pub mod popup;
+pub mod runtime;
+pub mod terminal;
+pub mod views;
 
 use std::path::PathBuf;
 
@@ -16,12 +23,15 @@ pub struct TuiOptions {
     pub inline: bool,
 }
 
+/// Launch the interactive Orbit TUI cockpit.
 pub fn run(opts: TuiOptions) -> Result<(), OrbitError> {
-    Err(OrbitError::invalid(format!(
-        "orbit-tui interactive cockpit lands in Slice 1B (root={}, readonly={}, popup={}, inline={})",
-        opts.root.display(),
-        opts.readonly,
-        opts.popup,
-        opts.inline
-    )))
+    if opts.popup
+        && let Some(status) = popup::try_launch_tmux_popup(&opts)?
+    {
+        if status {
+            return Ok(());
+        }
+        return Err(OrbitError::invalid("tmux display-popup exited with error"));
+    }
+    runtime::run_app(opts)
 }

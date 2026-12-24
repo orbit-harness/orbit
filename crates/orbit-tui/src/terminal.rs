@@ -1,0 +1,192 @@
+use std::io::{self, Stdout, Write};
+use std::path::Path;
+use std::process::Command;
+
+use base64::Engine as _;
+use orbit_core::OrbitError;
+use ratatui::backend::CrosstermBackend;
+use ratatui::crossterm::event::{
+    DisableFocusChange, DisableMouseCapture, EnableFocusChange, EnableMouseCapture,
+};
+use ratatui::crossterm::execute;
+use ratatui::crossterm::terminal::{
+    EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
+};
+use ratatui::{Terminal, TerminalOptions, Viewport};
+
+pub type OrbitTerminal = Terminal<CrosstermBackend<Stdout>>;
+
+pub struct TerminalGuard {
+    pub terminal: OrbitTerminal,
+    inline: bool,
+}
+
+impl TerminalGuard {
+    pub fn enter(inline: bool) -> Result<Self, OrbitError> {
+        install_panic_hook(inline);
+        enable_raw_mode()?;
+        let mut stdout = io::stdout();
+        if inline {
+            execute!(stdout, EnableFocusChange)?;
+        } else {
+            execute!(
+                stdout,
+                EnterAlternateScreen,
+                EnableMouseCapture,
+                EnableFocusChange
+            )?;
+        }
+        let backend = CrosstermBackend::new(stdout);
+        let terminal = if inline {
+            Terminal::with_options(
+                backend,
+                TerminalOptions {
+                    viewport: Viewport::Inline(18),
+                },
+            )?
+        } else {
+            Terminal::new(backend)?
+        };
+        Ok(Self { terminal, inline })
+    }
+
+    /// Wrap frame rendering in CSI Mode 2026 synchronized output for flicker-free SSH rendering.
+    pub fn draw_synced<F>(&mut self, render_fn: F) -> Result<(), OrbitError>
+    where
+        F: FnOnce(&mut ratatui::Frame),
+    {
+        let mut out = io::stdout();
+        let _ = out.write_all(b"\x1b[?2026h");
+        let res = self.terminal.draw(render_fn);
+        let _ = out.write_all(b"\x1b[?2026l");
+        let _ = out.flush();
+        res?;
+        Ok(())
+    }
+
+    /// Cleanly suspend terminal raw mode / alt-screen, launch `$VISUAL`/`$EDITOR`/`vi`,
+    /// and restore the TUI on return.
+    pub fn run_external_editor(&mut self, path: &Path) -> Result<bool, OrbitError> {
+        self.suspend()?;
+        let editor = std::env::var("VISUAL")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                std::env::var("EDITOR")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+            })
+            .unwrap_or_else(|| "vi".to_string());
+
+        let mut parts = editor.split_whitespace();
+        let program = parts.next().unwrap_or("vi");
+        let mut cmd = Command::new(program);
+        cmd.args(parts).arg(path);
+        let status = cmd.status();
+
+        self.resume()?;
+        match status {
+            Ok(s) => Ok(s.success()),
+            Err(e) => Err(OrbitError::invalid(format!(
+                "failed to launch editor '{editor}': {e}"
+            ))),
+        }
+    }
+
+    fn suspend(&mut self) -> Result<(), OrbitError> {
+        disable_raw_mode()?;
+        let mut stdout = io::stdout();
+        if self.inline {
+            execute!(stdout, DisableFocusChange)?;
+        } else {
+            execute!(
+                stdout,
+                DisableMouseCapture,
+                DisableFocusChange,
+                LeaveAlternateScreen
+            )?;
+        }
+        self.terminal.show_cursor()?;
+        Ok(())
+    }
+
+    fn resume(&mut self) -> Result<(), OrbitError> {
+        enable_raw_mode()?;
+        let mut stdout = io::stdout();
+        if self.inline {
+            execute!(stdout, EnableFocusChange)?;
+        } else {
+            execute!(
+                stdout,
+                EnterAlternateScreen,
+                EnableMouseCapture,
+                EnableFocusChange
+            )?;
+        }
+        self.terminal.clear()?;
+        Ok(())
+    }
+}
+
+impl Drop for TerminalGuard {
+    fn drop(&mut self) {
+        let _ = restore_terminal_state(self.inline);
+    }
+}
+
+pub fn restore_terminal_state(inline: bool) -> io::Result<()> {
+    let _ = disable_raw_mode();
+    let mut stdout = io::stdout();
+    if inline {
+        let _ = execute!(stdout, DisableFocusChange);
+    } else {
+        let _ = execute!(
+            stdout,
+            DisableMouseCapture,
+            DisableFocusChange,
+            LeaveAlternateScreen
+        );
+    }
+    let _ = stdout.write_all(b"\x1b[?2026l");
+    stdout.flush()
+}
+
+fn install_panic_hook(inline: bool) {
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = restore_terminal_state(inline);
+        prev(info);
+    }));
+}
+
+/// Format an OSC 52 clipboard escape sequence (with `tmux` DCS passthrough when inside `$TMUX`).
+pub fn format_osc52_sequence(text: &str, in_tmux: bool) -> String {
+    let encoded = base64::engine::general_purpose::STANDARD.encode(text.as_bytes());
+    if in_tmux {
+        format!("\x1bPtmux;\x1b\x1b]52;c;{encoded}\x07\x1b\\")
+    } else {
+        format!("\x1b]52;c;{encoded}\x07")
+    }
+}
+
+/// Write an OSC 52 sequence to stdout to copy `text` into the host/SSH terminal clipboard.
+pub fn write_osc52(text: &str) -> io::Result<()> {
+    let in_tmux = std::env::var_os("TMUX").is_some();
+    let seq = format_osc52_sequence(text, in_tmux);
+    let mut stdout = io::stdout();
+    stdout.write_all(seq.as_bytes())?;
+    stdout.flush()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn osc52_formats_plain_and_tmux_passthrough() {
+        let plain = format_osc52_sequence("hello", false);
+        assert_eq!(plain, "\x1b]52;c;aGVsbG8=\x07");
+        let tmux = format_osc52_sequence("hello", true);
+        assert_eq!(tmux, "\x1bPtmux;\x1b\x1b]52;c;aGVsbG8=\x07\x1b\\");
+    }
+}

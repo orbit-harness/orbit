@@ -6,7 +6,7 @@ use serde_json::{Map, Value};
 
 use crate::OrbitError;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HandoffRequest {
     pub task: String,
     pub by: String,
@@ -21,7 +21,7 @@ pub struct HandoffRequest {
     pub print_prompt: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DecideRequest {
     pub task: String,
     pub by: String,
@@ -31,7 +31,7 @@ pub struct DecideRequest {
     pub op_id: Option<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReleaseRequest {
     pub task: String,
     pub session: String,
