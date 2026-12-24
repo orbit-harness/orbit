@@ -1,0 +1,18 @@
+[package]
+name = "orbit-cli"
+description = "Single-binary CLI for Orbit shared-board multi-agent coordination"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "orbit"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+orbit-core = { path = "../orbit-core" }
+orbit-tui = { path = "../orbit-tui" }
+serde_json.workspace = true

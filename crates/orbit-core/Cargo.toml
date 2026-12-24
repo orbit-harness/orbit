@@ -1,0 +1,15 @@
+[package]
+name = "orbit-core"
+description = "Synchronous local-first coordination core for Orbit (v4 compat, locking, root discovery, embedded guides)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true

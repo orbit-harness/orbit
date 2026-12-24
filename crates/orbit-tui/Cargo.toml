@@ -1,0 +1,11 @@
+[package]
+name = "orbit-tui"
+description = "Ratatui 0.30 terminal cockpit for Orbit (Slice 1B/1C)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+orbit-core = { path = "../orbit-core" }
