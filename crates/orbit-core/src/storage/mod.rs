@@ -1074,7 +1074,9 @@ pub(crate) fn apply_acquire_claim(
         now,
         claims_file.claims.len()
     );
-    let claim_id = sha256_hex(seed.as_bytes())[..8].to_string();
+    // Keep claim IDs 32 lowercase hex chars so projected shared/README.md
+    // remains parseable by the v4 reader (32-hex claim contract).
+    let claim_id = sha256_hex(seed.as_bytes())[..32].to_string();
     let liveness = evaluate_pid_liveness(req.pid, req.host.as_deref());
     let record = ClaimRecordV5 {
         claim_id,

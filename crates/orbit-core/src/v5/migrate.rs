@@ -283,9 +283,17 @@ fn parse_pid_ttl_from_job(job: &str) -> (Option<u32>, Option<u64>) {
         {
             pid = Some(val);
         } else if let Some(rest) = token.strip_prefix("ttl=") {
-            let trimmed = rest.trim_end_matches('s');
-            if let Ok(val) = trimmed.parse::<u64>() {
-                ttl = Some(val);
+            // v4 `coord.py claim --ttl` stores minutes (`ttl=15m`); accept explicit
+            // seconds (`ttl=30s`) and bare values as seconds for older boards.
+            let (digits, multiplier) = if let Some(minutes) = rest.strip_suffix('m') {
+                (minutes, 60u64)
+            } else if let Some(seconds) = rest.strip_suffix('s') {
+                (seconds, 1u64)
+            } else {
+                (rest, 1u64)
+            };
+            if let Ok(val) = digits.parse::<u64>() {
+                ttl = Some(val.saturating_mul(multiplier));
             }
         }
     }
