@@ -1,0 +1,61 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  diff-check:
+    name: Diff hygiene
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Check whitespace and conflict markers
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            git diff --check "${{ github.event.pull_request.base.sha }}...HEAD"
+          else
+            git diff --check "${{ github.event.before }}...${{ github.sha }}"
+          fi
+
+  python-tests:
+    name: Python ${{ matrix.python-version }} unit tests
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Run full unittest suite
+        run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v
+      # Slice 1 placeholder: add Rust toolchain setup and `cargo test` here once
+      # the Cargo workspace lands; keep the Python suite green alongside it.
+
+  neovim-headless:
+    name: Neovim headless cockpit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Neovim (>= 0.10)
+        run: |
+          curl -fsSL -o /tmp/nvim.tar.gz https://github.com/neovim/neovim/releases/download/v0.10.4/nvim-linux64.tar.gz
+          mkdir -p "$RUNNER_TEMP/nvim"
+          tar -C "$RUNNER_TEMP/nvim" --strip-components=1 -xzf /tmp/nvim.tar.gz
+          echo "$RUNNER_TEMP/nvim/bin" >> "$GITHUB_PATH"
+      - name: Verify Neovim version
+        run: nvim --version | head -n 3
+      - name: Run headless cockpit tests
+        run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest tests/test_orbit_ui.py -v

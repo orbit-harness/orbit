@@ -1,6 +1,6 @@
 # Orbit
 
-[English](README.md) | [简体中文](README.zh-CN.md) | [Quick Start](QUICKSTART.md) | [Install](INSTALL.md) | [Protocol](orbit/PROTOCOL.md) | [Examples](examples/README.md) | [Roadmap](docs/rfcs/0002-orbit-v03-architecture-and-roadmap.md)
+[English](README.md) | [简体中文](README.zh-CN.md) | [Quick Start](QUICKSTART.md) | [Install](INSTALL.md) | [Protocol](orbit/PROTOCOL.md) | [Examples](examples/README.md) | [Roadmap](docs/rfcs/0002-orbit-v03-architecture-and-roadmap.md) | [Contributing](CONTRIBUTING.md) | [Security](SECURITY.md)
 
 **Keep agents in orbit around a single shared board.**
 
@@ -11,6 +11,19 @@ on-demand Markdown context—Orbit ships as modular local assets and a zero-daem
 CLI rather than another agent runtime.
 
 ![Orbit architecture overview](assets/orbit-arch.jpg)
+
+## Positioning: Orbit vs. Native Subagents
+
+**Vendors make agents smarter inside one stack. Orbit makes different agents and humans collaborate on one shared, auditable task board.**
+
+Coding agents already ship subagents, goals, and swarms—but those loops usually live inside a single product and a single opaque thread. Orbit is a thin, file-based coworker layer: a shared task board, user-bound role sessions, model-tiered skeptical verification, explicit handoffs, and human decision points that work across Pi, Codex, Antigravity, Claude Code, and the next tool you adopt. It does not try to be a smarter agent runtime or another IDE. It keeps collaboration legible, portable, and cheap on context when more than one agent—or a human—has to own the same work.
+
+### When to prefer Native Subagents vs. Orbit
+
+| Situation | Prefer |
+|---|---|
+| One agent in one product; fast internal decomposition; no cross-vendor handoff needed; "who decided what" matters less than shipping | **Native subagents / goals / swarms** |
+| Multiple agents, harnesses, or a human must share one auditable task truth, explicit handoffs, human gates, and low-context role isolation | **Orbit** (workspace-local `.orbit/` board + `coord.py`) |
 
 ## Modular architecture — pick only what you need
 

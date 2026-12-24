@@ -1,12 +1,25 @@
 # Orbit
 
-[English](README.md) | [简体中文](README.zh-CN.md) | [快速上手](QUICKSTART.zh-CN.md) | [安装手册](INSTALL.md) | [扩展协议](orbit/PROTOCOL.md) | [实战示例](examples/README.md) | [演进路线图](docs/rfcs/0002-orbit-v03-architecture-and-roadmap.md)
+[English](README.md) | [简体中文](README.zh-CN.md) | [快速上手](QUICKSTART.zh-CN.md) | [安装手册](INSTALL.md) | [扩展协议](orbit/PROTOCOL.md) | [实战示例](examples/README.md) | [演进路线图](docs/rfcs/0002-orbit-v03-architecture-and-roadmap.md) | [贡献指南](CONTRIBUTING.md) | [安全说明](SECURITY.md)
 
 **Keep agents in orbit around a single shared board — 让多个 Agent 围绕同一块共享任务板轻量协同。**
 
 一套面向编码任务、轻量且低成本的多 Agent 与人机协同工作流，打通 **Pi、Antigravity、Codex CLI、Claude Code** 之间的跨 Harness 协作。围绕**面向分层模型的分层规则**设计——以极低上下文按需加载，让高推理 Planner 与低成本 Executor 围绕纯 Markdown 状态库安全接力；以模块化本地资产与零守护进程标准库 CLI 交付，而**不是**另一套重型 Agent 运行时。
 
 ![Orbit 架构概览](assets/orbit-arch.jpg)
+
+## 定位：Orbit 与原生 Subagent 的边界
+
+**厂商让单个技术栈里的 Agent 更聪明；Orbit 让不同 Agent 与人类围绕同一块可审计任务板协同。**
+
+编码 Agent 已经自带 subagent、goal 与 swarm，但这些循环通常被困在单一产品与单一不透明线程里。Orbit 是一层轻量的文件式协作层：一块共享任务板、由人类绑定的角色会话、分档模型的怀疑式验证、显式交接与人类决策点，可跨越 Pi、Codex、Antigravity、Claude Code 以及你明天接入的任何工具。它不想成为更聪明的 Agent 运行时或另一个 IDE；当多个 Agent——或人类——必须共同负责同一份工作时，它让协作始终清晰、可移植，并保持低上下文成本。
+
+### 何时选用原生 Subagent，何时选用 Orbit
+
+| 场景 | 更适合的选择 |
+|---|---|
+| 只在一个编码 Agent 内做快速拆分，不需要跨厂商交接，也不太在意“谁在何时决定了什么” | **原生 Subagent / Goal / Swarm** |
+| 不同 Agent、Harness 或人类需要共享同一份可审计任务真相、显式交接、人工关卡与低上下文角色隔离 | **Orbit**（工作区本地 `.orbit/` 任务板 + `coord.py`） |
 
 ## 模块化架构 — 按需选用，轻装上阵
 

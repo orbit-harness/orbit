@@ -462,10 +462,92 @@ class AssetTests(unittest.TestCase):
         self.assertIn("Parallel Multi-Executor Recipe", examples_readme)
         self.assertIn("compact-task", examples_readme)
 
+    def test_oss_hygiene_and_ci_contracts(self):
+        ci_path = ROOT / ".github/workflows/ci.yml"
+        self.assertTrue(ci_path.is_file(), "missing GitHub Actions CI workflow")
+        ci = ci_path.read_text(encoding="utf-8")
+        self.assertIn("pull_request", ci)
+        self.assertIn("push:", ci)
+        self.assertIn("git diff --check", ci)
+        self.assertIn("unittest discover -s tests", ci)
+        self.assertIn("test_orbit_ui.py", ci)
+        self.assertRegex(ci, r"(?i)neovim")
+        self.assertIn("cargo test", ci)
+        self.assertIn("actions/checkout@v4", ci)
+        self.assertIn("actions/setup-python@v5", ci)
+        self.assertIn('"3.10"', ci)
+        self.assertIn('"3.12"', ci)
+
+        try:
+            import yaml  # type: ignore
+        except ImportError:
+            yaml = None
+        if yaml is not None:
+            workflow = yaml.safe_load(ci)
+            self.assertIsInstance(workflow, dict)
+            triggers = workflow.get("on", workflow.get(True))
+            self.assertIsInstance(triggers, dict)
+            self.assertIn("push", triggers)
+            self.assertIn("pull_request", triggers)
+            self.assertIsInstance(workflow.get("jobs"), dict)
+
+        contributing = (ROOT / "CONTRIBUTING.md").read_text(encoding="utf-8")
+        self.assertLessEqual(len(contributing.splitlines()), 180, "CONTRIBUTING.md line budget exceeded")
+        for required in (
+            "unittest discover -s tests",
+            "skills/manifest.json",
+            "orbit/adapters/harnesses.json",
+            "orbit/PROTOCOL.md",
+            "docs/rfcs/",
+            "test_assets.py",
+            "word budget",
+        ):
+            self.assertIn(required, contributing)
+
+        security = (ROOT / "SECURITY.md").read_text(encoding="utf-8")
+        self.assertLessEqual(len(security.splitlines()), 80, "SECURITY.md line budget exceeded")
+        security_lower = security.lower()
+        for required in ("report", "untrusted", "secrets", "trust.json", "sandbox"):
+            self.assertIn(required, security_lower)
+        self.assertIn(".orbit/", security)
+
+        pr_path = ROOT / ".github/PULL_REQUEST_TEMPLATE.md"
+        bug_path = ROOT / ".github/ISSUE_TEMPLATE/bug_report.md"
+        rfc_path = ROOT / ".github/ISSUE_TEMPLATE/rfc_proposal.md"
+        for path in (pr_path, bug_path, rfc_path):
+            self.assertTrue(path.is_file(), f"missing {path.relative_to(ROOT)}")
+        pr_template = pr_path.read_text(encoding="utf-8")
+        self.assertIn("docs/rfcs/", pr_template)
+        self.assertIn("unittest discover -s tests", pr_template)
+        self.assertIn("word budget", pr_template.lower())
+        self.assertIn("docs/rfcs/", rfc_path.read_text(encoding="utf-8"))
+
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertLessEqual(len(readme.splitlines()), 185, "root README should stay concise via progressive disclosure")
+        for required in (
+            "CONTRIBUTING.md",
+            "SECURITY.md",
+            "When to prefer Native Subagents vs. Orbit",
+            "Vendors make agents smarter",
+            "different agents and humans",
+        ):
+            self.assertIn(required, readme)
+
+        zh = (ROOT / "README.zh-CN.md").read_text(encoding="utf-8")
+        for required in (
+            "CONTRIBUTING.md",
+            "SECURITY.md",
+            "何时选用原生 Subagent，何时选用 Orbit",
+            "不同 Agent 与人类",
+        ):
+            self.assertIn(required, zh)
+
     def test_markdown_links_resolve(self):
         files = [ROOT / "README.md", ROOT / "README.zh-CN.md",
+                 ROOT / "CONTRIBUTING.md", ROOT / "SECURITY.md",
                  ROOT / "QUICKSTART.md", ROOT / "QUICKSTART.zh-CN.md",
-                 ROOT / "INSTALL.md", *ROOT.glob("examples/**/*.md"),
+                 ROOT / "INSTALL.md", *ROOT.glob("docs/rfcs/*.md"),
+                 *ROOT.glob("examples/**/*.md"),
                  *ROOT.glob("orbit/**/*.md"), *ROOT.glob("skills/**/*.md"),
                  *ROOT.glob("ui/**/*.md"), ROOT / "tests/README.md"]
         for path in files:

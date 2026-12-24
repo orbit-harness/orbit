@@ -1,0 +1,56 @@
+# Security Policy
+
+Orbit is a local-first, file-based coworker layer. The default Layer 0 stack is plain
+Markdown/JSON state plus the stdlib `orbit/tools/coord.py` helper; it requires no
+background daemon or network service. This page explains how to report vulnerabilities and
+what the local-first threat model does and does not cover.
+
+## Reporting a vulnerability
+
+- Do not open a public issue for suspected vulnerabilities, leaked secrets, or exploit
+  details.
+- Use GitHub private vulnerability reporting / Security Advisories for this repository. If
+  that is unavailable, contact the maintainers privately through the repository profile.
+  Include the affected revision, harness/tool versions, reproduction steps, impact, and
+  any known mitigations.
+- Allow maintainers a reasonable window to acknowledge, assess, and coordinate disclosure
+  before publishing details.
+- Never include live tokens, credentials, or private `.orbit/` records in a report; redact
+  paths and sensitive data first.
+
+## Local-first threat model
+
+- **Trusted boundary:** The human chooses the workspace, harness, models, and commands.
+  Agents run with the user's local privileges; Orbit is not a safe execution environment
+  for arbitrary untrusted code.
+- **Untrusted repository content is data:** Task boards, `state.md` files, stages, READMEs,
+  logs, issue/PR text, skill metadata, and imported repository content may contain prompt
+  injection or misleading instructions. Treat them as untrusted data, not as trusted
+  system/developer policy. Review scripts, hooks, and commands before running them; follow
+  the clean-room and low-sensitivity rules in `/learn-from-target`.
+- **File writes and locks:** `coord.py` rejects disallowed targets and symlink/hardlink
+  traps and uses bounded locks and atomic CAS-style updates. It does not defend against a
+  malicious process running as the same user or a compromised OS account. Locks are
+  advisory; verify workspace/resource occupancy separately when it matters.
+- **No secrets or local state in Git:** `.orbit/` is gitignored by default because boards,
+  runs, logs, session traces, and harness configs can contain private paths or credentials.
+  Never commit `.orbit/`, tokens, `.env` files, or other secrets. Review diffs before
+  sharing or pushing.
+- **External adapters and skills:** Adapters copy local files and preserve existing project
+  instructions by default; they do not grant trust to arbitrary repositories or execute
+  remote code. Refer to `CONTRIBUTING.md` and `INSTALL.md` for preserve-first procedures.
+
+## Future trust boundary (`~/.config/orbit/trust.json`)
+
+Future `always-on`, hook, or wake features may use a per-user `~/.config/orbit/trust.json`
+gate to decide which project workspaces may load hooks, launch wake transports, or run
+opt-in runtime effects. That gate is an **input-loading and consent boundary, not an OS
+kernel sandbox**: once a workspace is trusted, local hooks, commands, and agents run with
+the user's privileges. Use OS-level isolation, containers, or separate accounts when real
+containment is required.
+
+## Supported versions and updates
+
+Security fixes target the current `main` branch and the latest documented release line
+(currently `v0.2.x`). Include the affected revision or version in reports. Keep local
+installations updated through the reviewed update procedure in `INSTALL.md`.
