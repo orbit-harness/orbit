@@ -1,0 +1,15 @@
+[package]
+name = "orbit-index"
+description = "Isolated disposable local-SSD SQLite query cache (~/.cache/orbit/index.sqlite) for Orbit v5"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+orbit-core = { path = "../orbit-core" }
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true

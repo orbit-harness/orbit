@@ -11,10 +11,17 @@ repository.workspace = true
 name = "orbit"
 path = "src/main.rs"
 
+[features]
+default = ["index"]
+index = ["dep:orbit-index"]
+
 [dependencies]
+chrono.workspace = true
 clap.workspace = true
 orbit-core = { path = "../orbit-core" }
+orbit-index = { path = "../orbit-index", optional = true }
 orbit-tui = { path = "../orbit-tui" }
+serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]

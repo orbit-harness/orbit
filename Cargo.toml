@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/orbit-core",
+    "crates/orbit-index",
     "crates/orbit-cli",
     "crates/orbit-tui",
 ]
@@ -21,6 +22,7 @@ ignore = "0.4"
 nucleo-matcher = "0.3"
 pulldown-cmark = "0.13"
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
