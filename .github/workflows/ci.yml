@@ -20,8 +20,10 @@ jobs:
         run: |
           if [ "${{ github.event_name }}" = "pull_request" ]; then
             git diff --check "${{ github.event.pull_request.base.sha }}...HEAD"
-          else
+          elif [ "${{ github.event.before }}" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${{ github.event.before }}^{commit}" 2>/dev/null; then
             git diff --check "${{ github.event.before }}...${{ github.sha }}"
+          else
+            git diff --check "$(git hash-object -t tree /dev/null)" HEAD
           fi
 
   python-tests:
@@ -51,7 +53,7 @@ jobs:
           python-version: "3.12"
       - name: Install Neovim (>= 0.10)
         run: |
-          curl -fsSL -o /tmp/nvim.tar.gz https://github.com/neovim/neovim/releases/download/v0.10.4/nvim-linux64.tar.gz
+          curl -fsSL -o /tmp/nvim.tar.gz https://github.com/neovim/neovim/releases/download/v0.10.4/nvim-linux-x86_64.tar.gz
           mkdir -p "$RUNNER_TEMP/nvim"
           tar -C "$RUNNER_TEMP/nvim" --strip-components=1 -xzf /tmp/nvim.tar.gz
           echo "$RUNNER_TEMP/nvim/bin" >> "$GITHUB_PATH"
