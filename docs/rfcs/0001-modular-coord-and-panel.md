@@ -189,7 +189,7 @@ bind-key B run-shell '~/.local/bin/blue-ui --popup --root "#{pane_current_path}"
 ## 5. Stage 3 — Deferred Roadmap
 
 > [!NOTE]
-> Superseded and expanded in **[RFC 0002: Orbit v0.3+ Positioning, Storage, Global CLI, Rust TUI & Mutual Wake Roadmap](0002-orbit-v03-architecture-and-roadmap.md)** (which adds typed `state.json`/`events.jsonl` storage + auto-rendered Markdown, global install/update CLI, the Rust `orbit-core` + `Ratatui` TUI replacement for Neovim, mutual Planner ↔ Executor wake-up via `orbit-watch`, and future `libghostty-vt` GUI support).
+> Superseded and expanded in **[RFC 0002: Orbit v0.3+ Unified Architecture & Implementation-Ordered Roadmap](0002-orbit-v03-architecture-and-roadmap.md)** (which consolidates GitHub Issue #3 with our Rust `orbit-core`/`orbit-cli`/`orbit-tui` + unified v5 `JsonlDir` SSOT & Hot-Cold projection + parallel slices + `/bind-role`/`orbitd` mutual wake + global install/trust gate + Stage 4 `orbit-app` roadmap).
 
 - **Stage 3A (CLI Power Tools in `coord_lib/`):** `coord.py worktree`, `coord.py exec` (structured `runs/<id>/run.json` + failure taxonomy + git revision pin), `Blocked by task:` DAG, `coord.py doctor`, Quick Action prompt macros.
 - **Stage 3B (Attention Push & Async Watchers):** Transition hooks (`.coworkers/hooks/on_transition.*`) with templates for Bark (iOS push), ntfy, Feishu, Telegram, macOS + one-shot `watch-job --pid` / `watch-pr`.
