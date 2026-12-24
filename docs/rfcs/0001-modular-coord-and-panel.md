@@ -188,6 +188,9 @@ bind-key B run-shell '~/.local/bin/blue-ui --popup --root "#{pane_current_path}"
 
 ## 5. Stage 3 — Deferred Roadmap
 
+> [!NOTE]
+> Superseded and expanded in **[RFC 0002: Orbit v0.3+ Positioning, Storage, Global CLI, Rust TUI & Mutual Wake Roadmap](0002-orbit-v03-architecture-and-roadmap.md)** (which adds typed `state.json`/`events.jsonl` storage + auto-rendered Markdown, global install/update CLI, the Rust `orbit-core` + `Ratatui` TUI replacement for Neovim, mutual Planner ↔ Executor wake-up via `orbit-watch`, and future `libghostty-vt` GUI support).
+
 - **Stage 3A (CLI Power Tools in `coord_lib/`):** `coord.py worktree`, `coord.py exec` (structured `runs/<id>/run.json` + failure taxonomy + git revision pin), `Blocked by task:` DAG, `coord.py doctor`, Quick Action prompt macros.
 - **Stage 3B (Attention Push & Async Watchers):** Transition hooks (`.coworkers/hooks/on_transition.*`) with templates for Bark (iOS push), ntfy, Feishu, Telegram, macOS + one-shot `watch-job --pid` / `watch-pr`.
 - **Stage 3C (Standalone WebUI + Optional Watcher Daemon):** Deferred until cross-repo aggregation (`~/.blueberry/repos.json`), GitHub/GitLab PR/CI status, background stall alerts, and mobile iPhone Safari PWA triage justify a persistent web surface beyond `code-server`.
@@ -214,4 +217,4 @@ bind-key B run-shell '~/.local/bin/blue-ui --popup --root "#{pane_current_path}"
 | **Stage 2 Prep** | Emit `"schema_version": 1`, `"workspace"`, and `"board_revision"` in `coord.py status` JSON + tests (`ac433ef`) | Published in `v0.1.1` (dogfooding release; `v0.2.0` after stabilization) |
 | **Stage 2A** | `bin/blue-ui` + `nvim/` pure-Lua core (`init`, `chrome`, `coord`, `sidebar`, `watch`, `health`) — no-`tmux` & `tmux >= 3.2`, offline-safe + headless tests | Published in `v0.1.1` (dogfooding release; `v0.2.0` after stabilization) |
 | **Stage 2B** | Pinned minimal plugin layer (`lazy-lock.json`: `render-markdown.nvim`, `diffview.nvim`, `mini.pick`, `nvim-treesitter`) + Cockpit v2 & Diffview polish | Published in `v0.1.1` (dogfooding release; `v0.2.0` after stabilization) |
-| **Stage 3** | CLI power tools (`worktree`/`exec`/`doctor`), push hooks, standalone WebUI + watcher daemon | Deferred |
+| **Stage 3** | CLI power tools (`worktree`/`exec`/`doctor`), push hooks, standalone WebUI + watcher daemon | Superseded by [RFC 0002](0002-orbit-v03-architecture-and-roadmap.md) |

@@ -1,6 +1,6 @@
 # Orbit
 
-[English](README.md) | [简体中文](README.zh-CN.md) | [快速上手](QUICKSTART.zh-CN.md) | [安装手册](INSTALL.md) | [扩展协议](orbit/PROTOCOL.md) | [实战示例](examples/README.md)
+[English](README.md) | [简体中文](README.zh-CN.md) | [快速上手](QUICKSTART.zh-CN.md) | [安装手册](INSTALL.md) | [扩展协议](orbit/PROTOCOL.md) | [实战示例](examples/README.md) | [演进路线图](docs/rfcs/0002-orbit-v03-architecture-and-roadmap.md)
 
 **Keep agents in orbit around a single shared board — 让多个 Agent 围绕同一块共享任务板轻量协同。**
 
@@ -102,7 +102,7 @@ Orbit 采用“保留优先、人工确认、本地拷贝”的部署契约，�
 
 ## 下一步与验证
 
-- **5 分钟实战指南：** [QUICKSTART.zh-CN.md](QUICKSTART.zh-CN.md) · **完整双任务示例：** [examples/README.md](examples/README.md)
+- **5 分钟实战指南：** [QUICKSTART.zh-CN.md](QUICKSTART.zh-CN.md) · **完整双任务示例：** [examples/README.md](examples/README.md) · **演进路线图：** [RFC 0002](docs/rfcs/0002-orbit-v03-architecture-and-roadmap.md)
 - **各模块指南：** [orbit/README.md](orbit/README.md) · [skills/README.md](skills/README.md) · [ui/orbit-ui/README.md](ui/orbit-ui/README.md)
 - **运行隔离测试套件：**
   ```bash

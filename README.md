@@ -1,6 +1,6 @@
 # Orbit
 
-[English](README.md) | [简体中文](README.zh-CN.md) | [Quick Start](QUICKSTART.md) | [Install](INSTALL.md) | [Protocol](orbit/PROTOCOL.md) | [Examples](examples/README.md)
+[English](README.md) | [简体中文](README.zh-CN.md) | [Quick Start](QUICKSTART.md) | [Install](INSTALL.md) | [Protocol](orbit/PROTOCOL.md) | [Examples](examples/README.md) | [Roadmap](docs/rfcs/0002-orbit-v03-architecture-and-roadmap.md)
 
 **Keep agents in orbit around a single shared board.**
 
@@ -105,7 +105,7 @@ Remove only installed Orbit router blocks, skills, prompts, helper and workflow;
 
 ## Next steps & validation
 
-- **5-minute walkthrough:** [QUICKSTART.md](QUICKSTART.md) · **Worked multi-task examples:** [examples/README.md](examples/README.md)
+- **5-minute walkthrough:** [QUICKSTART.md](QUICKSTART.md) · **Worked multi-task examples:** [examples/README.md](examples/README.md) · **Roadmap:** [RFC 0002](docs/rfcs/0002-orbit-v03-architecture-and-roadmap.md)
 - **Module guides:** [orbit/README.md](orbit/README.md) · [skills/README.md](skills/README.md) · [ui/orbit-ui/README.md](ui/orbit-ui/README.md)
 - **Run full isolated test suite:**
   ```bash
