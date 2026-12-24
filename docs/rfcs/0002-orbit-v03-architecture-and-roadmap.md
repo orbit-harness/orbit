@@ -15,7 +15,7 @@
 
 **Purpose:** Keep Orbit's roadmap and messaging focused on its durable wedge instead of drifting into "yet another multi-agent runtime" or a full IDE.
 
-**Positioning line:**  
+**Positioning line:**
 Vendors make agents smarter *inside one stack*. Orbit makes **different agents and humans** collaborate on **one shared, auditable task board**—with low context, model-tiered skeptical audit, explicit handoffs, user-bound mutual wake, and human gates.
 
 ### 1.1 Side-by-Side Comparison
