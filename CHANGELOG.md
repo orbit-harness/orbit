@@ -4,6 +4,23 @@ All notable changes to Orbit are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and releases adhere to Semantic Versioning. `orbit update` reads this file to display only the entries between your installed version and the target release.
 
+## [0.3.1] - 2026-12-25
+
+Major TUI, ACP-first `always-on`, live transcript streaming, and guided-install release following `v0.3.0`:
+
+### Added
+- **Native `orbit tui` Panel Redesign & Multi-Layer Diff (Stage 03):** Centralized `Theme` (`terminal` default, `dark`, `gray`, `light`; zero hardcoded colors), `SymbolSet` (`--ascii` / `ORBIT_ASCII=1` / non-UTF-8 fallback), width-budgeted Markdown tables + `syntect` code blocks + clean `file://` links, full mouse interaction (clicks, hover-aware wheel scroll, draggable dividers, exact scrollbars), Diffview-grade side-by-side Diff with 6-layer clickable scope bar (`Unstaged`/`Staged`/`Local`/`Unpushed`/`Branch`/`History`), default-folded Files tree with rendered Markdown, live `Stage NN` progress badges in Board & Rail, and unified stage-only right-aligned Rail layout.
+- **Production ACP-First `always-on` Wake Engine (Stage 04):** Data-driven 14-harness ACP registry with `npx` fallback (`orbit acp list`), parallel `orbit acp doctor` scoped via `orbit acp use`, `orbit acp sessions|models|config|logs`, `orbit bind --transport acp --latest|--new-session --cwd --model --thinking`, PID-less local ACP liveness, split timeouts + `session/resume`-first + non-blocking per-role daemon workers, live `supervised` Decision Card & hardened `workspace-auto` (sibling linked-worktree aware) permission policies, and continuous-chain `hop_count` auto-reset (`max_hops = 10`).
+- **Real-Time `Live` (`2`) ACP Transcript Tab (Stage 05):** Reordered tabs to `Board (1) · Live (2) · Files (3) · Diff (4)` with multi-task collapsible `Task → Role → Seat` tree, `Single` / `Merged` (`m`) dual timeline + `R` role filter, bracketless prose-first visual grammar, dimmed `│` thought rail controlled strictly by `v` / `live_show_thoughts`, verb-peeled 1-line tool rows with `pi-acp` generic command extraction + consecutive completed tool grouping, inline `[PERM]` `a`/`y`/`n` approval, `↓ N new` unseen badge + `End`/`G` resume, configurable history cap (`live_history_lines`), and Board Roster click-to-Live jump.
+- **Live Harness Session State Sync:** Tail-only (`<=32 KiB`) local harness transcript probe (Antigravity `transcript.jsonl`, Pi session `.jsonl`, Claude Code `.jsonl`) plus unfocused `TickLog` Board/Rail refresh so `working` / `idle` status stays accurately synced during interactive and ACP turns alike.
+- **Bilingual (EN/ZH) Single/Multi-Choice Guided Installer & TUI Chrome:** Zero-dependency interactive TTY wizard for `orbit install --global` (Language first → `Full` recommended / `Core` / `Minimal` / `Custom` multi-choice skills with EN/ZH descriptions → detected Harnesses → UI/TUI choice → Confirm/Dry-run/Back/Cancel, with conditional global router & default ACP harness config always on and non-TTY fallback preserved), plus persistent `language` setting (`settings.json` / `ORBIT_LANG` / `--lang`) and EN/ZH `orbit-tui` labels.
+
+### Fixed
+- **Mid-Turn `hop_count` Preservation & Stale Card Cleanup:** Answering `acp_permission:` Decision Cards no longer resets `hop_count = 0`; timed-out supervised ACP permission cards auto-expire (`CardStatus::Expired`) instead of leaving duplicate dead cards.
+- **Scrollbar & Pre-Wrapped Board Bounds:** Fixed all-mode scrollbar thumb range (`max_offset + 1`) and pre-wrapped Board Markdown documents so dragging scrollbars or pressing `Home`/`End` (including with `/` search open) reaches the exact bottom of long wrapped stage files.
+- **Stale `in_flight` Ghosts & `workspace-auto` Hardening:** Cleared phantom `in_flight`/`running` badges when `orbitd` stops or tickets settle; blocked shell chaining (`;`, `|`, `$(`, backticks, `>`), destructive ops, and sensitive dotfiles (`~/.aws`, `~/.netrc`, `.env`, etc.) while validating every `&&` segment.
+- **Release Cross-Build & Task Record Naming:** Hardened `x86_64-apple-darwin` SDK/deployment-target config in `.github/workflows/release.yml`; defaulted new tasks to `records.md` with backward-compatible `README.md` fallback.
+
 ## [0.3.0] - 2026-12-25
 
 General Availability release of Orbit v0.3 (single Rust `orbit` CLI, unified v5 `JsonlDir` storage, native Ratatui `orbit tui`, opt-in `always-on` wake daemon `orbitd`, and verified global install/update). Includes all features from `v0.3.0-rc.2`–`rc.3` plus macOS and live multi-agent dogfooding fixes:

@@ -483,7 +483,7 @@ class ReleaseContractTests(unittest.TestCase):
             if line.startswith("## [")
         ]
         self.assertGreaterEqual(len(headings), 2)
-        self.assertIn("0.3.0", headings[0])
+        self.assertIn("0.3.1", headings[0])
         self.assertIn("0.2.0", headings[-1])
 
     def test_security_trust_boundary_contract(self):
