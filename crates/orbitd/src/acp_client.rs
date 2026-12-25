@@ -7,8 +7,8 @@ use std::time::Duration;
 use orbit_core::OrbitError;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, Command};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStderr, Command};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AcpAuthMethod {
@@ -364,6 +364,42 @@ pub async fn terminate_child_bounded(child: &mut Child) {
     }
 }
 
+/// Spawn a bounded async task (capped at 4 KiB) to drain child `stderr` so adapters never
+/// block on a full pipe and error diagnostics can surface real stderr output.
+pub fn spawn_stderr_collector(
+    stderr: Option<ChildStderr>,
+) -> Option<tokio::task::JoinHandle<String>> {
+    let mut stderr = stderr?;
+    Some(tokio::spawn(async move {
+        let mut buf = Vec::with_capacity(512);
+        let mut chunk = [0u8; 512];
+        while buf.len() < 4096 {
+            match stderr.read(&mut chunk).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    let take = n.min(4096 - buf.len());
+                    buf.extend_from_slice(&chunk[..take]);
+                }
+            }
+        }
+        String::from_utf8_lossy(&buf).into_owned()
+    }))
+}
+
+/// Wait briefly for the bounded `stderr` collector and return the first concise non-empty
+/// diagnostic line (up to 240 chars), if any.
+pub async fn collect_stderr_summary(
+    handle: Option<tokio::task::JoinHandle<String>>,
+) -> Option<String> {
+    let handle = handle?;
+    let raw = tokio::time::timeout(Duration::from_millis(200), handle)
+        .await
+        .ok()?
+        .ok()?;
+    let first = raw.lines().map(str::trim).find(|l| !l.is_empty())?;
+    Some(truncate_log(first, 240))
+}
+
 async fn spawn_acp_stdio(
     argv: &[String],
     cwd: &Path,
@@ -372,6 +408,7 @@ async fn spawn_acp_stdio(
         Child,
         tokio::process::ChildStdin,
         BufReader<tokio::process::ChildStdout>,
+        Option<tokio::task::JoinHandle<String>>,
     ),
     OrbitError,
 > {
@@ -397,7 +434,8 @@ async fn spawn_acp_stdio(
         .stdout
         .take()
         .ok_or_else(|| OrbitError::invalid("ACP adapter stdout unavailable"))?;
-    Ok((child, stdin, BufReader::new(stdout)))
+    let stderr_task = spawn_stderr_collector(child.stderr.take());
+    Ok((child, stdin, BufReader::new(stdout), stderr_task))
 }
 
 async fn send_and_read_response(
@@ -465,7 +503,7 @@ pub async fn probe_acp_adapter(
         error: None,
     };
 
-    let (mut child, mut stdin, mut reader) = match spawn_acp_stdio(argv, cwd).await {
+    let (mut child, mut stdin, mut reader, stderr_task) = match spawn_acp_stdio(argv, cwd).await {
         Ok(t) => t,
         Err(e) => {
             report.error = Some(e.message);
@@ -497,6 +535,11 @@ pub async fn probe_acp_adapter(
                 .get("agentInfo")
                 .and_then(|a| a.get("version"))
                 .and_then(Value::as_str)
+                .or_else(|| {
+                    res.get("_meta")
+                        .and_then(|m| m.get("agentVersion"))
+                        .and_then(Value::as_str)
+                })
                 .map(str::to_string);
             report.load_session = supports_load_session(res);
             report.session_resume = supports_resume_session(res);
@@ -505,7 +548,11 @@ pub async fn probe_acp_adapter(
             report.auth_methods = extract_auth_methods(res);
         }
         Err(e) => {
-            report.error = Some(e.message);
+            let suffix = collect_stderr_summary(stderr_task)
+                .await
+                .map(|s| format!(" (stderr: {s})"))
+                .unwrap_or_default();
+            report.error = Some(format!("{}{suffix}", e.message));
         }
     }
     report
@@ -517,7 +564,7 @@ pub async fn list_acp_sessions(
     cwd: &Path,
     timeout_secs: f64,
 ) -> Result<Vec<AcpSessionInfo>, OrbitError> {
-    let (mut child, mut stdin, mut reader) = spawn_acp_stdio(argv, cwd).await?;
+    let (mut child, mut stdin, mut reader, stderr_task) = spawn_acp_stdio(argv, cwd).await?;
     let timeout = Duration::from_secs_f64(timeout_secs.clamp(1.0, 30.0));
     let init_val = send_and_read_response(
         &mut stdin,
@@ -532,7 +579,12 @@ pub async fn list_acp_sessions(
         Err(e) => {
             drop(stdin);
             let _ = child.start_kill();
-            return Err(e);
+            let _ = tokio::time::timeout(Duration::from_secs(1), child.wait()).await;
+            let suffix = collect_stderr_summary(stderr_task)
+                .await
+                .map(|s| format!(" (stderr: {s})"))
+                .unwrap_or_default();
+            return Err(OrbitError::invalid(format!("{}{suffix}", e.message)));
         }
     };
     if let Some(err) = init_val.get("error") {
@@ -561,7 +613,16 @@ pub async fn list_acp_sessions(
     let _ = child.start_kill();
     let _ = tokio::time::timeout(Duration::from_secs(1), child.wait()).await;
 
-    let list_val = list_val?;
+    let list_val = match list_val {
+        Ok(v) => v,
+        Err(e) => {
+            let suffix = collect_stderr_summary(stderr_task)
+                .await
+                .map(|s| format!(" (stderr: {s})"))
+                .unwrap_or_default();
+            return Err(OrbitError::invalid(format!("{}{suffix}", e.message)));
+        }
+    };
     if let Some(err) = list_val.get("error") {
         let hint = if is_auth_error(err) {
             format!(" ({})", format_auth_hint(&extract_auth_methods(res)))
@@ -614,7 +675,7 @@ pub async fn create_acp_session(
     cwd: &Path,
     timeout_secs: f64,
 ) -> Result<String, OrbitError> {
-    let (mut child, mut stdin, mut reader) = spawn_acp_stdio(argv, cwd).await?;
+    let (mut child, mut stdin, mut reader, stderr_task) = spawn_acp_stdio(argv, cwd).await?;
     let timeout = Duration::from_secs_f64(timeout_secs.clamp(1.0, 30.0));
     let init_val = send_and_read_response(
         &mut stdin,
@@ -629,7 +690,12 @@ pub async fn create_acp_session(
         Err(e) => {
             drop(stdin);
             let _ = child.start_kill();
-            return Err(e);
+            let _ = tokio::time::timeout(Duration::from_secs(1), child.wait()).await;
+            let suffix = collect_stderr_summary(stderr_task)
+                .await
+                .map(|s| format!(" (stderr: {s})"))
+                .unwrap_or_default();
+            return Err(OrbitError::invalid(format!("{}{suffix}", e.message)));
         }
     };
     if let Some(err) = init_val.get("error") {
@@ -652,7 +718,16 @@ pub async fn create_acp_session(
     let _ = child.start_kill();
     let _ = tokio::time::timeout(Duration::from_secs(1), child.wait()).await;
 
-    let new_val = new_val?;
+    let new_val = match new_val {
+        Ok(v) => v,
+        Err(e) => {
+            let suffix = collect_stderr_summary(stderr_task)
+                .await
+                .map(|s| format!(" (stderr: {s})"))
+                .unwrap_or_default();
+            return Err(OrbitError::invalid(format!("{}{suffix}", e.message)));
+        }
+    };
     if let Some(err) = new_val.get("error") {
         let hint = if is_auth_error(err) {
             format!(" ({})", format_auth_hint(&extract_auth_methods(res)))

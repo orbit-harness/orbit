@@ -11,7 +11,8 @@ use clap::{Parser, Subcommand, ValueEnum};
 use orbit_core::bundle::{EMBEDDED_SKILLS, SUPPORTED_HARNESSES, skills_for_profile};
 use orbit_core::install::{
     InitRepoRequest, InstallGlobalRequest, OrbitGlobalPaths, UpdateGlobalRequest, detect_harnesses,
-    init_repo, install_global, normalize_harnesses, normalize_skills, update_global,
+    init_repo, install_global, normalize_harnesses, normalize_skills,
+    resolve_configured_acp_harnesses, save_acp_harnesses, update_global,
 };
 use orbit_core::storage::{
     AcquireClaimRequest, AnswerCardRequest, CreateTaskRequest, DecisionV5Request, HandoffV5Request,
@@ -58,7 +59,7 @@ struct Cli {
     #[arg(long, global = true)]
     root: Option<PathBuf>,
 
-    /// Lock or probe timeout in seconds (0..=30; defaults to 2s for locks, 5s for ACP probes)
+    /// Lock or probe timeout in seconds (0..=30; defaults to 2s for locks, 12s for ACP probes)
     #[arg(long, global = true)]
     timeout: Option<f64>,
 
@@ -715,14 +716,31 @@ enum AcpCommands {
         #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
         format: OutputFormat,
     },
-    /// Live-probe one or all locally installed ACP adapters via JSON-RPC `initialize` (zero LLM spend)
+    /// Configure which ACP harnesses Orbit probes by default (saved to global or repo settings.json)
+    Use {
+        /// Harness IDs or aliases (space- or comma-separated, e.g. `antigravity pi` or `agy,pi`)
+        harnesses: Vec<String>,
+        /// Save to repo-local `.orbit/settings.json` instead of `~/.config/orbit/settings.json`
+        #[arg(long)]
+        local: bool,
+        /// Clear explicit `acp_harnesses` preference (reverts to auto-detection)
+        #[arg(long)]
+        clear: bool,
+        #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
+        format: OutputFormat,
+    },
+    /// Live-probe configured (or --all / --harness) ACP adapters via JSON-RPC `initialize` (zero LLM spend)
     Doctor {
         #[arg(long)]
         harness: Option<String>,
+        /// Ignore configured `acp_harnesses` and probe every locally installed ACP binary on PATH
+        #[arg(long)]
+        all: bool,
         #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
         format: OutputFormat,
     },
     /// List discoverable ACP sessions via `initialize` + `session/list`
+    #[command(visible_alias = "session")]
     Sessions {
         #[arg(long)]
         harness: String,
@@ -741,6 +759,7 @@ struct AcpListEntry {
     tier: u8,
     kind: String,
     official: bool,
+    configured: bool,
     protocol_version: u32,
     bin: Option<String>,
     args: Vec<String>,
@@ -849,7 +868,7 @@ fn print_json<T: serde::Serialize>(val: &T) -> Result<(), OrbitError> {
 }
 
 fn run(cli: Cli) -> Result<i32, OrbitError> {
-    let acp_timeout = cli.timeout.unwrap_or(5.0);
+    let acp_timeout = cli.timeout.unwrap_or(12.0);
     let lock_timeout = cli.timeout.unwrap_or(2.0);
     match cli.command {
         Commands::Guide { topic } => {
@@ -2255,39 +2274,131 @@ fn handle_acp_command(
     match action {
         AcpCommands::List { format } => {
             let catalog = load_acp_catalog(Some(root));
+            let (configured_raw, scope) = resolve_configured_acp_harnesses(Some(root));
+            let configured_ids: std::collections::BTreeSet<String> = configured_raw
+                .iter()
+                .filter_map(|h| find_acp_harness(h, Some(root)).map(|s| s.id))
+                .collect();
             let entries: Vec<AcpListEntry> = catalog
                 .into_iter()
-                .map(|spec| acp_list_entry(&spec, root))
+                .map(|spec| {
+                    let is_cfg = configured_ids.contains(&spec.id);
+                    acp_list_entry(&spec, root, is_cfg)
+                })
                 .collect();
             match format {
                 OutputFormat::Json => print_json(&entries)?,
                 OutputFormat::Text => {
+                    println!(
+                        "{:<2} {:<4} {:<13} {:<10} {:<5} COMMAND",
+                        "", "TIER", "HARNESS", "STATUS", "PROTO"
+                    );
                     for e in &entries {
+                        let mark = if e.configured { "*" } else { " " };
+                        let status = if e.binary_available {
+                            "installed"
+                        } else if e.available && e.source == "npx" {
+                            "npx"
+                        } else {
+                            "missing"
+                        };
                         let argv = if e.argv.is_empty() {
                             "(unresolved)".to_string()
                         } else {
                             e.argv.join(" ")
                         };
                         println!(
-                            "tier={} {} ({}) proto={} available={} bin_available={} npx_available={} source={} argv={}",
-                            e.tier,
-                            e.id,
-                            e.name,
-                            e.protocol_version,
-                            e.available,
-                            e.binary_available,
-                            e.npx_available,
-                            e.source,
-                            argv
+                            "{mark:<2} T{:<3} {:<13} {:<10} v{:<4} {argv}",
+                            e.tier, e.id, status, e.protocol_version
+                        );
+                    }
+                    if !configured_ids.is_empty() {
+                        let list: Vec<&str> = configured_ids.iter().map(String::as_str).collect();
+                        println!(
+                            "\n* configured ({scope}): {} — edit with `orbit acp use <harnesses...>`",
+                            list.join(", ")
                         );
                     }
                 }
             }
             Ok(0)
         }
-        AcpCommands::Doctor { harness, format } => {
-            handle_acp_doctor(root, harness, timeout_secs, format)
+        AcpCommands::Use {
+            harnesses,
+            local,
+            clear,
+            format,
+        } => {
+            if clear && !harnesses.is_empty() {
+                return Err(OrbitError::invalid(
+                    "pass either harness names or --clear, not both",
+                ));
+            }
+            if !clear && harnesses.is_empty() {
+                let (configured, scope) = resolve_configured_acp_harnesses(Some(root));
+                match format {
+                    OutputFormat::Json => print_json(&json!({
+                        "scope": scope,
+                        "acp_harnesses": configured,
+                    }))?,
+                    OutputFormat::Text => {
+                        if configured.is_empty() {
+                            println!("ACP harnesses: (auto — none explicitly configured)");
+                        } else {
+                            println!("ACP harnesses ({scope}): {}", configured.join(", "));
+                        }
+                    }
+                }
+                return Ok(0);
+            }
+            let mut normalized = Vec::new();
+            let mut seen = std::collections::BTreeSet::new();
+            if !clear {
+                for raw in &harnesses {
+                    for part in raw.split(',') {
+                        let trimmed = part.trim();
+                        if trimmed.is_empty() {
+                            continue;
+                        }
+                        let spec = find_acp_harness(trimmed, Some(root)).ok_or_else(|| {
+                            OrbitError::invalid(format!(
+                                "unknown ACP harness '{trimmed}'; run `orbit acp list` to see available harnesses"
+                            ))
+                        })?;
+                        if seen.insert(spec.id.clone()) {
+                            normalized.push(spec.id);
+                        }
+                    }
+                }
+            }
+            let path =
+                save_acp_harnesses(normalized.clone(), if local { Some(root) } else { None })?;
+            let scope = if local { "repo_acp" } else { "global_acp" };
+            match format {
+                OutputFormat::Json => print_json(&json!({
+                    "scope": scope,
+                    "path": path.display().to_string(),
+                    "acp_harnesses": normalized,
+                }))?,
+                OutputFormat::Text => {
+                    if normalized.is_empty() {
+                        println!("Cleared ACP harnesses in {}", path.display());
+                    } else {
+                        println!(
+                            "Saved ACP harnesses ({scope}) to {}: {}",
+                            path.display(),
+                            normalized.join(", ")
+                        );
+                    }
+                }
+            }
+            Ok(0)
         }
+        AcpCommands::Doctor {
+            harness,
+            all,
+            format,
+        } => handle_acp_doctor(root, harness, all, timeout_secs, format),
         AcpCommands::Sessions {
             harness,
             cwd,
@@ -2296,37 +2407,45 @@ fn handle_acp_command(
     }
 }
 
-fn acp_list_entry(spec: &AcpHarnessSpec, root: &std::path::Path) -> AcpListEntry {
+fn acp_list_entry(spec: &AcpHarnessSpec, root: &std::path::Path, configured: bool) -> AcpListEntry {
     let binary_available = spec
         .bin
         .as_deref()
         .is_some_and(|bin| find_executable_in_path(bin).is_some());
     let npx_available = spec.npx_package.is_some() && find_executable_in_path("npx").is_some();
     match resolve_acp_command(Some(&spec.id), None, Some(root)) {
-        Ok(resolved) => AcpListEntry {
-            id: spec.id.clone(),
-            harness: spec.id.clone(),
-            name: spec.name.clone(),
-            tier: spec.tier,
-            kind: spec.kind.clone(),
-            official: spec.official,
-            protocol_version: spec.protocol_version,
-            bin: spec.bin.clone(),
-            args: spec.args.clone(),
-            npx_package: spec.npx_package.clone(),
-            npx_args: spec.npx_args.clone(),
-            aliases: spec.aliases.clone(),
-            argv: resolved.argv.clone(),
-            resolved_command: resolved.argv.clone(),
-            command: resolved.argv,
-            npx_fallback: resolved.source == "npx",
-            source: resolved.source,
-            available: resolved.available,
-            binary_available,
-            bin_available: binary_available,
-            npx_available,
-            error: None,
-        },
+        Ok(resolved) => {
+            let source = if resolved.available {
+                resolved.source
+            } else {
+                "missing".to_string()
+            };
+            AcpListEntry {
+                id: spec.id.clone(),
+                harness: spec.id.clone(),
+                name: spec.name.clone(),
+                tier: spec.tier,
+                kind: spec.kind.clone(),
+                official: spec.official,
+                configured,
+                protocol_version: spec.protocol_version,
+                bin: spec.bin.clone(),
+                args: spec.args.clone(),
+                npx_package: spec.npx_package.clone(),
+                npx_args: spec.npx_args.clone(),
+                aliases: spec.aliases.clone(),
+                argv: resolved.argv.clone(),
+                resolved_command: resolved.argv.clone(),
+                command: resolved.argv,
+                npx_fallback: source == "npx",
+                source,
+                available: resolved.available,
+                binary_available,
+                bin_available: binary_available,
+                npx_available,
+                error: None,
+            }
+        }
         Err(err) => AcpListEntry {
             id: spec.id.clone(),
             harness: spec.id.clone(),
@@ -2334,6 +2453,7 @@ fn acp_list_entry(spec: &AcpHarnessSpec, root: &std::path::Path) -> AcpListEntry
             tier: spec.tier,
             kind: spec.kind.clone(),
             official: spec.official,
+            configured,
             protocol_version: spec.protocol_version,
             bin: spec.bin.clone(),
             args: spec.args.clone(),
@@ -2379,6 +2499,7 @@ fn resolve_harness_command(
 fn handle_acp_doctor(
     root: &std::path::Path,
     harness: Option<String>,
+    all: bool,
     timeout_secs: f64,
     format: OutputFormat,
 ) -> Result<i32, OrbitError> {
@@ -2398,30 +2519,127 @@ fn handle_acp_doctor(
         return Ok(if report.ok { 0 } else { 1 });
     }
 
-    let catalog = load_acp_catalog(Some(root));
-    let mut reports = Vec::new();
-    for spec in catalog {
-        let Ok(resolved) = resolve_acp_command(Some(&spec.id), None, Some(root)) else {
-            continue;
-        };
-        // Only auto-probe locally installed binaries when `--harness` is omitted
-        // so `orbit acp doctor` never triggers unexpected `npx -y` downloads.
-        if !resolved.available || resolved.source != "binary" {
-            continue;
+    let (configured, scope) = if all {
+        (Vec::new(), "all")
+    } else {
+        resolve_configured_acp_harnesses(Some(root))
+    };
+
+    // Determine which harnesses to probe:
+    // - Explicit `acp_harnesses` (repo or global): probe every listed harness (including `npx` fallback).
+    // - Global `harnesses` fallback from `orbit install`: probe locally installed binaries in that list.
+    // - `--all` or no settings file: probe every locally installed ACP binary on PATH.
+    let explicit_acp = matches!(scope, "repo_acp" | "global_acp");
+    let mut targets: Vec<(String, Vec<String>)> = Vec::new();
+    let mut pre_failed: Vec<(usize, orbitd::AcpProbeReport)> = Vec::new();
+
+    if explicit_acp {
+        for raw in &configured {
+            let Some(spec) = find_acp_harness(raw, Some(root)) else {
+                continue;
+            };
+            match resolve_acp_command(Some(&spec.id), None, Some(root)) {
+                Ok(resolved) if resolved.available => targets.push((spec.id, resolved.argv)),
+                Ok(resolved) => {
+                    let idx = targets.len() + pre_failed.len();
+                    pre_failed.push((
+                        idx,
+                        orbitd::AcpProbeReport {
+                            harness: spec.id,
+                            argv: resolved.argv,
+                            ok: false,
+                            protocol_version: None,
+                            agent_name: None,
+                            agent_version: None,
+                            load_session: false,
+                            session_resume: false,
+                            session_list: false,
+                            session_fork: false,
+                            auth_methods: Vec::new(),
+                            error: Some("ACP adapter binary/npx not available on PATH".to_string()),
+                        },
+                    ));
+                }
+                Err(e) => {
+                    let idx = targets.len() + pre_failed.len();
+                    pre_failed.push((
+                        idx,
+                        orbitd::AcpProbeReport {
+                            harness: spec.id,
+                            argv: Vec::new(),
+                            ok: false,
+                            protocol_version: None,
+                            agent_name: None,
+                            agent_version: None,
+                            load_session: false,
+                            session_resume: false,
+                            session_list: false,
+                            session_fork: false,
+                            auth_methods: Vec::new(),
+                            error: Some(e),
+                        },
+                    ));
+                }
+            }
         }
-        let report = rt.block_on(orbitd::probe_acp_adapter(
-            &spec.id,
-            &resolved.argv,
-            root,
-            timeout_secs,
-        ));
-        reports.push(report);
+    } else {
+        let allowed_ids: Option<std::collections::BTreeSet<String>> =
+            if scope == "global_harnesses" && !configured.is_empty() {
+                Some(
+                    configured
+                        .iter()
+                        .filter_map(|h| find_acp_harness(h, Some(root)).map(|s| s.id))
+                        .collect(),
+                )
+            } else {
+                None
+            };
+        for spec in load_acp_catalog(Some(root)) {
+            if let Some(allowed) = &allowed_ids
+                && !allowed.contains(&spec.id)
+            {
+                continue;
+            }
+            let Ok(resolved) = resolve_acp_command(Some(&spec.id), None, Some(root)) else {
+                continue;
+            };
+            if !resolved.available || resolved.source != "binary" {
+                continue;
+            }
+            targets.push((spec.id, resolved.argv));
+        }
     }
+
+    // Probe all selected adapters concurrently while preserving deterministic order.
+    let root_owned = root.to_path_buf();
+    let mut probed: Vec<(usize, orbitd::AcpProbeReport)> = rt.block_on(async move {
+        let mut set = tokio::task::JoinSet::new();
+        for (idx, (id, argv)) in targets.into_iter().enumerate() {
+            let cwd = root_owned.clone();
+            set.spawn(async move {
+                let rep = orbitd::probe_acp_adapter(&id, &argv, &cwd, timeout_secs).await;
+                (idx, rep)
+            });
+        }
+        let mut out = Vec::new();
+        while let Some(res) = set.join_next().await {
+            if let Ok(item) = res {
+                out.push(item);
+            }
+        }
+        out
+    });
+    probed.extend(pre_failed);
+    probed.sort_by_key(|(idx, _)| *idx);
+    let reports: Vec<orbitd::AcpProbeReport> = probed.into_iter().map(|(_, r)| r).collect();
+
     match format {
         OutputFormat::Json => print_json(&reports)?,
         OutputFormat::Text => {
             if reports.is_empty() {
-                println!("(no installed ACP adapters found on PATH)");
+                println!(
+                    "(no matching installed ACP adapters found; pass `--all` to scan all binaries or `orbit acp use <harnesses...>`)"
+                );
             } else {
                 for report in &reports {
                     print_acp_probe_text(report);
@@ -2509,6 +2727,7 @@ fn handle_acp_sessions(
 fn handle_acp_doctor(
     _root: &std::path::Path,
     _harness: Option<String>,
+    _all: bool,
     _timeout_secs: f64,
     _format: OutputFormat,
 ) -> Result<i32, OrbitError> {

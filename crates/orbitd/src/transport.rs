@@ -27,9 +27,10 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 
 use crate::acp_client::{
-    build_initialize_request, extract_auth_methods, extract_permission_options, format_auth_hint,
-    format_session_update_log_line, is_auth_error, is_workspace_safe_permission,
-    response_matches_id, supports_load_session, supports_resume_session, terminate_child_bounded,
+    build_initialize_request, collect_stderr_summary, extract_auth_methods,
+    extract_permission_options, format_auth_hint, format_session_update_log_line, is_auth_error,
+    is_workspace_safe_permission, response_matches_id, spawn_stderr_collector,
+    supports_load_session, supports_resume_session, terminate_child_bounded,
 };
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -815,6 +816,7 @@ impl WakeTransport for AcpTransport {
                 };
             };
             let mut reader = BufReader::new(stdout);
+            let stderr_task = spawn_stderr_collector(child.stderr.take());
 
             // Split timeouts: short handshake/attach deadlines vs long streaming turn budgets.
             let init_timeout = Duration::from_secs_f64(ctx.timeout_secs.clamp(2.0, 15.0));
@@ -860,13 +862,20 @@ impl WakeTransport for AcpTransport {
             }
             let Some(init_val) = init_val else {
                 let _ = child.start_kill();
+                let _ = tokio::time::timeout(Duration::from_secs(1), child.wait()).await;
+                let suffix = collect_stderr_summary(stderr_task)
+                    .await
+                    .map(|s| format!(" (stderr: {s})"))
+                    .unwrap_or_default();
                 return DeliveryReceipt {
                     transport: TransportKind::Acp,
                     status: DeliveryStatus::FailedClosed {
                         reason: "acp_unavailable".to_string(),
-                        detail: "ACP adapter did not respond to initialize handshake".to_string(),
+                        detail: format!(
+                            "ACP adapter did not respond to initialize handshake{suffix}"
+                        ),
                     },
-                    detail: "initialize timeout/eof".to_string(),
+                    detail: format!("initialize timeout/eof{suffix}"),
                     response_payload: None,
                 };
             };

@@ -248,18 +248,20 @@ fn acp_list_merged_catalog_tiers_and_local_override() {
     );
     assert_eq!(mock["resolved_command"], mock["argv"]);
 
-    // Text output exposes tiers, resolved command/fallback, PATH availability, protocol version.
+    // Aligned text table exposes tier, harness, status, protocol version, and command.
     let text_out = orbit_root(&area, &["acp", "list", "--format", "text"]);
     assert_exit(&text_out, 0);
     let text = String::from_utf8_lossy(&text_out.stdout);
-    assert!(text.contains("tier=1"), "{text}");
-    assert!(
-        text.contains("id=mock") || text.contains(" mock "),
-        "{text}"
-    );
-    assert!(text.contains("proto=1"), "{text}");
-    assert!(text.contains("available=true"), "{text}");
+    assert!(text.contains("TIER"), "{text}");
+    assert!(text.contains("T1"), "{text}");
+    assert!(text.contains(" mock "), "{text}");
+    assert!(text.contains("installed"), "{text}");
+    assert!(text.contains("v1"), "{text}");
     assert!(text.contains(script.to_string_lossy().as_ref()), "{text}");
+    // Unavailable entries report source="missing" in JSON (not "binary").
+    if let Some(missing) = arr.iter().find(|e| e["available"] == false) {
+        assert_eq!(missing["source"], "missing", "{missing}");
+    }
 }
 
 #[test]
@@ -533,4 +535,121 @@ fn mode_acp_permissions_round_trip_and_output() {
         ],
     );
     assert_exit(&bad, 2);
+}
+
+#[test]
+fn acp_use_scopes_doctor_surfaces_stderr_and_session_alias() {
+    let area = TempArea::new("use_stderr");
+    let (ok_script, _) = write_mock_acp(&area);
+    let bad_script = area.write_script(
+        "mock_acp_bad.py",
+        "#!/usr/bin/env python3\nimport sys\nsys.stderr.write('Unknown argument: acp\\n')\nsys.exit(1)\n",
+    );
+    fs::create_dir_all(area.root().join(".orbit")).expect("create .orbit");
+    let override_json = serde_json::json!({
+        "acp_agents": {
+            "mock": {
+                "name": "Mock ACP",
+                "tier": 3,
+                "kind": "adapter",
+                "official": false,
+                "bin": ok_script.display().to_string(),
+                "args": [],
+                "protocol_version": 1,
+                "aliases": ["mock-acp"]
+            },
+            "broken-mock": {
+                "name": "Broken Mock ACP",
+                "tier": 3,
+                "kind": "adapter",
+                "official": false,
+                "bin": bad_script.display().to_string(),
+                "args": [],
+                "protocol_version": 1
+            }
+        }
+    });
+    fs::write(
+        area.root().join(".orbit/harnesses.json"),
+        serde_json::to_vec_pretty(&override_json).unwrap(),
+    )
+    .expect("write harnesses override");
+
+    // 1. `orbit acp use mock-acp` normalizes alias -> `mock` and persists to global settings.json.
+    let saved = success_json(&orbit_root(&area, &["acp", "use", "mock-acp"]));
+    assert_eq!(saved["scope"], "global_acp");
+    assert_eq!(saved["acp_harnesses"], serde_json::json!(["mock"]));
+
+    // 2. `orbit acp list` marks `mock` as configured (`configured: true`, `*` in text).
+    let list_json = success_json(&orbit_root(&area, &["acp", "list", "--format", "json"]));
+    let mock_row = list_json
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["id"] == "mock")
+        .expect("mock row");
+    assert_eq!(mock_row["configured"], true);
+    let list_text = orbit_root(&area, &["acp", "list", "--format", "text"]);
+    assert_exit(&list_text, 0);
+    assert!(
+        String::from_utf8_lossy(&list_text.stdout).contains("*  T3   mock"),
+        "{}",
+        String::from_utf8_lossy(&list_text.stdout)
+    );
+
+    // 3. Default `orbit acp doctor` probes ONLY configured `acp_harnesses` (`mock`), skipping `broken-mock`!
+    let scoped = success_json(&orbit_root(&area, &["acp", "doctor", "--format", "json"]));
+    let scoped_arr = scoped.as_array().expect("doctor array");
+    assert_eq!(scoped_arr.len(), 1, "{scoped_arr:?}");
+    assert_eq!(scoped_arr[0]["harness"], "mock");
+    assert_eq!(scoped_arr[0]["ok"], true);
+
+    // 4. Probing `broken-mock` directly surfaces its stderr diagnostic (`Unknown argument: acp`).
+    let broken_out = orbit_root(
+        &area,
+        &[
+            "acp",
+            "doctor",
+            "--harness",
+            "broken-mock",
+            "--format",
+            "json",
+        ],
+    );
+    assert_exit(&broken_out, 1);
+    let broken_json = stdout_json(&broken_out);
+    assert_eq!(broken_json["ok"], false);
+    assert!(
+        broken_json["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("Unknown argument: acp"),
+        "{broken_json}"
+    );
+
+    // 5. `orbit acp session` (singular alias) works identically to `orbit acp sessions`.
+    let alias_out = success_json(&orbit_root(
+        &area,
+        &["acp", "session", "--harness", "mock", "--format", "json"],
+    ));
+    assert!(
+        alias_out
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["session_id"] == "sess_latest")
+    );
+
+    // 6. `--local` writes repo-level `.orbit/settings.json` and `--clear` clears it cleanly.
+    let local_saved = success_json(&orbit_root(
+        &area,
+        &["acp", "use", "--local", "mock,broken-mock"],
+    ));
+    assert_eq!(local_saved["scope"], "repo_acp");
+    assert_eq!(
+        local_saved["acp_harnesses"],
+        serde_json::json!(["mock", "broken-mock"])
+    );
+    let cleared = success_json(&orbit_root(&area, &["acp", "use", "--local", "--clear"]));
+    assert_eq!(cleared["acp_harnesses"], serde_json::json!([]));
 }

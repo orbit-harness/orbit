@@ -162,6 +162,9 @@ pub struct GlobalSettingsV5 {
     pub schema_version: u32,
     pub orbit_version: String,
     pub harnesses: Vec<String>,
+    /// Explicitly chosen ACP harnesses (e.g. `["antigravity", "pi"]`) scoped by `orbit acp doctor`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub acp_harnesses: Vec<String>,
     pub skills: Vec<String>,
     #[serde(default)]
     pub enable_tui_popup: bool,
@@ -206,6 +209,9 @@ pub struct RepoSettingsV5 {
     /// Declarative overrides relative to global skills, e.g. `["-dream-reflect", "+fork-task"]`.
     #[serde(default)]
     pub skills: Vec<String>,
+    /// Optional repo-local ACP harness override (takes precedence over global `acp_harnesses`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub acp_harnesses: Vec<String>,
     #[serde(default = "default_true")]
     pub autoload: bool,
 }
@@ -215,9 +221,79 @@ impl Default for RepoSettingsV5 {
         Self {
             schema_version: 1,
             skills: Vec::new(),
+            acp_harnesses: Vec::new(),
             autoload: true,
         }
     }
+}
+
+/// Load global Orbit settings from `~/.config/orbit/settings.json` (respecting `ORBIT_CONFIG_DIR`).
+pub fn load_global_settings() -> Option<GlobalSettingsV5> {
+    let paths = OrbitGlobalPaths::resolve(None);
+    let raw = fs::read(&paths.settings_file).ok()?;
+    serde_json::from_slice(&raw).ok()
+}
+
+/// Load repo-local Orbit settings from `<root>/.orbit/settings.json`.
+pub fn load_repo_settings(root: &Path) -> Option<RepoSettingsV5> {
+    let raw = fs::read(root.join(".orbit").join("settings.json")).ok()?;
+    serde_json::from_slice(&raw).ok()
+}
+
+/// Resolve the active ACP harness list and its provenance scope:
+/// 1. `<root>/.orbit/settings.json` -> `acp_harnesses` (`"repo_acp"`)
+/// 2. `~/.config/orbit/settings.json` -> `acp_harnesses` (`"global_acp"`)
+/// 3. `~/.config/orbit/settings.json` -> `harnesses` (`"global_harnesses"`)
+/// 4. Otherwise empty (`"none"`).
+pub fn resolve_configured_acp_harnesses(root: Option<&Path>) -> (Vec<String>, &'static str) {
+    if let Some(root) = root
+        && let Some(repo) = load_repo_settings(root)
+        && !repo.acp_harnesses.is_empty()
+    {
+        return (repo.acp_harnesses, "repo_acp");
+    }
+    if let Some(global) = load_global_settings() {
+        if !global.acp_harnesses.is_empty() {
+            return (global.acp_harnesses, "global_acp");
+        }
+        if !global.harnesses.is_empty() {
+            return (global.harnesses, "global_harnesses");
+        }
+    }
+    (Vec::new(), "none")
+}
+
+/// Persist explicitly chosen `acp_harnesses` to `<root>/.orbit/settings.json` (when `repo_root` is
+/// `Some`) or `~/.config/orbit/settings.json` (when `repo_root` is `None`), preserving all other
+/// existing settings fields.
+pub fn save_acp_harnesses(
+    acp_harnesses: Vec<String>,
+    repo_root: Option<&Path>,
+) -> Result<PathBuf, OrbitError> {
+    if let Some(root) = repo_root {
+        let canonical = validate_canonical_root(root)?;
+        let path = canonical.join(".orbit").join("settings.json");
+        let mut settings = load_repo_settings(&canonical).unwrap_or_default();
+        settings.acp_harnesses = acp_harnesses;
+        write_atomic_json(&path, &settings)?;
+        return Ok(path);
+    }
+    let paths = OrbitGlobalPaths::resolve(None);
+    let mut settings = load_global_settings().unwrap_or_else(|| GlobalSettingsV5 {
+        schema_version: 1,
+        orbit_version: env!("CARGO_PKG_VERSION").to_string(),
+        harnesses: Vec::new(),
+        acp_harnesses: Vec::new(),
+        skills: Vec::new(),
+        enable_tui_popup: false,
+        enable_global_router: false,
+        enable_local_index: true,
+        updated_at: now_board_timestamp(),
+    });
+    settings.acp_harnesses = acp_harnesses;
+    settings.updated_at = now_board_timestamp();
+    write_atomic_json(&paths.settings_file, &settings)?;
+    Ok(paths.settings_file)
 }
 
 /// Resolve effective skill list by applying `.orbit/settings.json` overrides
@@ -390,10 +466,14 @@ pub fn install_global(req: InstallGlobalRequest) -> Result<InstallGlobalReport, 
     };
 
     // 5. Initialize ~/.config/orbit/{settings.json,repos.json,trust.json} without wiping existing trust/repos
+    let preserved_acp_harnesses = load_global_settings()
+        .map(|g| g.acp_harnesses)
+        .unwrap_or_default();
     let settings = GlobalSettingsV5 {
         schema_version: 1,
         orbit_version: req.orbit_version.clone(),
         harnesses: harnesses.clone(),
+        acp_harnesses: preserved_acp_harnesses,
         skills: skills.clone(),
         enable_tui_popup: req.enable_tui_popup,
         enable_global_router: req.enable_global_router,
@@ -969,6 +1049,7 @@ mod tests {
                 "-dream-reflect".to_string(),
                 "+learn-from-target".to_string(),
             ],
+            acp_harnesses: Vec::new(),
             autoload: true,
         };
         let eff = resolve_effective_skills(&global, &overrides);
