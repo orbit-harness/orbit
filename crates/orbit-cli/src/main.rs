@@ -58,9 +58,9 @@ struct Cli {
     #[arg(long, global = true)]
     root: Option<PathBuf>,
 
-    /// Lock timeout in seconds (0..=30)
-    #[arg(long, default_value_t = 2.0)]
-    timeout: f64,
+    /// Lock or probe timeout in seconds (0..=30; defaults to 2s for locks, 5s for ACP probes)
+    #[arg(long, global = true)]
+    timeout: Option<f64>,
 
     #[command(subcommand)]
     command: Commands,
@@ -715,12 +715,10 @@ enum AcpCommands {
         #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
         format: OutputFormat,
     },
-    /// Live-probe one or all installed ACP adapters via JSON-RPC `initialize` (zero LLM spend)
+    /// Live-probe one or all locally installed ACP adapters via JSON-RPC `initialize` (zero LLM spend)
     Doctor {
         #[arg(long)]
         harness: Option<String>,
-        #[arg(long = "timeout", default_value_t = 5.0)]
-        probe_timeout: f64,
         #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
         format: OutputFormat,
     },
@@ -730,8 +728,6 @@ enum AcpCommands {
         harness: String,
         #[arg(long)]
         cwd: Option<PathBuf>,
-        #[arg(long = "timeout", default_value_t = 5.0)]
-        probe_timeout: f64,
         #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
         format: OutputFormat,
     },
@@ -853,6 +849,8 @@ fn print_json<T: serde::Serialize>(val: &T) -> Result<(), OrbitError> {
 }
 
 fn run(cli: Cli) -> Result<i32, OrbitError> {
+    let acp_timeout = cli.timeout.unwrap_or(5.0);
+    let lock_timeout = cli.timeout.unwrap_or(2.0);
     match cli.command {
         Commands::Guide { topic } => {
             match topic {
@@ -917,7 +915,7 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
         } => {
             let root = resolve_root(cli.root.as_deref(), None)?;
             let mut rw =
-                JsonlDirStorage::open(&root, OpenMode::ReadWrite)?.with_lock_timeout(cli.timeout);
+                JsonlDirStorage::open(&root, OpenMode::ReadWrite)?.with_lock_timeout(lock_timeout);
             let mut req = CreateTaskRequest::simple(&task, goal, &by);
             req.mode = TaskMode::parse_str(&mode)?;
             req.execution_mode = ExecutionMode::Manual;
@@ -960,7 +958,7 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
             let text = read_text_flag(msg, msg_file, "--msg")?;
             if is_v5_task(&root, &task) {
                 let mut rw = JsonlDirStorage::open(&root, OpenMode::ReadWrite)?
-                    .with_lock_timeout(cli.timeout);
+                    .with_lock_timeout(lock_timeout);
                 let parsed_state = match state {
                     Some(s) => Some(WorkState::parse_str(&s)?),
                     None => None,
@@ -1049,7 +1047,7 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                                 op_id,
                             };
                             rw.append_inbox(&target_role, wake_msg)?;
-                            cur = increment_task_hop_count(&root, &cur.task_id, cli.timeout)?;
+                            cur = increment_task_hop_count(&root, &cur.task_id, lock_timeout)?;
                             payload["revision"] = json!(cur.board_revision);
                             payload["hop_count"] = json!(cur.hop_count);
                             payload["wake_status"] = json!("enqueued");
@@ -1102,7 +1100,7 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
 
                 print_json(&payload)?;
             } else {
-                let bridge = CoordBridge::new(root, cli.timeout);
+                let bridge = CoordBridge::new(root, lock_timeout);
                 let res = bridge.handoff(&HandoffRequest {
                     task,
                     by,
@@ -1133,7 +1131,7 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
             let text = read_text_flag(msg, msg_file, "--msg")?;
             if is_v5_task(&root, &task) {
                 let mut rw = JsonlDirStorage::open(&root, OpenMode::ReadWrite)?
-                    .with_lock_timeout(cli.timeout);
+                    .with_lock_timeout(lock_timeout);
                 let (updated, event) = rw.apply_decision(DecisionV5Request {
                     task_id: task,
                     actor: by,
@@ -1150,7 +1148,7 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                     "revision": updated.board_revision,
                 }))?;
             } else {
-                let bridge = CoordBridge::new(root, cli.timeout);
+                let bridge = CoordBridge::new(root, lock_timeout);
                 let res = bridge.decide(&DecideRequest {
                     task,
                     by,
@@ -1176,7 +1174,7 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
             let root = resolve_root(cli.root.as_deref(), None)?;
             let parsed_state = WorkState::parse_str(&state)?;
             let mut rw =
-                JsonlDirStorage::open(&root, OpenMode::ReadWrite)?.with_lock_timeout(cli.timeout);
+                JsonlDirStorage::open(&root, OpenMode::ReadWrite)?.with_lock_timeout(lock_timeout);
             let (updated, event) = rw.set_state(SetStateV5Request {
                 task_id: task,
                 actor: by,
@@ -1208,7 +1206,7 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
         } => {
             let root = resolve_root(cli.root.as_deref(), None)?;
             let mut rw =
-                JsonlDirStorage::open(&root, OpenMode::ReadWrite)?.with_lock_timeout(cli.timeout);
+                JsonlDirStorage::open(&root, OpenMode::ReadWrite)?.with_lock_timeout(lock_timeout);
             let record = rw.acquire_claim(AcquireClaimRequest {
                 task_id: task,
                 slice_id: slice,
@@ -1231,7 +1229,7 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
             let root = resolve_root(cli.root.as_deref(), None)?;
             if is_v5_repo(&root) {
                 let mut rw = JsonlDirStorage::open(&root, OpenMode::ReadWrite)?
-                    .with_lock_timeout(cli.timeout);
+                    .with_lock_timeout(lock_timeout);
                 let released = rw.release_claim(ReleaseClaimRequest {
                     claim_id: claim,
                     session,
@@ -1239,7 +1237,7 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                 })?;
                 print_json(&released)?;
             } else {
-                let bridge = CoordBridge::new(root, cli.timeout);
+                let bridge = CoordBridge::new(root, lock_timeout);
                 let res = bridge.release(&ReleaseRequest {
                     task,
                     session,
@@ -1324,7 +1322,7 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                         op_id,
                     } = *args;
                     let mut rw = JsonlDirStorage::open(&root, OpenMode::ReadWrite)?
-                        .with_lock_timeout(cli.timeout);
+                        .with_lock_timeout(lock_timeout);
                     let parsed_state = match state {
                         Some(s) => Some(WorkState::parse_str(&s)?),
                         None => None,
@@ -1459,7 +1457,7 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                         }
                     };
                     let mut rw = JsonlDirStorage::open(&root, OpenMode::ReadWrite)?
-                        .with_lock_timeout(cli.timeout);
+                        .with_lock_timeout(lock_timeout);
                     let (_st, card) = rw.open_card(OpenCardRequest {
                         task_id: task,
                         actor: by,
@@ -1512,7 +1510,7 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                         Err(_) => Value::String(value),
                     };
                     let mut rw = JsonlDirStorage::open(&root, OpenMode::ReadWrite)?
-                        .with_lock_timeout(cli.timeout);
+                        .with_lock_timeout(lock_timeout);
                     let (_st, answered) = rw.answer_card(AnswerCardRequest {
                         task_id: task,
                         card_id: card,
@@ -1595,7 +1593,7 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
         }
         Commands::Acp { action } => {
             let root = resolve_root(cli.root.as_deref(), None)?;
-            handle_acp_command(&root, action)
+            handle_acp_command(&root, action, acp_timeout)
         }
         Commands::Index { action } => {
             let root = resolve_root(cli.root.as_deref(), None)?;
@@ -1659,7 +1657,7 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                     replace,
                     liveness_override: None,
                 },
-                cli.timeout,
+                lock_timeout,
             )?;
             print_json(&record)?;
             Ok(0)
@@ -1679,7 +1677,7 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                     session_id: session,
                     force,
                 },
-                cli.timeout,
+                lock_timeout,
             )?;
             print_json(&removed)?;
             Ok(0)
@@ -1738,7 +1736,7 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                     confirm_wake,
                     reset_hops,
                     None,
-                    cli.timeout,
+                    lock_timeout,
                 )?);
             }
             if let Some(policy_raw) = acp_permissions {
@@ -1748,7 +1746,7 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                     &task,
                     &by,
                     policy,
-                    cli.timeout,
+                    lock_timeout,
                 )?);
             }
             let updated = match updated_opt {
@@ -1878,7 +1876,7 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
         }
         Commands::Daemon { action } => {
             let root = resolve_root(cli.root.as_deref(), None)?;
-            handle_daemon_command(&root, action, cli.timeout)?;
+            handle_daemon_command(&root, action, lock_timeout)?;
             Ok(0)
         }
         Commands::Run {
@@ -1927,7 +1925,7 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                     replace,
                     liveness_override: None,
                 },
-                cli.timeout,
+                lock_timeout,
             )?;
 
             let interactive_tty = io::stdin().is_terminal() && io::stdout().is_terminal();
@@ -1953,7 +1951,7 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                     session_id: Some(session),
                     force: true,
                 },
-                cli.timeout,
+                lock_timeout,
             );
             Ok(exit_code)
         }
@@ -2249,7 +2247,11 @@ fn build_tokio_runtime() -> Result<tokio::runtime::Runtime, OrbitError> {
         .map_err(|e| OrbitError::invalid(format!("build tokio runtime: {e}")))
 }
 
-fn handle_acp_command(root: &std::path::Path, action: AcpCommands) -> Result<i32, OrbitError> {
+fn handle_acp_command(
+    root: &std::path::Path,
+    action: AcpCommands,
+    timeout_secs: f64,
+) -> Result<i32, OrbitError> {
     match action {
         AcpCommands::List { format } => {
             let catalog = load_acp_catalog(Some(root));
@@ -2283,17 +2285,14 @@ fn handle_acp_command(root: &std::path::Path, action: AcpCommands) -> Result<i32
             }
             Ok(0)
         }
-        AcpCommands::Doctor {
-            harness,
-            probe_timeout,
-            format,
-        } => handle_acp_doctor(root, harness, probe_timeout, format),
+        AcpCommands::Doctor { harness, format } => {
+            handle_acp_doctor(root, harness, timeout_secs, format)
+        }
         AcpCommands::Sessions {
             harness,
             cwd,
-            probe_timeout,
             format,
-        } => handle_acp_sessions(root, &harness, cwd, probe_timeout, format),
+        } => handle_acp_sessions(root, &harness, cwd, timeout_secs, format),
     }
 }
 
@@ -2405,7 +2404,9 @@ fn handle_acp_doctor(
         let Ok(resolved) = resolve_acp_command(Some(&spec.id), None, Some(root)) else {
             continue;
         };
-        if !resolved.available {
+        // Only auto-probe locally installed binaries when `--harness` is omitted
+        // so `orbit acp doctor` never triggers unexpected `npx -y` downloads.
+        if !resolved.available || resolved.source != "binary" {
             continue;
         }
         let report = rt.block_on(orbitd::probe_acp_adapter(
