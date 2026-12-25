@@ -1846,10 +1846,11 @@ impl AppState {
                         self.dirty = true;
                     }
                 }
-                if self.focused
-                    && self.active_mode == ViewMode::Board
+                if self.active_mode == ViewMode::Board
                     && let Some(tid) = self.selected_task.clone()
                 {
+                    // Refresh live v5 state, sessions, effects, and Rail task summary on TickLog
+                    // even when unfocused (e.g., side-by-side terminal pane while Planner/Executor works).
                     let fresh_v5 = load_v5_task_detail(&self.root, &tid);
                     let fresh_sessions = load_task_sessions(&self.root, &tid);
                     let fresh_rt = load_live_runtime(
@@ -1860,15 +1861,24 @@ impl AppState {
                     );
                     let v5_changed = fresh_v5
                         .as_ref()
-                        .map(|t| (&t.board_revision, t.hop_count, t.state))
+                        .map(|t| (&t.board_revision, t.hop_count, t.state, &t.next))
                         != self
                             .selected_v5_task
                             .as_ref()
-                            .map(|t| (&t.board_revision, t.hop_count, t.state));
+                            .map(|t| (&t.board_revision, t.hop_count, t.state, &t.next));
                     if v5_changed
                         || fresh_sessions != self.selected_task_sessions
                         || fresh_rt != self.live_runtime
                     {
+                        if let Some(ref v5) = fresh_v5
+                            && let Some(summary) =
+                                self.status.tasks.iter_mut().find(|t| t.task == tid)
+                        {
+                            summary.state = v5.state.as_str().to_string();
+                            summary.stage = v5.stage.clone();
+                            summary.next = v5.next.clone();
+                            summary.board_revision = v5.board_revision.clone();
+                        }
                         self.selected_v5_task = fresh_v5;
                         self.selected_task_sessions = fresh_sessions;
                         self.live_runtime = fresh_rt;

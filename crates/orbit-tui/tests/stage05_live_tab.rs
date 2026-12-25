@@ -1683,6 +1683,44 @@ fn board_syncs_on_tick_log_shows_live_running_badge_and_suppresses_sender_double
         board_screen.contains("● running (executor)"),
         "Board State line must display live running role badge: {board_screen}"
     );
+
+    // Even when `orbit tui` is UNFOCUSED (e.g., side-by-side pane while Planner starts working),
+    // `TickLog` must flip Planner to `working` in Role Seat Roster and update Rail task state!
+    app.reduce(AppEvent::FocusLost);
+    assert!(!app.focused);
+    fs::write(daemon_dir.join("effects.jsonl"), "").unwrap();
+    let mut rw2 = JsonlDirStorage::open(&repo.dir, OpenMode::ReadWrite).unwrap();
+    rw2.apply_handoff(HandoffV5Request {
+        task_id: "sync_task".into(),
+        actor: "planner/agy-acp".into(),
+        msg: "Planner started work".into(),
+        expected_revision: None,
+        state: Some(WorkState::Running),
+        stage: Some("05_tui_live_acp_tab".into()),
+        next: Some("Planner: implementing fixes".into()),
+        blocked_by: None,
+        evidence: Vec::new(),
+        op_id: None,
+        inbox_target_role: None,
+    })
+    .unwrap();
+    drop(rw2);
+
+    app.reduce(AppEvent::TickLog);
+    assert_eq!(
+        app.live_runtime.role_activity.get("planner").copied(),
+        Some(orbit_tui::v5_adapter::RoleActivity::Working),
+        "Planner must flip to Working while unfocused when task is Running with Next=Planner"
+    );
+    let unfocused_screen = render_text(&app, 120, 36);
+    assert!(
+        unfocused_screen.contains("sync_task · running"),
+        "Rail must update task state live while unfocused:\n{unfocused_screen}"
+    );
+    assert!(
+        unfocused_screen.contains("planner") && unfocused_screen.contains("working"),
+        "Board Roster must show planner working while unfocused:\n{unfocused_screen}"
+    );
 }
 
 #[test]
@@ -1782,22 +1820,36 @@ fn board_wrapped_stage_doc_scrolls_to_exact_bottom_and_shows_stage_progress_badg
         false,
         (110, 26),
     );
-    // Expand `stages/` in Rail and check State board + Rail stage ratios (01=done, 03=1/1, 04=2/2, 05=2/3)!
+    // Expand `stages/` in Rail: all finished stages (`01`, `03`, `04`) uniformly show `done`,
+    // while in-progress Stage `05` shows `2/3` right-aligned (and non-stage rows stay inline left).
     app.expanded_stages.insert("stage_wrap".into());
     let state_screen = render_text(&app, 110, 26);
     assert!(
         state_screen.contains("Stage 05: 2/3 (running 5C)"),
         "Board header must show live Stage 05 progress: {state_screen}"
     );
-    assert!(
-        state_screen.contains("01_dev_env") && state_screen.contains(" done "),
-        "Stage 01 without tracked slices must show `done` in Rail: {state_screen}"
+    let done_count = state_screen
+        .lines()
+        .filter(|l| {
+            l.contains(" done ")
+                && (l.contains("01_dev_env") || l.contains("03_tui") || l.contains("04_acp"))
+        })
+        .count();
+    assert_eq!(
+        done_count, 3,
+        "all 3 finished stages (01, 03, 04) must uniformly show `done` in Rail:\n{state_screen}"
     );
     assert!(
-        state_screen.contains("1/1")
-            && state_screen.contains("2/2")
-            && state_screen.contains("2/3"),
-        "Rail must attribute slice_3a* to Stage 03 (1/1), slice_3b* to Stage 04 (2/2), and slice_5* to Stage 05 (2/3):\n{state_screen}"
+        state_screen.contains("05_tui_live") && state_screen.contains(" 2/3 "),
+        "in-progress Stage 05 must show `2/3` right-aligned in Rail:\n{state_screen}"
+    );
+    // Viewing Stage 04 in Board still attributes `slice_3b1` + `slice_3b2` -> `Stage 04: 2/2 done (3B1–3B2)`.
+    app.active_doc = BoardDocKind::Stage(stages_dir.join("04_acp.md"));
+    app.reload_active_doc();
+    let s4_screen = render_text(&app, 110, 26);
+    assert!(
+        s4_screen.contains("Stage 04: 2/2 done (3B1–3B2)"),
+        "Board header on Stage 04 must show exact 2/2 slice_3b attribution:\n{s4_screen}"
     );
 
     // Open the long wrapped stage file in Board mode.

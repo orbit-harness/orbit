@@ -35,15 +35,16 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
             let is_cur = idx == state.rail_cursor && focused;
             match row {
                 RailRow::SearchBar => {
-                    let left = format!(" {} Palette", sym.arrow);
-                    let right = "Ctrl-P ";
-                    let pad = inner_w.saturating_sub(
-                        UnicodeWidthStr::width(left.as_str()) + UnicodeWidthStr::width(right),
-                    );
+                    let left = format!(" {} Palette ", sym.arrow);
+                    let hint = "(Ctrl-P)";
+                    let avail = inner_w.saturating_sub(UnicodeWidthStr::width(left.as_str()));
+                    let shown_hint = truncate_display(hint, avail, state.ascii);
                     ListItem::new(Line::from(vec![
                         Span::styled(left, Style::default().fg(theme.accent).bg(theme.panel_bg)),
-                        Span::styled(" ".repeat(pad), theme.panel_style()),
-                        Span::styled(right, Style::default().fg(theme.muted).bg(theme.panel_bg)),
+                        Span::styled(
+                            shown_hint,
+                            Style::default().fg(theme.muted).bg(theme.panel_bg),
+                        ),
                     ]))
                 }
                 RailRow::SectionHeader(raw_title) => {
@@ -72,16 +73,12 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                     } else {
                         format!(" {icon}")
                     };
-                    let right_lbl = format!(" {state_str} ");
-                    let right_w = UnicodeWidthStr::width(right_lbl.as_str());
-                    let name_budget =
-                        inner_w.saturating_sub(UnicodeWidthStr::width(lead.as_str()) + 1 + right_w);
+                    let sep = if state.ascii { " | " } else { " · " };
+                    let state_suffix = format!("{sep}{state_str}");
+                    let lead_w = UnicodeWidthStr::width(lead.as_str()) + 1;
+                    let suffix_w = UnicodeWidthStr::width(state_suffix.as_str());
+                    let name_budget = inner_w.saturating_sub(lead_w + suffix_w);
                     let name = truncate_display(task_id, name_budget.max(4), state.ascii);
-                    let used = UnicodeWidthStr::width(lead.as_str())
-                        + 1
-                        + UnicodeWidthStr::width(name.as_str())
-                        + right_w;
-                    let pad = inner_w.saturating_sub(used);
 
                     let mut name_st =
                         Style::default().fg(if *closed { theme.muted } else { theme.fg });
@@ -92,8 +89,8 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                         Span::styled(lead, Style::default().fg(state_color)),
                         Span::raw(" "),
                         Span::styled(name, name_st),
-                        Span::raw(" ".repeat(pad)),
-                        Span::styled(right_lbl, Style::default().fg(state_color)),
+                        Span::styled(sep, Style::default().fg(theme.muted)),
+                        Span::styled(state_str.to_string(), Style::default().fg(state_color)),
                     ]))
                 }
                 RailRow::TaskDoc {
@@ -122,18 +119,13 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                         sym.fold_closed
                     };
                     let left = format!("  {ic} stages/");
-                    let right = format!("{count} ");
-                    let pad = inner_w.saturating_sub(
-                        UnicodeWidthStr::width(left.as_str())
-                            + UnicodeWidthStr::width(right.as_str()),
-                    );
+                    let count_str = format!(" ({count})");
                     ListItem::new(Line::from(vec![
                         Span::styled(
                             left,
                             Style::default().fg(theme.fg).add_modifier(Modifier::BOLD),
                         ),
-                        Span::raw(" ".repeat(pad)),
-                        Span::styled(right, Style::default().fg(theme.muted)),
+                        Span::styled(count_str, Style::default().fg(theme.muted)),
                     ]))
                 }
                 RailRow::TaskDirToggle {
@@ -212,11 +204,16 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                     } else {
                         (" ", theme.muted)
                     };
-                    let right_ratio = if let Some(p) = stage_prog.as_ref() {
-                        format!(" {} ", p.short_ratio())
-                    } else if is_stage_file && stage_done {
+                    // Right-aligned stage status column (ONLY on stage files):
+                    // unified semantic — all finished stages display `done`, while in-progress
+                    // stages display `k/n` so incomplete work stands out cleanly.
+                    let right_ratio = if !is_stage_file {
+                        String::new()
+                    } else if stage_done {
                         " done ".to_string()
-                    } else if is_stage_file && *is_active_stage {
+                    } else if let Some(p) = stage_prog.as_ref() {
+                        format!(" {} ", p.short_ratio())
+                    } else if *is_active_stage {
                         v5_for_task
                             .map(|v5| format!(" {} ", v5.state.as_str()))
                             .unwrap_or_default()
@@ -250,7 +247,7 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                             Style::default().fg(if stage_done {
                                 theme.success
                             } else {
-                                theme.muted
+                                theme.accent
                             }),
                         ));
                     }
@@ -352,14 +349,13 @@ fn section_band_item(
     } else {
         format!(" {title}")
     };
-    let right = if count.is_empty() {
+    let count_part = if count.is_empty() {
         String::new()
     } else {
-        format!("{count} ")
+        format!(" ({count})")
     };
-    let left_w = UnicodeWidthStr::width(lead.as_str());
-    let right_w = UnicodeWidthStr::width(right.as_str());
-    let pad = width.saturating_sub(left_w + right_w);
+    let used = UnicodeWidthStr::width(lead.as_str()) + UnicodeWidthStr::width(count_part.as_str());
+    let pad = width.saturating_sub(used);
 
     let title_fg = if collapsed { theme.muted } else { theme.fg };
     ListItem::new(Line::from(vec![
@@ -370,8 +366,8 @@ fn section_band_item(
                 .bg(bg)
                 .add_modifier(Modifier::BOLD),
         ),
+        Span::styled(count_part, Style::default().fg(theme.muted).bg(bg)),
         Span::styled(" ".repeat(pad), Style::default().bg(bg)),
-        Span::styled(right, Style::default().fg(theme.muted).bg(bg)),
     ]))
     .style(Style::default().bg(bg))
 }
