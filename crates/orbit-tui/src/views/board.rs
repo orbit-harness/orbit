@@ -201,8 +201,9 @@ fn render_pending_cards_strip(state: &AppState, v5: &TaskStateV5, frame: &mut Fr
     let header = section_header_line(
         state,
         &format!(
-            "{} Pending Decision Cards ({})",
+            "{} {} ({})",
             sym.blocked,
+            state.lang.pending_cards_title(),
             pending_cards.len()
         ),
         "a answer",
@@ -246,7 +247,7 @@ fn render_role_roster_strip(state: &AppState, v5: &TaskStateV5, frame: &mut Fram
 
     // Left: bold Role Seat Roster + live daemon/mode/trust badge; Right: muted action hints
     let mut header_spans: Vec<Span<'static>> = vec![Span::styled(
-        " Role Seat Roster",
+        state.lang.role_roster_title(),
         Style::default()
             .fg(theme.accent)
             .bg(bg)
@@ -435,7 +436,7 @@ fn render_slices_strip(state: &AppState, v5: &TaskStateV5, frame: &mut Frame, ar
 
     let header = section_header_line(
         state,
-        &format!("Active Slices ({total})"),
+        &format!("{} ({total})", state.lang.active_slices_title()),
         &hint,
         area.width as usize,
         false,

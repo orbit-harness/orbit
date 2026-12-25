@@ -209,6 +209,9 @@ pub struct GlobalSettingsV5 {
     /// Optional toggle for showing `[THOUGHT]` blocks across roles in `Live` / `acp logs` (default `true`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live_show_thoughts: Option<bool>,
+    /// Optional preferred UI/guide language (`"en"` or `"zh"`, default `"en"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
     pub skills: Vec<String>,
     #[serde(default)]
     pub enable_tui_popup: bool,
@@ -265,6 +268,9 @@ pub struct RepoSettingsV5 {
     /// Optional repo-local `[THOUGHT]` visibility override.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live_show_thoughts: Option<bool>,
+    /// Optional repo-local UI/guide language override (`"en"` or `"zh"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
     #[serde(default = "default_true")]
     pub autoload: bool,
 }
@@ -278,9 +284,44 @@ impl Default for RepoSettingsV5 {
             acp_profiles: BTreeMap::new(),
             live_history_lines: None,
             live_show_thoughts: None,
+            language: None,
             autoload: true,
         }
     }
+}
+
+/// Normalize UI/guide language code (`en` or `zh`).
+pub fn normalize_language(raw: &str) -> Result<String, OrbitError> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "en" | "en-us" | "en_us" | "english" => Ok("en".to_string()),
+        "zh" | "zh-cn" | "zh_cn" | "zh-hans" | "chinese" | "中文" => Ok("zh".to_string()),
+        other => Err(OrbitError::invalid(format!(
+            "unsupported language '{other}'; expected en or zh"
+        ))),
+    }
+}
+
+/// Resolve active UI/guide language: `ORBIT_LANG` env -> repo `settings.json` -> global `settings.json` -> `"en"`.
+pub fn resolve_ui_language(root: Option<&Path>) -> String {
+    if let Ok(env_val) = std::env::var("ORBIT_LANG")
+        && let Ok(norm) = normalize_language(&env_val)
+    {
+        return norm;
+    }
+    if let Some(root) = root
+        && let Some(repo) = load_repo_settings(root)
+        && let Some(lang) = repo.language.as_deref()
+        && let Ok(norm) = normalize_language(lang)
+    {
+        return norm;
+    }
+    if let Some(global) = load_global_settings()
+        && let Some(lang) = global.language.as_deref()
+        && let Ok(norm) = normalize_language(lang)
+    {
+        return norm;
+    }
+    "en".to_string()
 }
 
 /// Load global Orbit settings from `~/.config/orbit/settings.json` (respecting `ORBIT_CONFIG_DIR`).
@@ -343,6 +384,7 @@ pub fn save_acp_harnesses(
         acp_profiles: BTreeMap::new(),
         live_history_lines: None,
         live_show_thoughts: None,
+        language: None,
         skills: Vec::new(),
         enable_tui_popup: false,
         enable_global_router: false,
@@ -426,6 +468,7 @@ pub fn save_acp_profile(
         acp_profiles: BTreeMap::new(),
         live_history_lines: None,
         live_show_thoughts: None,
+        language: None,
         skills: Vec::new(),
         enable_tui_popup: false,
         enable_global_router: false,
@@ -511,6 +554,7 @@ pub fn save_live_display_config(
         acp_profiles: BTreeMap::new(),
         live_history_lines: None,
         live_show_thoughts: None,
+        language: None,
         skills: Vec::new(),
         enable_tui_popup: false,
         enable_global_router: false,
@@ -564,6 +608,10 @@ pub struct InstallGlobalRequest {
     pub enable_tui_popup: bool,
     pub enable_global_router: bool,
     pub enable_local_index: bool,
+    /// When `true`, saves the chosen harnesses as default `acp_harnesses` in global `settings.json`.
+    pub save_acp_harnesses: bool,
+    /// Optional preferred UI/guide language (`"en"` or `"zh"`).
+    pub language: Option<String>,
     pub orbit_version: String,
     pub dry_run: bool,
 }
@@ -579,6 +627,8 @@ pub struct InstallGlobalReport {
     pub enable_tui_popup: bool,
     pub enable_global_router: bool,
     pub enable_local_index: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tmux_popup_snippet: Option<String>,
     pub written_paths: Vec<String>,
@@ -699,24 +749,33 @@ pub fn install_global(req: InstallGlobalRequest) -> Result<InstallGlobalReport, 
 
     // 5. Initialize ~/.config/orbit/{settings.json,repos.json,trust.json} without wiping existing trust/repos
     let existing_global = load_global_settings();
-    let preserved_acp_harnesses = existing_global
-        .as_ref()
-        .map(|g| g.acp_harnesses.clone())
-        .unwrap_or_default();
+    let acp_harnesses = if req.save_acp_harnesses {
+        harnesses.clone()
+    } else {
+        existing_global
+            .as_ref()
+            .map(|g| g.acp_harnesses.clone())
+            .unwrap_or_default()
+    };
     let preserved_acp_profiles = existing_global
         .as_ref()
         .map(|g| g.acp_profiles.clone())
         .unwrap_or_default();
     let preserved_live_history = existing_global.as_ref().and_then(|g| g.live_history_lines);
-    let preserved_live_thoughts = existing_global.and_then(|g| g.live_show_thoughts);
+    let preserved_live_thoughts = existing_global.as_ref().and_then(|g| g.live_show_thoughts);
+    let resolved_lang = match req.language.as_deref() {
+        Some(l) => Some(normalize_language(l)?),
+        None => existing_global.and_then(|g| g.language),
+    };
     let settings = GlobalSettingsV5 {
         schema_version: 1,
         orbit_version: req.orbit_version.clone(),
         harnesses: harnesses.clone(),
-        acp_harnesses: preserved_acp_harnesses,
+        acp_harnesses,
         acp_profiles: preserved_acp_profiles,
         live_history_lines: preserved_live_history,
         live_show_thoughts: preserved_live_thoughts,
+        language: resolved_lang.clone(),
         skills: skills.clone(),
         enable_tui_popup: req.enable_tui_popup,
         enable_global_router: req.enable_global_router,
@@ -746,6 +805,7 @@ pub fn install_global(req: InstallGlobalRequest) -> Result<InstallGlobalReport, 
         enable_tui_popup: req.enable_tui_popup,
         enable_global_router: req.enable_global_router,
         enable_local_index: req.enable_local_index,
+        language: resolved_lang,
         tmux_popup_snippet,
         written_paths,
     })
@@ -1145,6 +1205,7 @@ pub fn update_global(req: UpdateGlobalRequest) -> Result<UpdateGlobalReport, Orb
         .as_ref()
         .is_some_and(|s| s.enable_global_router);
     let enable_local_index = prev_settings.as_ref().is_none_or(|s| s.enable_local_index);
+    let prev_lang = prev_settings.and_then(|s| s.language);
 
     let install_report = install_global(InstallGlobalRequest {
         binary_source: Some(candidate_bin),
@@ -1154,6 +1215,8 @@ pub fn update_global(req: UpdateGlobalRequest) -> Result<UpdateGlobalReport, Orb
         enable_tui_popup,
         enable_global_router,
         enable_local_index,
+        save_acp_harnesses: false,
+        language: prev_lang,
         orbit_version: req.target_version.clone(),
         dry_run: !req.apply,
     })?;

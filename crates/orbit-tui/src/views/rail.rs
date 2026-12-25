@@ -50,7 +50,12 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                 RailRow::SectionHeader(raw_title) => {
                     // Parse "ACTIVE (1)" -> left="ACTIVE", right="1" on subtle_bg band
                     let (title, count) = split_header_count(raw_title);
-                    section_band_item(&title, &count, inner_w, theme, false, state.ascii)
+                    let display_title = if title.eq_ignore_ascii_case("ACTIVE") {
+                        state.lang.section_active()
+                    } else {
+                        title.as_str()
+                    };
+                    section_band_item(display_title, &count, inner_w, theme, false, state.ascii)
                 }
                 RailRow::Task {
                     task_id,
@@ -210,7 +215,7 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                     let right_ratio = if !is_stage_file {
                         String::new()
                     } else if stage_done {
-                        " done ".to_string()
+                        format!(" {} ", state.lang.stage_done_badge())
                     } else if let Some(p) = stage_prog.as_ref() {
                         format!(" {} ", p.short_ratio())
                     } else if *is_active_stage {
@@ -256,7 +261,7 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                 RailRow::ClosedToggle => {
                     let count_str = closed_count.to_string();
                     section_band_item(
-                        "CLOSED",
+                        state.lang.section_closed(),
                         &count_str,
                         inner_w,
                         theme,
@@ -267,7 +272,7 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                 RailRow::ClaimsToggle => {
                     let count_str = claims_count.to_string();
                     section_band_item(
-                        "CLAIMS",
+                        state.lang.section_claims(),
                         &count_str,
                         inner_w,
                         theme,

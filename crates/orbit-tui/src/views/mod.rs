@@ -321,10 +321,10 @@ fn render_top_bar(state: &AppState, frame: &mut Frame, ui: &layout::UiLayout) {
 
     let live_has_running = state.live.has_running_role();
     let modes = [
-        (ViewMode::Board, "Board"),
-        (ViewMode::Live, "Live"),
-        (ViewMode::Files, "Files"),
-        (ViewMode::Diff, "Diff"),
+        (ViewMode::Board, state.lang.tab_board()),
+        (ViewMode::Live, state.lang.tab_live()),
+        (ViewMode::Files, state.lang.tab_files()),
+        (ViewMode::Diff, state.lang.tab_diff()),
     ];
     let mut right_spans = Vec::new();
     for (idx, (mode, label)) in modes.iter().enumerate() {
@@ -431,10 +431,10 @@ fn render_status_bar(state: &AppState, frame: &mut Frame, area: Rect) {
     let context_lbl = match state.focus {
         FocusPane::Rail => "Rail",
         FocusPane::Main => match state.active_mode {
-            ViewMode::Board => "Board",
-            ViewMode::Files => "Files",
-            ViewMode::Diff => "Diff",
-            ViewMode::Live => "Live",
+            ViewMode::Board => state.lang.tab_board(),
+            ViewMode::Files => state.lang.tab_files(),
+            ViewMode::Diff => state.lang.tab_diff(),
+            ViewMode::Live => state.lang.tab_live(),
         },
         FocusPane::Logs => "Logs",
     };

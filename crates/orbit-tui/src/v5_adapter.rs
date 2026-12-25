@@ -8,9 +8,10 @@
 //! - Unmigrated v4 repos continue to load via native Rust v4 reader and mutate via `CoordBridge`.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::fs;
-use std::path::Path;
-use std::time::UNIX_EPOCH;
+use std::fs::{self, File};
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use orbit_core::OrbitError;
 use orbit_core::model::GlobalStatus;
@@ -226,15 +227,26 @@ pub fn load_live_runtime(
     }
     rt.settled_tickets = settled_tickets.clone();
 
-    // Avoid double-`working` overlap: when a sender role calls `orbit handoff` mid-turn
-    // before its own ACP turn finishes, `effects.jsonl` briefly has both sender and target
-    // `in_flight`. Suppress the sender once a different target role is actively `in_flight`.
+    // Avoid double-`working` overlap from daemon wake handoffs: when a sender role calls
+    // `orbit handoff` mid-turn before its own ACP turn finishes, `effects.jsonl` briefly has
+    // both sender and target `in_flight`. Suppress the sender once a different target role
+    // is actively `in_flight` in `effects.jsonl`.
     if in_flight_roles.len() > 1
         && let Some(tid) = task_id
         && let Some(sender_role) = last_handoff_actor_role(root, tid)
         && in_flight_roles.contains(&sender_role)
     {
         in_flight_roles.remove(&sender_role);
+    }
+
+    // Probe local harness session transcript files (Antigravity `transcript.jsonl`, Pi session
+    // `.jsonl`, Claude Code `.jsonl`) for bound live seats so interactive turns — even outside
+    // `orbitd` ACP wakes and on read-only/planning turns — immediately reflect real `working`
+    // vs `idle` activity on Board and Role Seat Roster!
+    for seat in sessions {
+        if seat.liveness == LivenessState::Live && probe_harness_session_working(seat) {
+            in_flight_roles.insert(seat.role.clone());
+        }
     }
 
     let mut sorted_in_flight: Vec<String> = in_flight_roles.iter().cloned().collect();
@@ -536,6 +548,201 @@ pub fn stage_is_completed_with_progress(
 /// Strictly read-only trust check against `~/.config/orbit/trust.json` (`ORBIT_TRUST_FILE` override).
 pub fn load_repo_trusted(root: &Path) -> bool {
     is_root_trusted(root, None).unwrap_or(false)
+}
+
+/// Probe the bound seat's local harness session transcript (tail-only `<= 32 KiB`, `< 0.5ms`)
+/// to detect live interactive turns in real time (outside `orbitd` ACP wakes and without relying
+/// on agents manually toggling `state.md` on read-only/planning turns).
+pub fn probe_harness_session_working(seat: &SessionRecord) -> bool {
+    let Some(sid) = seat
+        .acp_session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return false;
+    };
+    let Some(home) = std::env::var_os("ORBIT_HOME")
+        .filter(|v| !v.is_empty())
+        .or_else(|| std::env::var_os("HOME").filter(|v| !v.is_empty()))
+        .map(PathBuf::from)
+    else {
+        return false;
+    };
+    let harness = seat
+        .harness
+        .as_deref()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    match harness.as_str() {
+        "antigravity" | "agy" => probe_antigravity_transcript(&home, sid),
+        "pi" => probe_pi_session(&home, seat.cwd.as_deref(), sid),
+        "claude-code" | "claude" => probe_claude_session(&home, sid),
+        _ => false,
+    }
+}
+
+fn file_mtime_within(path: &Path, max_age: Duration) -> bool {
+    let Ok(meta) = fs::metadata(path) else {
+        return false;
+    };
+    let Ok(mtime) = meta.modified() else {
+        return false;
+    };
+    SystemTime::now()
+        .duration_since(mtime)
+        .map(|age| age <= max_age)
+        .unwrap_or(true)
+}
+
+fn read_tail_json_lines(path: &Path, max_bytes: u64) -> Vec<Value> {
+    let Ok(mut file) = File::open(path) else {
+        return Vec::new();
+    };
+    let Ok(len) = file.metadata().map(|m| m.len()) else {
+        return Vec::new();
+    };
+    let start = len.saturating_sub(max_bytes);
+    if file.seek(SeekFrom::Start(start)).is_err() {
+        return Vec::new();
+    }
+    let mut buf = Vec::with_capacity((len - start).min(max_bytes) as usize);
+    if file.read_to_end(&mut buf).is_err() {
+        return Vec::new();
+    }
+    let text = String::from_utf8_lossy(&buf);
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('{')
+            && let Ok(val) = serde_json::from_str::<Value>(trimmed)
+        {
+            out.push(val);
+        }
+    }
+    out
+}
+
+fn probe_antigravity_transcript(home: &Path, sid: &str) -> bool {
+    let path = home
+        .join(".gemini")
+        .join("antigravity-cli")
+        .join("brain")
+        .join(sid)
+        .join(".system_generated")
+        .join("logs")
+        .join("transcript.jsonl");
+    if !file_mtime_within(&path, Duration::from_secs(300)) {
+        return false;
+    }
+    let entries = read_tail_json_lines(&path, 32 * 1024);
+    let Some(last) = entries.last() else {
+        return false;
+    };
+    let ty = last.get("type").and_then(Value::as_str).unwrap_or("");
+    let status = last.get("status").and_then(Value::as_str).unwrap_or("");
+    let has_tool_calls = last
+        .get("tool_calls")
+        .and_then(Value::as_array)
+        .is_some_and(|a| !a.is_empty());
+    if !status.is_empty() && !status.eq_ignore_ascii_case("DONE") {
+        return true;
+    }
+    matches!(ty, "USER_INPUT" | "GENERIC") || (ty == "PLANNER_RESPONSE" && has_tool_calls)
+}
+
+fn pi_cwd_slug(cwd: &str) -> String {
+    let trimmed = cwd.trim().trim_matches('/');
+    let slug = trimmed.replace('/', "-");
+    format!("--{slug}--")
+}
+
+fn find_pi_session_file(home: &Path, cwd: Option<&str>, sid: &str) -> Option<PathBuf> {
+    let base = home.join(".pi").join("agent").join("sessions");
+    let suffix_under = format!("_{sid}.jsonl");
+    let exact = format!("{sid}.jsonl");
+    let scan_dir = |dir: &Path| -> Option<PathBuf> {
+        let entries = fs::read_dir(dir).ok()?;
+        for ent in entries.flatten() {
+            let p = ent.path();
+            if let Some(name) = p.file_name().and_then(|n| n.to_str())
+                && (name.ends_with(&suffix_under) || name == exact)
+            {
+                return Some(p);
+            }
+        }
+        None
+    };
+    if let Some(c) = cwd
+        && let Some(found) = scan_dir(&base.join(pi_cwd_slug(c)))
+    {
+        return Some(found);
+    }
+    let dirs = fs::read_dir(&base).ok()?;
+    for ent in dirs.flatten() {
+        let p = ent.path();
+        if p.is_dir()
+            && let Some(found) = scan_dir(&p)
+        {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn probe_pi_session(home: &Path, cwd: Option<&str>, sid: &str) -> bool {
+    let Some(path) = find_pi_session_file(home, cwd, sid) else {
+        return false;
+    };
+    if !file_mtime_within(&path, Duration::from_secs(300)) {
+        return false;
+    }
+    let entries = read_tail_json_lines(&path, 32 * 1024);
+    let Some(last_msg) = entries
+        .iter()
+        .rev()
+        .find(|v| v.get("type").and_then(Value::as_str) == Some("message"))
+    else {
+        return false;
+    };
+    let Some(msg) = last_msg.get("message") else {
+        return false;
+    };
+    let role = msg.get("role").and_then(Value::as_str).unwrap_or("");
+    let stop = msg.get("stopReason").and_then(Value::as_str);
+    match role {
+        "user" | "toolResult" => true,
+        "assistant" => stop.is_none() || stop == Some("toolUse"),
+        _ => false,
+    }
+}
+
+fn probe_claude_session(home: &Path, sid: &str) -> bool {
+    let base = home.join(".claude").join("projects");
+    let target = format!("{sid}.jsonl");
+    let Ok(dirs) = fs::read_dir(&base) else {
+        return false;
+    };
+    for ent in dirs.flatten() {
+        let candidate = ent.path().join(&target);
+        if candidate.is_file() {
+            if !file_mtime_within(&candidate, Duration::from_secs(120)) {
+                return false;
+            }
+            let entries = read_tail_json_lines(&candidate, 32 * 1024);
+            let Some(last) = entries.last() else {
+                return false;
+            };
+            let ty = last.get("type").and_then(Value::as_str).unwrap_or("");
+            let stop = last
+                .get("message")
+                .and_then(|m| m.get("stop_reason"))
+                .and_then(Value::as_str);
+            return ty == "user" || stop == Some("tool_use");
+        }
+    }
+    false
 }
 
 /// GPFS/NFS-safe mtime/size signature covering both v4 Markdown, v5 JSON SSOT, daemon & inbox files.

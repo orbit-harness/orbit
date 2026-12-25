@@ -457,6 +457,9 @@ enum Commands {
         /// Disable disposable local SQLite search index in global settings
         #[arg(long)]
         no_local_index: bool,
+        /// Preferred UI & guided-setup language: en | zh
+        #[arg(long)]
+        lang: Option<String>,
         /// Override destination bin directory (defaults to ~/.local/bin)
         #[arg(long)]
         bin_dir: Option<PathBuf>,
@@ -2102,6 +2105,7 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
             global_router,
             tui_popup,
             no_local_index,
+            lang,
             bin_dir,
             dry_run,
             format,
@@ -2112,8 +2116,9 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                 ));
             }
             let paths = OrbitGlobalPaths::resolve(bin_dir.as_deref());
+            let detected_harnesses = detect_harnesses(&paths.home_dir);
             let mut chosen_harnesses = if harnesses.is_empty() {
-                detect_harnesses(&paths.home_dir)
+                detected_harnesses.clone()
             } else {
                 normalize_harnesses(&harnesses)?
             };
@@ -2125,6 +2130,9 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
             let mut chosen_global_router = global_router;
             let mut chosen_tui_popup = tui_popup;
             let mut chosen_local_index = !no_local_index;
+            let mut chosen_save_acp_harnesses = false;
+            let mut chosen_lang = lang;
+            let mut effective_dry_run = dry_run;
 
             let auto_interactive = !yes
                 && harnesses.is_empty()
@@ -2132,18 +2140,61 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                 && io::stdin().is_terminal()
                 && io::stdout().is_terminal();
             if interactive || auto_interactive {
-                let guided = prompt_guided_install(
-                    &chosen_harnesses,
-                    &chosen_skills,
-                    chosen_tui_popup,
-                    chosen_global_router,
-                    chosen_local_index,
-                )?;
-                chosen_harnesses = guided.harnesses;
-                chosen_skills = guided.skills;
-                chosen_tui_popup = guided.enable_tui_popup;
-                chosen_global_router = guided.enable_global_router;
-                chosen_local_index = guided.enable_local_index;
+                let use_tty_wizard = io::stdin().is_terminal() && io::stderr().is_terminal();
+                #[cfg(feature = "tui")]
+                if use_tty_wizard {
+                    let initial_lang = chosen_lang
+                        .as_deref()
+                        .map(orbit_tui::i18n::UiLang::from_code)
+                        .unwrap_or_else(|| orbit_tui::i18n::UiLang::resolve(None));
+                    let outcome = orbit_tui::wizard::run_guided_install_wizard(
+                        &orbit_tui::wizard::GuidedInstallDefaults {
+                            detected_harnesses: detected_harnesses.clone(),
+                            default_harnesses: chosen_harnesses.clone(),
+                            default_tui_popup: chosen_tui_popup,
+                            default_local_index: chosen_local_index,
+                            initial_lang,
+                            ascii: false,
+                        },
+                    )?;
+                    chosen_lang = Some(outcome.language.as_code().to_string());
+                    chosen_harnesses = outcome.harnesses;
+                    chosen_skills = outcome.skills;
+                    chosen_tui_popup = outcome.enable_tui_popup;
+                    chosen_global_router = outcome.enable_global_router;
+                    chosen_local_index = outcome.enable_local_index;
+                    chosen_save_acp_harnesses = outcome.save_acp_harnesses;
+                    effective_dry_run = effective_dry_run || outcome.dry_run;
+                } else {
+                    let guided = prompt_guided_install(
+                        &chosen_harnesses,
+                        &chosen_skills,
+                        chosen_tui_popup,
+                        chosen_global_router,
+                        chosen_local_index,
+                    )?;
+                    chosen_harnesses = guided.harnesses;
+                    chosen_skills = guided.skills;
+                    chosen_tui_popup = guided.enable_tui_popup;
+                    chosen_global_router = guided.enable_global_router;
+                    chosen_local_index = guided.enable_local_index;
+                }
+                #[cfg(not(feature = "tui"))]
+                {
+                    let _ = use_tty_wizard;
+                    let guided = prompt_guided_install(
+                        &chosen_harnesses,
+                        &chosen_skills,
+                        chosen_tui_popup,
+                        chosen_global_router,
+                        chosen_local_index,
+                    )?;
+                    chosen_harnesses = guided.harnesses;
+                    chosen_skills = guided.skills;
+                    chosen_tui_popup = guided.enable_tui_popup;
+                    chosen_global_router = guided.enable_global_router;
+                    chosen_local_index = guided.enable_local_index;
+                }
             }
 
             let binary_source = std::env::current_exe().ok();
@@ -2155,27 +2206,52 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                 enable_tui_popup: chosen_tui_popup,
                 enable_global_router: chosen_global_router,
                 enable_local_index: chosen_local_index,
+                save_acp_harnesses: chosen_save_acp_harnesses,
+                language: chosen_lang,
                 orbit_version: env!("CARGO_PKG_VERSION").to_string(),
-                dry_run,
+                dry_run: effective_dry_run,
             })?;
             match format {
                 OutputFormat::Json => print_json(&report)?,
                 OutputFormat::Text => {
-                    println!(
-                        "Orbit global install ({}): binary={}",
-                        if report.dry_run { "dry-run" } else { "applied" },
-                        report.binary_path
-                    );
-                    println!("  harnesses: {}", report.harnesses.join(", "));
-                    println!("  skills: {}", report.skills.join(", "));
-                    println!(
-                        "  modules: tui_popup={} global_router={} local_index={}",
-                        report.enable_tui_popup,
-                        report.enable_global_router,
-                        report.enable_local_index
-                    );
-                    if let Some(snippet) = &report.tmux_popup_snippet {
-                        println!("  tmux snippet: {snippet}");
+                    if report.language.as_deref() == Some("zh") {
+                        println!(
+                            "Orbit 全局安装（{}）：binary={}",
+                            if report.dry_run {
+                                "预演"
+                            } else {
+                                "已完成"
+                            },
+                            report.binary_path
+                        );
+                        println!("  目标工具：{}", report.harnesses.join(", "));
+                        println!("  已选技能：{}", report.skills.join(", "));
+                        println!(
+                            "  已启用模块：tui_popup={} global_router={} local_index={}",
+                            report.enable_tui_popup,
+                            report.enable_global_router,
+                            report.enable_local_index
+                        );
+                        if let Some(snippet) = &report.tmux_popup_snippet {
+                            println!("  tmux 弹窗配置：{snippet}");
+                        }
+                    } else {
+                        println!(
+                            "Orbit global install ({}): binary={}",
+                            if report.dry_run { "dry-run" } else { "applied" },
+                            report.binary_path
+                        );
+                        println!("  harnesses: {}", report.harnesses.join(", "));
+                        println!("  skills: {}", report.skills.join(", "));
+                        println!(
+                            "  modules: tui_popup={} global_router={} local_index={}",
+                            report.enable_tui_popup,
+                            report.enable_global_router,
+                            report.enable_local_index
+                        );
+                        if let Some(snippet) = &report.tmux_popup_snippet {
+                            println!("  tmux snippet: {snippet}");
+                        }
                     }
                 }
             }

@@ -476,6 +476,7 @@ pub struct AppState {
     pub modal: Option<ModalState>,
     pub readonly: bool,
     pub ascii: bool,
+    pub lang: crate::i18n::UiLang,
     pub theme: Theme,
     pub border_mode: BorderMode,
     pub graphics_protocol: GraphicsProtocol,
@@ -506,6 +507,7 @@ impl AppState {
         let rail_visible = terminal_size.0 >= 72;
         let v5_active = is_v5_repo(&root);
         let repo_trusted = load_repo_trusted(&root);
+        let lang = crate::i18n::UiLang::resolve(Some(&root));
         let mut app = Self {
             root,
             status,
@@ -545,6 +547,7 @@ impl AppState {
             modal: None,
             readonly,
             ascii,
+            lang,
             theme: Theme::default(),
             border_mode: BorderMode::Auto,
             graphics_protocol: GraphicsProtocol::None,

@@ -7,6 +7,7 @@
 pub mod app;
 pub mod graphics;
 pub mod highlight;
+pub mod i18n;
 pub mod layout;
 pub mod markdown;
 pub mod popup;
@@ -16,6 +17,7 @@ pub mod terminal;
 pub mod theme;
 pub mod v5_adapter;
 pub mod views;
+pub mod wizard;
 
 use std::path::PathBuf;
 

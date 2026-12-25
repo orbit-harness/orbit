@@ -55,6 +55,12 @@ The agent-executable file-copy procedures below remain fully supported for vendo
 
 ## Install profiles (modular selection)
 
+When guiding a user interactively (via `orbit install --global` TTY wizard or an agent's question picker), use structured **single-choice** and **multi-choice** prompts rather than open-ended prose:
+1. **Language *(single-choice)*:** `English` / `中文 (Chinese)` — conduct all subsequent setup prompts in the chosen language while keeping file paths, CLI commands, and protocol keys verbatim.
+2. **Profile *(single-choice)*:** `Full` *(recommended — CLI + native `orbit tui` + all skills)*, `Core`, `Minimal`, or `Custom` *(if `Custom`, follow with a **multi-choice** skill picker showing a concise description for every skill)*.
+3. **Target harnesses *(multi-choice)*:** pre-check detected harnesses (`antigravity`, `pi`, `codex`, `claude-code`), and persist chosen harnesses as default ACP config.
+4. **UI / TUI *(single-choice)*:** `Native orbit tui` *(recommended)*, `Native orbit tui + tmux popup shortcut`, or `CLI only` (with conditional global router enabled by default).
+
 Confirm which modular profile the user wants before copying files:
 
 | Profile | Modules installed | Best for |

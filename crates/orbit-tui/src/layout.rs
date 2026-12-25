@@ -249,16 +249,17 @@ pub fn compute_layout(state: &AppState, area: Rect) -> UiLayout {
     }
 
     // Top bar view mode tabs (right, bracketless: `Board   Live   Files   Diff`)
+    let live_base = state.lang.tab_live();
     let live_label = if state.live.has_running_role() {
-        format!("Live {}", sym.dot_on)
+        format!("{live_base} {}", sym.dot_on)
     } else {
-        "Live".to_string()
+        live_base.to_string()
     };
     let modes: [(ViewMode, &str); 4] = [
-        (ViewMode::Board, "Board"),
+        (ViewMode::Board, state.lang.tab_board()),
         (ViewMode::Live, live_label.as_str()),
-        (ViewMode::Files, "Files"),
-        (ViewMode::Diff, "Diff"),
+        (ViewMode::Files, state.lang.tab_files()),
+        (ViewMode::Diff, state.lang.tab_diff()),
     ];
     let gap: u16 = 3;
     let total_modes_w: u16 = modes

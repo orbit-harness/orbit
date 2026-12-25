@@ -1927,3 +1927,132 @@ fn board_wrapped_stage_doc_scrolls_to_exact_bottom_and_shows_stage_progress_badg
         "End key with Board search bar open must still reach final wrapped line:\n{end_with_search}"
     );
 }
+
+#[test]
+fn live_harness_transcript_probe_detects_interactive_agy_and_pi_working_vs_idle_and_zh_ui() {
+    use orbit_core::v5::schema::LivenessState;
+    use orbit_core::v5::sessions::SessionRecord;
+    use orbit_tui::i18n::UiLang;
+    use orbit_tui::v5_adapter::probe_harness_session_working;
+
+    let repo = TempRepo::new("harness_probe");
+    let fake_home = repo.dir.join("fake_home");
+    let agy_sid = "test-agy-session-probe-1";
+    let agy_log = fake_home
+        .join(".gemini/antigravity-cli/brain")
+        .join(agy_sid)
+        .join(".system_generated/logs/transcript.jsonl");
+    fs::create_dir_all(agy_log.parent().unwrap()).unwrap();
+
+    let pi_sid = "test-pi-session-probe-1";
+    let pi_dir = fake_home.join(".pi/agent/sessions/--tmp-proj--");
+    fs::create_dir_all(&pi_dir).unwrap();
+    let pi_log = pi_dir.join(format!("2026-12-25T10-00-00-000Z_{pi_sid}.jsonl"));
+
+    let prev_orbit_home = std::env::var_os("ORBIT_HOME");
+    // SAFETY: single-test env override restored at end of test.
+    unsafe { std::env::set_var("ORBIT_HOME", &fake_home) };
+
+    let agy_seat = SessionRecord {
+        task_id: "t1".into(),
+        role: "planner".into(),
+        session_id: "planner/agy-acp".into(),
+        harness: Some("antigravity".into()),
+        transport: TransportKind::Acp,
+        handle: None,
+        acp_session_id: Some(agy_sid.into()),
+        cwd: Some(repo.dir.display().to_string()),
+        model: None,
+        thinking: None,
+        host: None,
+        pid: None,
+        liveness: LivenessState::Live,
+        bound_at: "2026-12-25 21:00".into(),
+        updated_at: "2026-12-25 21:00".into(),
+    };
+    let pi_seat = SessionRecord {
+        task_id: "t1".into(),
+        role: "executor".into(),
+        session_id: "executor/pi-acp".into(),
+        harness: Some("pi".into()),
+        transport: TransportKind::Acp,
+        handle: None,
+        acp_session_id: Some(pi_sid.into()),
+        cwd: Some("/tmp/proj".into()),
+        model: None,
+        thinking: None,
+        host: None,
+        pid: None,
+        liveness: LivenessState::Live,
+        bound_at: "2026-12-25 21:00".into(),
+        updated_at: "2026-12-25 21:00".into(),
+    };
+
+    // 1. Antigravity: USER_INPUT or PLANNER_RESPONSE with tool_calls -> working!
+    fs::write(&agy_log, "{\"type\":\"USER_INPUT\",\"status\":\"DONE\"}\n").unwrap();
+    assert!(probe_harness_session_working(&agy_seat));
+    fs::write(
+        &agy_log,
+        "{\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"tool_calls\":[{\"name\":\"read_file\"}]}\n",
+    )
+    .unwrap();
+    assert!(probe_harness_session_working(&agy_seat));
+    // Antigravity: PLANNER_RESPONSE DONE without tool_calls -> idle!
+    fs::write(
+        &agy_log,
+        "{\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"content\":\"All done.\"}\n",
+    )
+    .unwrap();
+    assert!(!probe_harness_session_working(&agy_seat));
+
+    // 2. Pi: assistant stopReason=toolUse -> working; stopReason=stop -> idle!
+    fs::write(
+        &pi_log,
+        "{\"type\":\"message\",\"message\":{\"role\":\"assistant\",\"stopReason\":\"toolUse\"}}\n",
+    )
+    .unwrap();
+    assert!(probe_harness_session_working(&pi_seat));
+    fs::write(
+        &pi_log,
+        "{\"type\":\"message\",\"message\":{\"role\":\"assistant\",\"stopReason\":\"stop\"}}\n",
+    )
+    .unwrap();
+    assert!(!probe_harness_session_working(&pi_seat));
+
+    // Restore ORBIT_HOME
+    unsafe {
+        if let Some(v) = prev_orbit_home {
+            std::env::set_var("ORBIT_HOME", v);
+        } else {
+            std::env::remove_var("ORBIT_HOME");
+        }
+    }
+
+    // 3. Bilingual Chinese TUI chrome renders cleanly when `lang == UiLang::Zh`.
+    let mut rw = JsonlDirStorage::open(&repo.dir, OpenMode::ReadWrite).unwrap();
+    let mut req = CreateTaskRequest::simple("zh_task", "Chinese UI test", "planner/p1");
+    req.workspace = repo.dir.display().to_string();
+    rw.create_task(req).unwrap();
+    drop(rw);
+    let status = read_global_status(&repo.dir, true, false).unwrap();
+    let mut app = AppState::new(
+        repo.dir.clone(),
+        status,
+        Some("zh_task".into()),
+        false,
+        false,
+        (120, 32),
+    );
+    app.lang = UiLang::Zh;
+    let zh_screen = render_text(&app, 120, 32);
+    // Ratatui TestBackend stores double-width CJK glyphs with a trailing spacer cell, so strip spaces
+    // when asserting full Chinese labels.
+    let zh_compact: String = zh_screen.chars().filter(|c| !c.is_whitespace()).collect();
+    assert!(zh_compact.contains("看板"), "{zh_screen}");
+    assert!(zh_compact.contains("实时"), "{zh_screen}");
+    assert!(zh_compact.contains("文件"), "{zh_screen}");
+    assert!(zh_compact.contains("差异"), "{zh_screen}");
+    assert!(zh_compact.contains("进行中"), "{zh_screen}");
+    assert!(zh_compact.contains("已关闭"), "{zh_screen}");
+    assert!(zh_compact.contains("资源占用"), "{zh_screen}");
+}
