@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use orbit_core::OrbitError;
 use orbit_core::install::resolve_acp_profile;
 use orbit_core::storage::{JsonlDirStorage, OpenCardRequest, OpenMode, Storage};
-use orbit_core::v5::acp_catalog::resolve_acp_command;
+use orbit_core::v5::acp_catalog::{find_acp_harness, resolve_acp_command};
 use orbit_core::v5::now_board_timestamp;
 use orbit_core::v5::schema::{
     AcpPermissionPolicy, CardOption, CardStatus, DecisionCardKind, InboxMessage,
@@ -604,6 +604,94 @@ fn append_acp_run_log(root: &Path, task_id: &str, ticket_id: &str, line: &str) {
     }
 }
 
+/// Coalesces fine-grained streaming `agent_message_chunk` / `agent_thought_chunk`
+/// notifications into clean readable lines in `acp.log`, flushing on newlines,
+/// kind transitions, tool calls, permission requests, or turn end.
+struct AcpLogCoalescer {
+    pending_kind: Option<&'static str>,
+    pending_text: String,
+}
+
+impl AcpLogCoalescer {
+    fn new() -> Self {
+        Self {
+            pending_kind: None,
+            pending_text: String::new(),
+        }
+    }
+
+    fn push_update(&mut self, root: &Path, task_id: &str, ticket_id: &str, val: &Value) {
+        let Some(update) = val.get("params").and_then(|p| p.get("update")) else {
+            return;
+        };
+        let kind = update
+            .get("sessionUpdate")
+            .or_else(|| update.get("type"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        match kind {
+            "agent_message_chunk" | "agent_thought_chunk" => {
+                let tag = if kind == "agent_thought_chunk" {
+                    "THOUGHT"
+                } else {
+                    "AGENT"
+                };
+                let chunk = update
+                    .get("content")
+                    .and_then(|c| c.get("text"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                if chunk.is_empty() {
+                    return;
+                }
+                if self.pending_kind.is_some() && self.pending_kind != Some(tag) {
+                    self.flush(root, task_id, ticket_id);
+                }
+                self.pending_kind = Some(tag);
+                self.pending_text.push_str(chunk);
+
+                // Flush any completed newline-terminated lines immediately.
+                while let Some(nl) = self.pending_text.find('\n') {
+                    let line_part: String = self.pending_text.drain(..=nl).collect();
+                    let trimmed = line_part.trim();
+                    if !trimmed.is_empty() {
+                        append_acp_run_log(root, task_id, ticket_id, &format!("[{tag}] {trimmed}"));
+                    }
+                }
+                // Guard against unbounded single-line paragraphs (>320 chars): flush cleanly at word boundary.
+                if self.pending_text.chars().count() >= 320 {
+                    let cut = self
+                        .pending_text
+                        .rfind(char::is_whitespace)
+                        .filter(|&idx| idx > 80)
+                        .unwrap_or(self.pending_text.len());
+                    let piece: String = self.pending_text.drain(..cut).collect();
+                    let trimmed = piece.trim();
+                    if !trimmed.is_empty() {
+                        append_acp_run_log(root, task_id, ticket_id, &format!("[{tag}] {trimmed}"));
+                    }
+                }
+            }
+            _ => {
+                self.flush(root, task_id, ticket_id);
+                if let Some(formatted) = format_session_update_log_line(val) {
+                    append_acp_run_log(root, task_id, ticket_id, &formatted);
+                }
+            }
+        }
+    }
+
+    fn flush(&mut self, root: &Path, task_id: &str, ticket_id: &str) {
+        if let Some(tag) = self.pending_kind.take() {
+            let trimmed = self.pending_text.trim();
+            if !trimmed.is_empty() {
+                append_acp_run_log(root, task_id, ticket_id, &format!("[{tag}] {trimmed}"));
+            }
+        }
+        self.pending_text.clear();
+    }
+}
+
 async fn send_acp_config_rpc(
     stdin: &mut tokio::process::ChildStdin,
     reader: &mut BufReader<tokio::process::ChildStdout>,
@@ -1074,9 +1162,12 @@ impl WakeTransport for AcpTransport {
             );
 
             // 2b. Apply configured ACP model / thinking overrides (seat -> repo -> global profile)
-            let profile = ctx
-                .session
-                .harness
+            let canonical_harness = ctx.session.harness.as_deref().map(|h| {
+                find_acp_harness(h, Some(&ctx.root))
+                    .map(|s| s.id)
+                    .unwrap_or_else(|| h.to_string())
+            });
+            let profile = canonical_harness
                 .as_deref()
                 .map(|h| resolve_acp_profile(h, Some(&ctx.root)))
                 .unwrap_or_default();
@@ -1255,6 +1346,7 @@ impl WakeTransport for AcpTransport {
             let mut prompt_val: Option<Value> = None;
             let mut stream_updates: usize = 0;
             let mut denied_permission_summary: Option<String> = None;
+            let mut log_coalescer = AcpLogCoalescer::new();
 
             loop {
                 let now = tokio::time::Instant::now();
@@ -1275,17 +1367,16 @@ impl WakeTransport for AcpTransport {
                                 stream_updates += 1;
                                 idle_deadline =
                                     tokio::time::Instant::now() + idle_heartbeat_timeout;
-                                if let Some(formatted) = format_session_update_log_line(&val) {
-                                    append_acp_run_log(
-                                        &ctx.root,
-                                        &ctx.task_id,
-                                        &ctx.ticket.id,
-                                        &formatted,
-                                    );
-                                }
+                                log_coalescer.push_update(
+                                    &ctx.root,
+                                    &ctx.task_id,
+                                    &ctx.ticket.id,
+                                    &val,
+                                );
                                 continue;
                             }
                             Some("session/request_permission") => {
+                                log_coalescer.flush(&ctx.root, &ctx.task_id, &ctx.ticket.id);
                                 let params = val.get("params").unwrap_or(&Value::Null);
                                 let tool_title = params["toolCall"]["title"]
                                     .as_str()
@@ -1390,6 +1481,7 @@ impl WakeTransport for AcpTransport {
                 }
             }
 
+            log_coalescer.flush(&ctx.root, &ctx.task_id, &ctx.ticket.id);
             drop(stdin);
             terminate_child_bounded(&mut child).await;
 

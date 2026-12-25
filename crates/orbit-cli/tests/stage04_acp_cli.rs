@@ -772,7 +772,7 @@ fn acp_models_config_and_bind_model_thinking_round_trip() {
             "--session",
             "executor/e1",
             "--harness",
-            "mock",
+            "mock-acp",
             "--transport",
             "acp",
             "--new-session",
@@ -782,6 +782,7 @@ fn acp_models_config_and_bind_model_thinking_round_trip() {
             "high",
         ],
     ));
+    assert_eq!(bound["harness"], "mock");
     assert_eq!(bound["model"], "mock-fast");
     assert_eq!(bound["thinking"], "high");
 

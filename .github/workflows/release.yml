@@ -75,6 +75,9 @@ jobs:
           if [[ "${{ matrix.target }}" == *linux-musl* ]]; then
             export "${{ matrix.musl_cc_env }}=musl-gcc"
             export RUSTFLAGS="-C target-feature=+crt-static"
+          elif [[ "${{ matrix.target }}" == "x86_64-apple-darwin" ]]; then
+            export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
+            export MACOSX_DEPLOYMENT_TARGET="11.0"
           fi
           cargo build --release --locked --target ${{ matrix.target }} -p orbit-cli
 

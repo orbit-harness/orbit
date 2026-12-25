@@ -1717,13 +1717,22 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                 };
                 (acp_session, stored_cwd)
             };
+            let canonical_harness = if parsed_transport == TransportKind::Acp {
+                harness.map(|raw| {
+                    find_acp_harness(&raw, Some(&root))
+                        .map(|s| s.id)
+                        .unwrap_or(raw)
+                })
+            } else {
+                harness
+            };
             let record = bind_role(
                 &root,
                 BindRoleRequest {
                     task_id: task,
                     role,
                     session_id: session,
-                    harness,
+                    harness: canonical_harness,
                     transport: parsed_transport,
                     handle,
                     acp_session_id: resolved_acp_session,

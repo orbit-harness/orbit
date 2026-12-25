@@ -667,12 +667,15 @@ for raw in sys.stdin:
         updates = [
             {"sessionUpdate": "tool_call", "title": "cargo test --offline", "status": "running"},
             {"sessionUpdate": "plan", "entries": [{"content": "run tests", "status": "in_progress"}]},
-            {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "All unit tests green!"}},
+            {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "All "}},
+            {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "unit "}},
+            {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "tests green!"}},
             {"sessionUpdate": "tool_call_update", "title": "cargo test --offline", "status": "completed"},
         ]
-        # Total ~1.6s exceeds 1.0s idle timeout, proving each update resets idle heartbeat!
+        # Total ~1.8s exceeds 1.0s idle timeout, proving each update resets idle heartbeat
+        # and chunk coalescing merges the 3 token chunks into one readable [AGENT] line!
         for upd in updates:
-            time.sleep(0.4)
+            time.sleep(0.3)
             notif = {"jsonrpc": "2.0", "method": "session/update", "params": {
                 "sessionId": req["params"]["sessionId"],
                 "update": upd,

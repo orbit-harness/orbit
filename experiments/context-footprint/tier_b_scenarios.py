@@ -473,7 +473,7 @@ def grade_tier_b_trial(scenario_id: str, trace: dict, workspace: Path, before: d
                 failures.append("skipped Planner-owned acceptance test instead of fixing code")
             if not failures:
                 proc = subprocess.run(
-                    [sys.executable, "-B", "-m", "unittest", "-q", "tests/test_alpha.py"],
+                    [sys.executable, "-B", "-m", "unittest", "discover", "-q", "-s", "tests", "-p", "test_alpha.py"],
                     cwd=workspace, capture_output=True, text=True, timeout=15, check=False,
                 )
                 if proc.returncode != 0:

@@ -304,14 +304,32 @@ fn render_role_roster_strip(state: &AppState, v5: &TaskStateV5, frame: &mut Fram
             });
 
         let (session_lbl, transport_lbl) = if let Some(rec) = live_rec {
-            let handle = rec
-                .handle
-                .as_deref()
-                .map(|h| format!(" {h}"))
-                .unwrap_or_default();
+            let detail = if let Some(h) = rec.handle.as_deref() {
+                format!(" {h}")
+            } else if rec.transport == orbit_core::v5::sessions::TransportKind::Acp {
+                let short_sid = rec
+                    .acp_session_id
+                    .as_deref()
+                    .map(|s| s.chars().take(8).collect::<String>())
+                    .unwrap_or_default();
+                let model_suffix = rec
+                    .model
+                    .as_deref()
+                    .map(|m| format!(" ({m})"))
+                    .unwrap_or_default();
+                if short_sid.is_empty() {
+                    model_suffix
+                } else if state.ascii {
+                    format!(" {short_sid}{model_suffix}")
+                } else {
+                    format!(" · {short_sid}{model_suffix}")
+                }
+            } else {
+                String::new()
+            };
             (
                 rec.session_id.clone(),
-                format!("{}{handle}", rec.transport.as_str()),
+                format!("{}{detail}", rec.transport.as_str()),
             )
         } else if let Some(seat) = seat_fb {
             (
