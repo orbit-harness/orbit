@@ -29,6 +29,9 @@ pub fn render(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
         ViewMode::Diff => {
             crate::views::diff::render_layout(state, frame, ui);
         }
+        ViewMode::Live => {
+            crate::views::live::render(state, frame, ui);
+        }
     }
 }
 

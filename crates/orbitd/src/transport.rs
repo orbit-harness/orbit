@@ -16,6 +16,9 @@ use orbit_core::OrbitError;
 use orbit_core::install::resolve_acp_profile;
 use orbit_core::storage::{JsonlDirStorage, OpenCardRequest, OpenMode, Storage};
 use orbit_core::v5::acp_catalog::{find_acp_harness, resolve_acp_command};
+use orbit_core::v5::acp_events::{
+    AcpLiveEvent, AcpLiveEventKind, append_acp_live_event, now_epoch_ms, now_hms_local,
+};
 use orbit_core::v5::now_board_timestamp;
 use orbit_core::v5::schema::{
     AcpPermissionPolicy, CardOption, CardStatus, DecisionCardKind, InboxMessage,
@@ -30,8 +33,9 @@ use tokio::process::Command;
 use crate::acp_client::{
     build_initialize_request, collect_stderr_summary, extract_auth_methods,
     extract_permission_options, format_auth_hint, format_session_update_log_line, is_auth_error,
-    is_workspace_safe_permission, response_matches_id, spawn_stderr_collector,
-    supports_load_session, supports_resume_session, terminate_child_bounded,
+    is_workspace_safe_permission, parse_session_update_live_event, response_matches_id,
+    spawn_stderr_collector, supports_load_session, supports_resume_session,
+    terminate_child_bounded,
 };
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -721,6 +725,60 @@ async fn send_acp_config_rpc(
     None
 }
 
+fn emit_live_event(ctx: &WakeContext, kind: AcpLiveEventKind, text: impl Into<String>) {
+    append_acp_live_event(
+        &ctx.root,
+        &ctx.task_id,
+        &AcpLiveEvent {
+            ts: now_hms_local(),
+            epoch_ms: now_epoch_ms(),
+            role: ctx.target_role.clone(),
+            harness: ctx.session.harness.clone(),
+            ticket_id: ctx.ticket.id.clone(),
+            session_id: Some(ctx.session.session_id.clone()),
+            acp_session_id: ctx.session.acp_session_id.clone(),
+            kind,
+            text: Some(text.into()),
+            tool_id: None,
+            tool_name: None,
+            status: None,
+            args: None,
+            result: None,
+            card_id: None,
+        },
+    );
+}
+
+fn emit_perm_live_event(
+    ctx: &WakeContext,
+    tool_title: &str,
+    status: &str,
+    card_id: Option<&str>,
+    result: Option<&str>,
+) {
+    append_acp_live_event(
+        &ctx.root,
+        &ctx.task_id,
+        &AcpLiveEvent {
+            ts: now_hms_local(),
+            epoch_ms: now_epoch_ms(),
+            role: ctx.target_role.clone(),
+            harness: ctx.session.harness.clone(),
+            ticket_id: ctx.ticket.id.clone(),
+            session_id: Some(ctx.session.session_id.clone()),
+            acp_session_id: ctx.session.acp_session_id.clone(),
+            kind: AcpLiveEventKind::Perm,
+            text: Some(tool_title.to_string()),
+            tool_id: None,
+            tool_name: Some(tool_title.to_string()),
+            status: Some(status.to_string()),
+            args: None,
+            result: result.map(str::to_string),
+            card_id: card_id.map(str::to_string),
+        },
+    );
+}
+
 enum PermissionResolution {
     Selected(String),
     HumanCancelled,
@@ -797,6 +855,7 @@ async fn resolve_supervised_permission_via_card(
             perm_wait_timeout.as_secs_f64()
         ),
     );
+    emit_perm_live_event(ctx, tool_title, "pending", Some(&card.id), None);
 
     let deadline = tokio::time::Instant::now() + perm_wait_timeout;
     let poll = Duration::from_millis(120);
@@ -818,6 +877,13 @@ async fn resolve_supervised_permission_via_card(
                     &ctx.ticket.id,
                     &format!("[PERM] human approved {} -> optionId={choice}", card.id),
                 );
+                emit_perm_live_event(
+                    ctx,
+                    tool_title,
+                    "approved",
+                    Some(&card.id),
+                    Some(&format!("optionId={choice}")),
+                );
                 return PermissionResolution::Selected(choice.to_string());
             }
             append_acp_run_log(
@@ -825,6 +891,13 @@ async fn resolve_supervised_permission_via_card(
                 &ctx.task_id,
                 &ctx.ticket.id,
                 &format!("[PERM] human denied/cancelled {}", card.id),
+            );
+            emit_perm_live_event(
+                ctx,
+                tool_title,
+                "cancelled",
+                Some(&card.id),
+                Some("denied by human"),
             );
             return PermissionResolution::HumanCancelled;
         }
@@ -836,6 +909,13 @@ async fn resolve_supervised_permission_via_card(
         &ctx.task_id,
         &ctx.ticket.id,
         &format!("[PERM] timed out waiting for Decision Card {}", card.id),
+    );
+    emit_perm_live_event(
+        ctx,
+        tool_title,
+        "cancelled",
+        Some(&card.id),
+        Some("timed out"),
     );
     PermissionResolution::TimedOutOrFailClosed
 }
@@ -891,18 +971,19 @@ impl WakeTransport for AcpTransport {
                 .unwrap_or_else(|| ctx.root.clone());
 
             let (program, args) = (&argv[0], &argv[1..]);
+            let start_msg = format!(
+                "spawning `{}` (session={acp_session_id} cwd={} policy={})",
+                argv.join(" "),
+                seat_cwd.display(),
+                ctx.acp_permission_policy.as_str()
+            );
             append_acp_run_log(
                 &ctx.root,
                 &ctx.task_id,
                 &ctx.ticket.id,
-                &format!(
-                    "[START] spawning ACP adapter `{}` for role={} session={acp_session_id} cwd={} policy={}",
-                    argv.join(" "),
-                    ctx.target_role,
-                    seat_cwd.display(),
-                    ctx.acp_permission_policy.as_str()
-                ),
+                &format!("[START] {start_msg}"),
             );
+            emit_live_event(ctx, AcpLiveEventKind::Start, start_msg);
             let mut child = match Command::new(program)
                 .args(args)
                 .current_dir(&seat_cwd)
@@ -1118,6 +1199,11 @@ impl WakeTransport for AcpTransport {
                     &ctx.ticket.id,
                     &format!("[ERR] {attach_method} timeout/eof{suffix}"),
                 );
+                emit_live_event(
+                    ctx,
+                    AcpLiveEventKind::Error,
+                    format!("{attach_method} timeout/eof{suffix}"),
+                );
                 return DeliveryReceipt {
                     transport: TransportKind::Acp,
                     status: DeliveryStatus::FailedClosed {
@@ -1141,14 +1227,12 @@ impl WakeTransport for AcpTransport {
                 } else {
                     ("acp_session_load_failed".to_string(), String::new())
                 };
+                let detail =
+                    format!("ACP {attach_method} rejected session '{acp_session_id}': {err}{hint}");
+                emit_live_event(ctx, AcpLiveEventKind::Error, detail.clone());
                 return DeliveryReceipt {
                     transport: TransportKind::Acp,
-                    status: DeliveryStatus::FailedClosed {
-                        reason,
-                        detail: format!(
-                            "ACP {attach_method} rejected session '{acp_session_id}': {err}{hint}"
-                        ),
-                    },
+                    status: DeliveryStatus::FailedClosed { reason, detail },
                     detail: format!("{attach_method} rejected"),
                     response_payload: Some(attach_val),
                 };
@@ -1159,6 +1243,11 @@ impl WakeTransport for AcpTransport {
                 &ctx.task_id,
                 &ctx.ticket.id,
                 &format!("[ATTACH] {attach_method} ok (replay_updates={replay_updates})"),
+            );
+            emit_live_event(
+                ctx,
+                AcpLiveEventKind::Attach,
+                format!("{attach_method} ok (replay={replay_updates})"),
             );
 
             // 2b. Apply configured ACP model / thinking overrides (seat -> repo -> global profile)
@@ -1373,6 +1462,16 @@ impl WakeTransport for AcpTransport {
                                     &ctx.ticket.id,
                                     &val,
                                 );
+                                if let Some(live_ev) = parse_session_update_live_event(
+                                    &val,
+                                    &ctx.target_role,
+                                    ctx.session.harness.as_deref(),
+                                    &ctx.ticket.id,
+                                    Some(&ctx.session.session_id),
+                                    Some(acp_session_id),
+                                ) {
+                                    append_acp_live_event(&ctx.root, &ctx.task_id, &live_ev);
+                                }
                                 continue;
                             }
                             Some("session/request_permission") => {
@@ -1404,6 +1503,16 @@ impl WakeTransport for AcpTransport {
                                                     "[PERM] workspace_auto approved '{tool_title}' -> {}",
                                                     allow.option_id
                                                 ),
+                                            );
+                                            emit_perm_live_event(
+                                                ctx,
+                                                tool_title,
+                                                "approved",
+                                                None,
+                                                Some(&format!(
+                                                    "workspace_auto -> {}",
+                                                    allow.option_id
+                                                )),
                                             );
                                             PermissionResolution::Selected(allow.option_id.clone())
                                         } else {
@@ -1492,6 +1601,11 @@ impl WakeTransport for AcpTransport {
                     &ctx.ticket.id,
                     &format!("[END] cancelled at permission gate: {perm_title}"),
                 );
+                emit_live_event(
+                    ctx,
+                    AcpLiveEventKind::Error,
+                    format!("cancelled at permission gate: {perm_title}"),
+                );
                 return DeliveryReceipt {
                     transport: TransportKind::Acp,
                     status: DeliveryStatus::FailedClosed {
@@ -1515,6 +1629,11 @@ impl WakeTransport for AcpTransport {
                     &ctx.task_id,
                     &ctx.ticket.id,
                     &format!("[END] timeout/eof waiting for session/prompt response{suffix}"),
+                );
+                emit_live_event(
+                    ctx,
+                    AcpLiveEventKind::Error,
+                    format!("timeout/eof waiting for session/prompt response{suffix}"),
                 );
                 return DeliveryReceipt {
                     transport: TransportKind::Acp,
@@ -1544,6 +1663,7 @@ impl WakeTransport for AcpTransport {
                     &ctx.ticket.id,
                     &format!("[END] prompt error: {err}"),
                 );
+                emit_live_event(ctx, AcpLiveEventKind::Error, format!("prompt error: {err}"));
                 return DeliveryReceipt {
                     transport: TransportKind::Acp,
                     status: DeliveryStatus::FailedClosed {
@@ -1559,13 +1679,23 @@ impl WakeTransport for AcpTransport {
                 .get("stopReason")
                 .and_then(Value::as_str)
                 .unwrap_or("");
+            let end_summary = format!(
+                "stopReason={stop_reason} (attach={attach_method}, replay={replay_updates}, updates={stream_updates})"
+            );
             append_acp_run_log(
                 &ctx.root,
                 &ctx.task_id,
                 &ctx.ticket.id,
-                &format!(
-                    "[END] stopReason={stop_reason} (attach={attach_method}, replay={replay_updates}, updates={stream_updates})"
-                ),
+                &format!("[END] {end_summary}"),
+            );
+            emit_live_event(
+                ctx,
+                if stop_reason == "end_turn" {
+                    AcpLiveEventKind::End
+                } else {
+                    AcpLiveEventKind::Error
+                },
+                end_summary,
             );
             if stop_reason == "end_turn" {
                 DeliveryReceipt {

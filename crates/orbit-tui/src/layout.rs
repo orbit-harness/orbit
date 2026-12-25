@@ -183,6 +183,10 @@ pub struct UiLayout {
     pub diff_files_scrollbar: Option<ScrollbarHit>,
     pub diff_area: Option<Rect>,
     pub diff_scrollbar: Option<ScrollbarHit>,
+    pub live_roles_area: Option<Rect>,
+    pub live_roles_rows: Vec<(Rect, String)>,
+    pub live_transcript_area: Option<Rect>,
+    pub live_transcript_scrollbar: Option<ScrollbarHit>,
     pub logs_area: Option<Rect>,
     pub logs_divider_y: Option<u16>,
     pub logs_scrollbar: Option<ScrollbarHit>,
@@ -240,11 +244,17 @@ pub fn compute_layout(state: &AppState, area: Rect) -> UiLayout {
         x = x.saturating_add(w).saturating_add(3);
     }
 
-    // Top bar view mode tabs (right, bracketless: `Board   Files   Diff`)
-    let modes = [
+    // Top bar view mode tabs (right, bracketless: `Board   Files   Diff   Live`)
+    let live_label = if state.live.has_running_role() {
+        format!("Live {}", sym.dot_on)
+    } else {
+        "Live".to_string()
+    };
+    let modes: [(ViewMode, &str); 4] = [
         (ViewMode::Board, "Board"),
         (ViewMode::Files, "Files"),
         (ViewMode::Diff, "Diff"),
+        (ViewMode::Live, live_label.as_str()),
     ];
     let gap: u16 = 3;
     let total_modes_w: u16 = modes
@@ -356,6 +366,7 @@ pub fn compute_layout(state: &AppState, area: Rect) -> UiLayout {
         ViewMode::Board => compute_board_sublayout(state, &mut ui),
         ViewMode::Files => compute_files_sublayout(state, &mut ui),
         ViewMode::Diff => compute_diff_sublayout(state, &mut ui),
+        ViewMode::Live => compute_live_sublayout(state, &mut ui),
     }
 
     // Populate clickable status bar chips (`m mouse` & `T theme`) on right side
@@ -608,6 +619,60 @@ fn compute_files_sublayout(state: &AppState, ui: &mut UiLayout) {
         ui.files_tree_area = None;
         ui.files_code_area = Some(area);
         ui.files_code_scrollbar = ScrollbarHit::from_inner(pane_inner_rect(area, bordered));
+    }
+}
+
+fn compute_live_sublayout(state: &AppState, ui: &mut UiLayout) {
+    let area = ui.main_area;
+    let bordered = ui.bordered;
+    let gutter: u16 = if bordered { 0 } else { 1 };
+    let show_sidebar = state.live.sidebar_visible && area.width >= 54;
+    if show_sidebar {
+        let default_w = ((area.width as usize * 25) / 100).clamp(22, 30) as u16;
+        let sidebar_w =
+            state
+                .rail_divider
+                .effective(area.width.saturating_sub(gutter), default_w, RAIL_LIMITS);
+        if gutter > 0 {
+            let split = Layout::default()
+                .direction(Direction::Horizontal)
+                .constraints([
+                    Constraint::Length(sidebar_w),
+                    Constraint::Length(gutter),
+                    Constraint::Min(24),
+                ])
+                .split(area);
+            ui.live_roles_area = Some(split[0]);
+            ui.rail_divider_x = Some(split[1].x);
+            ui.live_transcript_area = Some(split[2]);
+        } else {
+            let split = Layout::default()
+                .direction(Direction::Horizontal)
+                .constraints([Constraint::Length(sidebar_w), Constraint::Min(24)])
+                .split(area);
+            ui.live_roles_area = Some(split[0]);
+            ui.rail_divider_x = Some(split[0].right().saturating_sub(1));
+            ui.live_transcript_area = Some(split[1]);
+        }
+        if let Some(roles_area) = ui.live_roles_area {
+            let inner = pane_inner_rect(roles_area, bordered);
+            let mut ry = inner.y;
+            for entry in &state.live.roles {
+                if ry >= inner.bottom() {
+                    break;
+                }
+                let h = 3u16.min(inner.bottom().saturating_sub(ry));
+                ui.live_roles_rows
+                    .push((Rect::new(inner.x, ry, inner.width, h), entry.role.clone()));
+                ry = ry.saturating_add(4);
+            }
+        }
+    } else {
+        ui.live_roles_area = None;
+        ui.live_transcript_area = Some(area);
+    }
+    if let Some(tr_area) = ui.live_transcript_area {
+        ui.live_transcript_scrollbar = ScrollbarHit::from_inner(pane_inner_rect(tr_area, bordered));
     }
 }
 

@@ -741,6 +741,26 @@ for raw in sys.stdin:
         "{log_text}"
     );
     assert!(log_text.contains("[END] stopReason=end_turn"), "{log_text}");
+
+    // Verify structured acp_events.jsonl was also emitted and coalesces cleanly!
+    let ev_path = area
+        .root()
+        .join(".orbit/tasks/stream_task/runs/wk_stream_1/acp_events.jsonl");
+    let events = orbit_core::v5::acp_events::read_all_acp_events(&ev_path);
+    let blocks = orbit_core::v5::acp_events::coalesce_acp_events(&events);
+    assert!(
+        blocks.iter().any(
+            |b| b.kind == orbit_core::v5::acp_events::AcpLiveEventKind::Agent
+                && b.text == "All unit tests green!"
+        ),
+        "{blocks:?}"
+    );
+    assert!(
+        blocks
+            .iter()
+            .any(|b| b.kind == orbit_core::v5::acp_events::AcpLiveEventKind::End),
+        "{blocks:?}"
+    );
 }
 
 #[tokio::test]

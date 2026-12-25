@@ -4,6 +4,7 @@
 //! Remains 100% synchronous and pure-Rust (zero `tokio`, zero `rusqlite`, zero C deps).
 
 pub mod acp_catalog;
+pub mod acp_events;
 pub mod dag;
 pub mod migrate;
 pub mod policy;

@@ -5,6 +5,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use orbit_core::OrbitError;
+use orbit_core::v5::acp_events::{AcpLiveEvent, AcpLiveEventKind, now_epoch_ms, now_hms_local};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -366,6 +367,204 @@ pub fn format_session_update_log_line(val: &Value) -> Option<String> {
         }
         _ => None,
     }
+}
+
+/// Convert a streaming ACP `session/update` notification into a structured `AcpLiveEvent`
+/// for `.orbit/tasks/<task>/runs/<ticket_id>/acp_events.jsonl`.
+#[allow(clippy::too_many_arguments)]
+pub fn parse_session_update_live_event(
+    val: &Value,
+    role: &str,
+    harness: Option<&str>,
+    ticket_id: &str,
+    session_id: Option<&str>,
+    acp_session_id: Option<&str>,
+) -> Option<AcpLiveEvent> {
+    let update = val.get("params")?.get("update")?;
+    let kind = update
+        .get("sessionUpdate")
+        .or_else(|| update.get("type"))
+        .and_then(Value::as_str)?;
+
+    let make = |ev_kind: AcpLiveEventKind| AcpLiveEvent {
+        ts: now_hms_local(),
+        epoch_ms: now_epoch_ms(),
+        role: role.to_string(),
+        harness: harness.map(str::to_string),
+        ticket_id: ticket_id.to_string(),
+        session_id: session_id.map(str::to_string),
+        acp_session_id: acp_session_id.map(str::to_string),
+        kind: ev_kind,
+        text: None,
+        tool_id: None,
+        tool_name: None,
+        status: None,
+        args: None,
+        result: None,
+        card_id: None,
+    };
+
+    match kind {
+        "agent_message_chunk" | "agent_thought_chunk" => {
+            let text = update
+                .get("content")
+                .and_then(|c| c.get("text"))
+                .and_then(Value::as_str)?;
+            if text.is_empty() {
+                return None;
+            }
+            let mut ev = make(if kind == "agent_thought_chunk" {
+                AcpLiveEventKind::Thought
+            } else {
+                AcpLiveEventKind::Agent
+            });
+            ev.text = Some(text.to_string());
+            Some(ev)
+        }
+        "tool_call" | "tool_call_update" => {
+            let mut ev = make(AcpLiveEventKind::Tool);
+            let tool_id = update
+                .get("toolCallId")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let title = update
+                .get("title")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let status = update
+                .get("status")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .or_else(|| {
+                    if kind == "tool_call" {
+                        Some("running".to_string())
+                    } else {
+                        None
+                    }
+                });
+            let args = summarize_tool_args(update);
+            let result = summarize_tool_result(update);
+            ev.tool_id = tool_id;
+            ev.tool_name = title;
+            ev.status = status;
+            ev.args = args;
+            ev.result = result;
+            Some(ev)
+        }
+        "plan" => {
+            let mut ev = make(AcpLiveEventKind::Plan);
+            let lines: Vec<String> = update
+                .get("entries")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .take(12)
+                        .filter_map(|e| {
+                            let content = e.get("content").and_then(Value::as_str)?.trim();
+                            if content.is_empty() {
+                                return None;
+                            }
+                            let st = e.get("status").and_then(Value::as_str).unwrap_or("pending");
+                            Some(format!("[{st}] {}", truncate_log(content, 160)))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            ev.text = Some(if lines.is_empty() {
+                "plan updated".to_string()
+            } else {
+                lines.join("\n")
+            });
+            Some(ev)
+        }
+        _ => None,
+    }
+}
+
+fn summarize_tool_args(update: &Value) -> Option<String> {
+    if let Some(locs) = update.get("locations").and_then(Value::as_array) {
+        let paths: Vec<&str> = locs
+            .iter()
+            .filter_map(|l| l.get("path").and_then(Value::as_str))
+            .take(3)
+            .collect();
+        if !paths.is_empty() {
+            return Some(format!("path: {}", truncate_log(&paths.join(", "), 200)));
+        }
+    }
+    if let Some(raw) = update.get("rawInput") {
+        if let Some(obj) = raw.as_object() {
+            let mut parts = Vec::new();
+            for key in ["path", "file_path", "command", "cmd", "query", "pattern"] {
+                if let Some(v) = obj.get(key) {
+                    let s = v
+                        .as_str()
+                        .map(str::to_string)
+                        .unwrap_or_else(|| v.to_string());
+                    if !s.trim().is_empty() {
+                        parts.push(format!("{key}: {}", truncate_log(s.trim(), 160)));
+                    }
+                }
+            }
+            if !parts.is_empty() {
+                return Some(truncate_log(&parts.join(" · "), 220));
+            }
+            if !obj.is_empty() {
+                return Some(truncate_log(&raw.to_string(), 200));
+            }
+        } else if let Some(s) = raw.as_str()
+            && !s.trim().is_empty()
+        {
+            return Some(truncate_log(s.trim(), 200));
+        }
+    }
+    None
+}
+
+fn summarize_tool_result(update: &Value) -> Option<String> {
+    if let Some(raw) = update.get("rawOutput") {
+        if let Some(s) = raw.as_str() {
+            let trimmed = s.trim();
+            if !trimmed.is_empty() {
+                let bytes = trimmed.len();
+                if bytes >= 1024 {
+                    return Some(format!(
+                        "{:.1}KB · {}",
+                        bytes as f64 / 1024.0,
+                        truncate_log(trimmed.lines().next().unwrap_or(""), 120)
+                    ));
+                }
+                return Some(truncate_log(trimmed.lines().next().unwrap_or(""), 160));
+            }
+        } else if !raw.is_null() {
+            let s = raw.to_string();
+            if s.len() >= 1024 {
+                return Some(format!("{:.1}KB", s.len() as f64 / 1024.0));
+            }
+            return Some(truncate_log(&s, 160));
+        }
+    }
+    if let Some(arr) = update.get("content").and_then(Value::as_array) {
+        for item in arr {
+            if let Some(txt) = item
+                .get("content")
+                .and_then(|c| c.get("text"))
+                .or_else(|| item.get("text"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let bytes = txt.len();
+                if bytes >= 1024 {
+                    return Some(format!("{:.1}KB", bytes as f64 / 1024.0));
+                }
+                return Some(truncate_log(txt.lines().next().unwrap_or(""), 160));
+            }
+        }
+    }
+    None
 }
 
 fn truncate_log(s: &str, max_chars: usize) -> String {

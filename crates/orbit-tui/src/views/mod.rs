@@ -1,6 +1,7 @@
 pub mod board;
 pub mod diff;
 pub mod files;
+pub mod live;
 pub mod logs;
 pub mod modals;
 pub mod rail;
@@ -318,10 +319,12 @@ fn render_top_bar(state: &AppState, frame: &mut Frame, ui: &layout::UiLayout) {
         }
     }
 
+    let live_has_running = state.live.has_running_role();
     let modes = [
         (ViewMode::Board, "Board"),
         (ViewMode::Files, "Files"),
         (ViewMode::Diff, "Diff"),
+        (ViewMode::Live, "Live"),
     ];
     let mut right_spans = Vec::new();
     for (idx, (mode, label)) in modes.iter().enumerate() {
@@ -342,6 +345,15 @@ fn render_top_bar(state: &AppState, frame: &mut Frame, ui: &layout::UiLayout) {
             Style::default().fg(theme.muted).bg(theme.bar_bg)
         };
         right_spans.push(Span::styled(*label, style));
+        if *mode == ViewMode::Live && live_has_running {
+            right_spans.push(Span::styled(
+                format!(" {}", sym.dot_on),
+                Style::default()
+                    .fg(theme.accent)
+                    .bg(theme.bar_bg)
+                    .add_modifier(Modifier::BOLD),
+            ));
+        }
     }
     right_spans.push(Span::styled(" ", theme.bar_style()));
 
@@ -422,6 +434,7 @@ fn render_status_bar(state: &AppState, frame: &mut Frame, area: Rect) {
             ViewMode::Board => "Board",
             ViewMode::Files => "Files",
             ViewMode::Diff => "Diff",
+            ViewMode::Live => "Live",
         },
         FocusPane::Logs => "Logs",
     };
@@ -434,25 +447,59 @@ fn render_status_bar(state: &AppState, frame: &mut Frame, area: Rect) {
         CasBadge::Error(e) => (sym.error, format!("ERR {e}"), theme.error),
     };
 
-    // Left zone: clean context + bracketless task status + CAS status + optional toast
-    let mut left_spans = vec![
-        Span::styled(
+    // Left zone: in Live mode, show concise per-role status + connected ACP count;
+    // otherwise show context + task state + CAS badge.
+    let mut left_spans: Vec<Span<'static>> = Vec::new();
+    if state.active_mode == ViewMode::Live && state.focus == FocusPane::Main {
+        left_spans.push(Span::styled(" ", theme.bar_style()));
+        if state.live.roles.is_empty() {
+            left_spans.push(Span::styled(
+                "Live · acp: 0 connected",
+                Style::default().fg(theme.muted).bg(theme.bar_bg),
+            ));
+        } else {
+            for (i, entry) in state.live.roles.iter().take(3).enumerate() {
+                if i > 0 {
+                    left_spans.push(Span::styled(
+                        format!(" {} ", sym.separator),
+                        Style::default().fg(theme.muted).bg(theme.bar_bg),
+                    ));
+                }
+                let col = if entry.status.is_active() {
+                    theme.accent
+                } else {
+                    theme.muted
+                };
+                let mut st = Style::default().fg(col).bg(theme.bar_bg);
+                if entry.status.is_active() {
+                    st = st.add_modifier(Modifier::BOLD);
+                }
+                left_spans.push(Span::styled(
+                    format!("{}: {}", entry.role, entry.status.short_label()),
+                    st,
+                ));
+            }
+            left_spans.push(Span::styled(
+                format!(" {} ", sym.separator),
+                Style::default().fg(theme.muted).bg(theme.bar_bg),
+            ));
+            let acp_n = state.live.connected_acp_count();
+            left_spans.push(Span::styled(
+                format!("acp: {acp_n} connected"),
+                Style::default()
+                    .fg(if acp_n > 0 {
+                        theme.success
+                    } else {
+                        theme.muted
+                    })
+                    .bg(theme.bar_bg),
+            ));
+        }
+    } else {
+        left_spans.push(Span::styled(
             format!(" {context_lbl}"),
             Style::default()
                 .fg(theme.accent)
-                .bg(theme.bar_bg)
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(sep, Style::default().fg(theme.muted).bg(theme.bar_bg)),
-    ];
-
-    if let Some(t) = state.selected_task_summary() {
-        let icon = sym.state_icon(&t.state);
-        let st_color = theme.state_color(&t.state);
-        left_spans.push(Span::styled(
-            format!("{icon} {}", t.state),
-            Style::default()
-                .fg(st_color)
                 .bg(theme.bar_bg)
                 .add_modifier(Modifier::BOLD),
         ));
@@ -460,15 +507,31 @@ fn render_status_bar(state: &AppState, frame: &mut Frame, area: Rect) {
             sep,
             Style::default().fg(theme.muted).bg(theme.bar_bg),
         ));
-    }
 
-    left_spans.push(Span::styled(
-        format!("{cas_icon} {cas_text}"),
-        Style::default()
-            .fg(cas_color)
-            .bg(theme.bar_bg)
-            .add_modifier(Modifier::BOLD),
-    ));
+        if let Some(t) = state.selected_task_summary() {
+            let icon = sym.state_icon(&t.state);
+            let st_color = theme.state_color(&t.state);
+            left_spans.push(Span::styled(
+                format!("{icon} {}", t.state),
+                Style::default()
+                    .fg(st_color)
+                    .bg(theme.bar_bg)
+                    .add_modifier(Modifier::BOLD),
+            ));
+            left_spans.push(Span::styled(
+                sep,
+                Style::default().fg(theme.muted).bg(theme.bar_bg),
+            ));
+        }
+
+        left_spans.push(Span::styled(
+            format!("{cas_icon} {cas_text}"),
+            Style::default()
+                .fg(cas_color)
+                .bg(theme.bar_bg)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
 
     if let Some(ref toast) = state.toast {
         let color = match toast.level {
