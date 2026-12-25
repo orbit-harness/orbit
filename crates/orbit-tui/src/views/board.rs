@@ -12,7 +12,10 @@ use crate::app::{AppState, BoardDocKind, FocusPane, SearchPane, ViewMode};
 use crate::layout::UiLayout;
 use crate::symbols::SymbolSet;
 use crate::theme::Theme;
-use crate::v5_adapter::{RoleActivity, compute_stage_progress};
+use crate::v5_adapter::{
+    RoleActivity, compute_stage_progress_for_path, stage_is_completed_for_path,
+    stage_number_from_stem,
+};
 use crate::views::{
     apply_search_highlight_line, render_pane_frame, render_scrollbar_track, render_search_bar,
     section_header_line,
@@ -103,15 +106,36 @@ fn build_context_title(state: &AppState, ui: &UiLayout) -> String {
         .selected_v5_task
         .as_ref()
         .and_then(|v5| {
-            let stem = match &state.active_doc {
+            let (owned_path, stem) = match &state.active_doc {
                 BoardDocKind::Stage(p) | BoardDocKind::File(p) => {
-                    p.file_stem().map(|s| s.to_string_lossy().to_string())?
+                    let is_stage = p
+                        .parent()
+                        .and_then(|d| d.file_name())
+                        .is_some_and(|n| n == "stages");
+                    if !is_stage {
+                        return None;
+                    }
+                    let stem = p.file_stem()?.to_string_lossy().to_string();
+                    (Some(p.clone()), stem)
                 }
-                BoardDocKind::State => v5.stage.clone(),
+                BoardDocKind::State => {
+                    let candidate = state.root.join(format!(
+                        ".orbit/tasks/{}/stages/{}.md",
+                        v5.task_id, v5.stage
+                    ));
+                    (candidate.is_file().then_some(candidate), v5.stage.clone())
+                }
                 _ => return None,
             };
-            compute_stage_progress(v5, &stem)
-                .map(|p| format!("{sep}{}", p.header_badge(state.ascii)))
+            if let Some(p) = compute_stage_progress_for_path(v5, owned_path.as_deref(), &stem) {
+                return Some(format!("{sep}{}", p.header_badge(state.ascii)));
+            }
+            if stage_is_completed_for_path(v5, owned_path.as_deref(), &stem)
+                && let Some(num) = stage_number_from_stem(&stem)
+            {
+                return Some(format!("{sep}Stage {num:02}: done"));
+            }
+            None
         })
         .unwrap_or_default();
     let pos_tag = board_scroll_badge(state, ui);
@@ -510,7 +534,14 @@ fn render_document_body(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
             }
         }
         if let Some(v5) = state.selected_v5_task.as_ref()
-            && let Some(prog) = compute_stage_progress(v5, &v5.stage)
+            && let Some(prog) = {
+                let candidate = state.root.join(format!(
+                    ".orbit/tasks/{}/stages/{}.md",
+                    v5.task_id, v5.stage
+                ));
+                let sp = candidate.is_file().then_some(candidate);
+                compute_stage_progress_for_path(v5, sp.as_deref(), &v5.stage)
+            }
             && let Some(stage_line) = rendered
                 .lines
                 .iter_mut()

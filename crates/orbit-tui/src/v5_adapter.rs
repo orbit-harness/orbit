@@ -430,12 +430,38 @@ fn slice_belongs_to_stage(slice_id: &str, stage_num: u32) -> bool {
 
 /// Derive live stage progress from `v5.slices` for a stage stem (e.g. `05_tui_live_acp_tab`).
 pub fn compute_stage_progress(v5: &TaskStateV5, stage_stem: &str) -> Option<StageProgress> {
+    compute_stage_progress_for_path(v5, None, stage_stem)
+}
+
+/// Derive live stage progress for a stage file (`stages/NN_*.md`).
+///
+/// Primary match: slices from `v5.slices` explicitly referenced by `slice_id` inside `stage_path`
+/// (accurately handles track-named slices such as `slice_3b1_*` inside `04_acp_always_on.md`
+/// without lumping them into Stage 03).
+/// Fallback: numeric `slice_<stage_num>*` prefix matching when the file references no slice IDs.
+pub fn compute_stage_progress_for_path(
+    v5: &TaskStateV5,
+    stage_path: Option<&Path>,
+    stage_stem: &str,
+) -> Option<StageProgress> {
     let stage_num = stage_number_from_stem(stage_stem)?;
-    let matching: Vec<_> = v5
-        .slices
-        .iter()
-        .filter(|s| slice_belongs_to_stage(&s.slice_id, stage_num))
-        .collect();
+    let mut matching: Vec<_> = if let Some(path) = stage_path
+        && let Ok(content) = fs::read_to_string(path)
+    {
+        v5.slices
+            .iter()
+            .filter(|s| content.contains(&s.slice_id))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    if matching.is_empty() {
+        matching = v5
+            .slices
+            .iter()
+            .filter(|s| slice_belongs_to_stage(&s.slice_id, stage_num))
+            .collect();
+    }
     if matching.is_empty() {
         return None;
     }
@@ -469,10 +495,19 @@ pub fn compute_stage_progress(v5: &TaskStateV5, stage_stem: &str) -> Option<Stag
 
 /// Whether a stage file (`stages/NN_*.md`) should show a completed `✓` mark in Rail/Board.
 pub fn stage_is_completed(v5: &TaskStateV5, stage_stem: &str) -> bool {
+    stage_is_completed_for_path(v5, None, stage_stem)
+}
+
+/// Path-aware completion check matching [`compute_stage_progress_for_path`].
+pub fn stage_is_completed_for_path(
+    v5: &TaskStateV5,
+    stage_path: Option<&Path>,
+    stage_stem: &str,
+) -> bool {
     let Some(num) = stage_number_from_stem(stage_stem) else {
         return false;
     };
-    if let Some(prog) = compute_stage_progress(v5, stage_stem) {
+    if let Some(prog) = compute_stage_progress_for_path(v5, stage_path, stage_stem) {
         if !prog.is_all_done() {
             return false;
         }

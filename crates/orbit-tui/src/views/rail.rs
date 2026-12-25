@@ -8,7 +8,7 @@ use unicode_width::UnicodeWidthStr;
 use crate::app::{AppState, BoardDocKind, FocusPane, RailRow};
 use crate::layout::UiLayout;
 use crate::symbols::SymbolSet;
-use crate::v5_adapter::{compute_stage_progress, stage_is_completed};
+use crate::v5_adapter::{compute_stage_progress_for_path, stage_is_completed_for_path};
 use crate::views::{render_pane_frame, render_scrollbar_track, truncate_display};
 
 pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
@@ -183,12 +183,16 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                         .as_ref()
                         .filter(|v5| v5.task_id == *task_id);
                     let stage_prog = if is_stage_file {
-                        v5_for_task.and_then(|v5| compute_stage_progress(v5, &stage_stem))
+                        v5_for_task.and_then(|v5| {
+                            compute_stage_progress_for_path(v5, Some(path), &stage_stem)
+                        })
                     } else {
                         None
                     };
                     let stage_done = is_stage_file
-                        && v5_for_task.is_some_and(|v5| stage_is_completed(v5, &stage_stem));
+                        && v5_for_task.is_some_and(|v5| {
+                            stage_is_completed_for_path(v5, Some(path), &stage_stem)
+                        });
                     let indent = "  ".repeat(depth + 1);
                     let (mark, mark_color) = if *is_active_stage {
                         (
@@ -208,10 +212,17 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                     } else {
                         (" ", theme.muted)
                     };
-                    let right_ratio = stage_prog
-                        .as_ref()
-                        .map(|p| format!(" {} ", p.short_ratio()))
-                        .unwrap_or_default();
+                    let right_ratio = if let Some(p) = stage_prog.as_ref() {
+                        format!(" {} ", p.short_ratio())
+                    } else if is_stage_file && stage_done {
+                        " done ".to_string()
+                    } else if is_stage_file && *is_active_stage {
+                        v5_for_task
+                            .map(|v5| format!(" {} ", v5.state.as_str()))
+                            .unwrap_or_default()
+                    } else {
+                        String::new()
+                    };
                     let right_w = UnicodeWidthStr::width(right_ratio.as_str());
                     let lead = format!("{indent}{mark} ");
                     let lead_w = UnicodeWidthStr::width(lead.as_str());

@@ -1699,6 +1699,21 @@ fn board_wrapped_stage_doc_scrolls_to_exact_bottom_and_shows_stage_progress_badg
     rw.create_task(req).unwrap();
     for (sid, st, outcome) in [
         (
+            "slice_3a1_tui",
+            WorkState::Done,
+            Some(SliceOutcome::Succeeded),
+        ),
+        (
+            "slice_3b1_acp",
+            WorkState::Done,
+            Some(SliceOutcome::Succeeded),
+        ),
+        (
+            "slice_3b2_workers",
+            WorkState::Done,
+            Some(SliceOutcome::Succeeded),
+        ),
+        (
             "slice_5a_core",
             WorkState::Done,
             Some(SliceOutcome::Succeeded),
@@ -1731,6 +1746,23 @@ fn board_wrapped_stage_doc_scrolls_to_exact_bottom_and_shows_stage_progress_badg
 
     let stages_dir = repo.dir.join(".orbit/tasks/stage_wrap/stages");
     fs::create_dir_all(&stages_dir).unwrap();
+    // Stage 01: completed with zero tracked slices -> Rail displays `done`!
+    fs::write(
+        stages_dir.join("01_dev_env.md"),
+        "# Stage 01\n- Status: done\n",
+    )
+    .unwrap();
+    // Stage 03 references `slice_3a1_tui` (1/1), Stage 04 references `slice_3b1_acp` + `slice_3b2_workers` (2/2)!
+    fs::write(
+        stages_dir.join("03_tui.md"),
+        "# Stage 03\n### Slice 3A-1 (`slice_3a1_tui`)\n",
+    )
+    .unwrap();
+    fs::write(
+        stages_dir.join("04_acp.md"),
+        "# Stage 04\n### Slice 3B-1 (`slice_3b1_acp`)\n### Slice 3B-2 (`slice_3b2_workers`)\n",
+    )
+    .unwrap();
     let stage_file = stages_dir.join("05_tui_live_acp_tab.md");
     let mut md = String::from("# Stage 05: Wrapped Scroll Test\n\n");
     for i in 1..=22 {
@@ -1750,7 +1782,7 @@ fn board_wrapped_stage_doc_scrolls_to_exact_bottom_and_shows_stage_progress_badg
         false,
         (110, 26),
     );
-    // Expand `stages/` in Rail and check State board shows live stage progress.
+    // Expand `stages/` in Rail and check State board + Rail stage ratios (01=done, 03=1/1, 04=2/2, 05=2/3)!
     app.expanded_stages.insert("stage_wrap".into());
     let state_screen = render_text(&app, 110, 26);
     assert!(
@@ -1758,8 +1790,14 @@ fn board_wrapped_stage_doc_scrolls_to_exact_bottom_and_shows_stage_progress_badg
         "Board header must show live Stage 05 progress: {state_screen}"
     );
     assert!(
-        state_screen.contains("2/3"),
-        "Rail stages/ entry must show compact 2/3 progress ratio: {state_screen}"
+        state_screen.contains("01_dev_env") && state_screen.contains(" done "),
+        "Stage 01 without tracked slices must show `done` in Rail: {state_screen}"
+    );
+    assert!(
+        state_screen.contains("1/1")
+            && state_screen.contains("2/2")
+            && state_screen.contains("2/3"),
+        "Rail must attribute slice_3a* to Stage 03 (1/1), slice_3b* to Stage 04 (2/2), and slice_5* to Stage 05 (2/3):\n{state_screen}"
     );
 
     // Open the long wrapped stage file in Board mode.
