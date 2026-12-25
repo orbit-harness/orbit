@@ -495,6 +495,18 @@ impl AppState {
         self.dirty = true;
     }
 
+    /// Render the active Board document through the bounded Markdown cache.
+    pub fn render_document(&self, viewport_width: u16) -> ratatui::text::Text<'static> {
+        crate::markdown::render_markdown_cached(
+            &self.doc_content,
+            viewport_width as usize,
+            self.wrap_lines,
+            &self.theme,
+            self.ascii,
+            crate::highlight::is_ready(),
+        )
+    }
+
     pub fn set_graphics_protocol(&mut self, proto: GraphicsProtocol) {
         self.graphics_protocol = proto;
     }
@@ -756,6 +768,7 @@ impl AppState {
         self.expanded_tasks.insert(tid);
         self.active_doc = BoardDocKind::State;
         self.main_scroll = 0;
+        self.main_h_scroll = 0;
         self.reload_active_doc();
         if self.active_mode == ViewMode::Files {
             self.ensure_files_loaded();
@@ -1234,6 +1247,17 @@ impl AppState {
         }
     }
 
+    fn scroll_board_horizontal(&mut self, delta: isize) {
+        if self.wrap_lines {
+            return;
+        }
+        if delta >= 0 {
+            self.main_h_scroll = self.main_h_scroll.saturating_add(delta as u16);
+        } else {
+            self.main_h_scroll = self.main_h_scroll.saturating_sub((-delta) as u16);
+        }
+    }
+
     fn reduce_normal_key(&mut self, key: KeyEvent) -> Vec<AppAction> {
         // Consume the trailing `c` of vim-style `]c` / `[c` chords (`]`/`[` already jumped one hunk)
         // so `]c` never double-jumps or accidentally toggles CLOSED.
@@ -1357,6 +1381,9 @@ impl AppState {
             }
             KeyCode::Char('w') => {
                 self.wrap_lines = !self.wrap_lines;
+                if self.wrap_lines {
+                    self.main_h_scroll = 0;
+                }
                 self.set_toast(
                     ToastLevel::Info,
                     if self.wrap_lines {
@@ -1577,6 +1604,30 @@ impl AppState {
                     self.files.open_file(&rel, 0);
                     self.files.focus_code = true;
                 }
+                Vec::new()
+            }
+            KeyCode::Left
+                if self.focus == FocusPane::Main && self.active_mode == ViewMode::Board =>
+            {
+                self.scroll_board_horizontal(-4);
+                Vec::new()
+            }
+            KeyCode::Right
+                if self.focus == FocusPane::Main && self.active_mode == ViewMode::Board =>
+            {
+                self.scroll_board_horizontal(4);
+                Vec::new()
+            }
+            KeyCode::Char('H')
+                if self.focus == FocusPane::Main && self.active_mode == ViewMode::Board =>
+            {
+                self.scroll_board_horizontal(-8);
+                Vec::new()
+            }
+            KeyCode::Char('L')
+                if self.focus == FocusPane::Main && self.active_mode == ViewMode::Board =>
+            {
+                self.scroll_board_horizontal(8);
                 Vec::new()
             }
             KeyCode::Left

@@ -8,6 +8,7 @@ pub mod app;
 pub mod graphics;
 pub mod highlight;
 pub mod layout;
+pub mod markdown;
 pub mod popup;
 pub mod runtime;
 pub mod symbols;
