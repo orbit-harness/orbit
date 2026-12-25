@@ -69,9 +69,20 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect) {
             .collect()
     };
 
+    let has_scrollbar = total > inner_h && content_area.width > 1;
+    let text_area = if has_scrollbar {
+        Rect::new(
+            content_area.x,
+            content_area.y,
+            content_area.width.saturating_sub(1),
+            content_area.height,
+        )
+    } else {
+        content_area
+    };
     frame.render_widget(
         Paragraph::new(visible_lines).style(theme.panel_style()),
-        content_area,
+        text_area,
     );
     if let Some(sa) = search_area {
         render_search_bar(state, frame, sa, SearchPane::Logs);

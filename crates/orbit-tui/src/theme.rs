@@ -14,34 +14,38 @@ use serde_json::Value;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ThemeKind {
     #[default]
+    Terminal,
+    Gray,
     Dark,
     Light,
-    Terminal,
 }
 
 impl ThemeKind {
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
+            "terminal" | "native" | "transparent" | "auto" => Some(Self::Terminal),
+            "gray" | "grey" | "neutral" | "mono" => Some(Self::Gray),
             "dark" | "night" | "slate" => Some(Self::Dark),
             "light" | "day" => Some(Self::Light),
-            "terminal" | "native" | "transparent" | "auto" => Some(Self::Terminal),
             _ => None,
         }
     }
 
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Terminal => "terminal",
+            Self::Gray => "gray",
             Self::Dark => "dark",
             Self::Light => "light",
-            Self::Terminal => "terminal",
         }
     }
 
     pub fn next(self) -> Self {
         match self {
+            Self::Terminal => Self::Gray,
+            Self::Gray => Self::Dark,
             Self::Dark => Self::Light,
             Self::Light => Self::Terminal,
-            Self::Terminal => Self::Dark,
         }
     }
 }
@@ -83,12 +87,12 @@ impl BorderMode {
         }
     }
 
-    pub fn use_borders(self, theme_kind: ThemeKind, ascii: bool) -> bool {
+    pub fn use_borders(self, _theme_kind: ThemeKind, ascii: bool) -> bool {
         if ascii {
             return true;
         }
         match self {
-            Self::Auto => matches!(theme_kind, ThemeKind::Terminal),
+            Self::Auto => false,
             Self::None => false,
             Self::Box => true,
         }
@@ -137,12 +141,52 @@ pub struct Theme {
 
 impl Default for Theme {
     fn default() -> Self {
-        Self::dark()
+        Self::terminal()
     }
 }
 
 impl Theme {
-    /// Sleek low-glare slate dark palette with 3-step surface elevation (default).
+    /// Refined neutral charcoal-gray palette with subtle 3-step elevation, tuned for
+    /// glare-free TUI readability without blue tinting.
+    pub const fn gray() -> Self {
+        Self {
+            kind: ThemeKind::Gray,
+            bg: Color::Rgb(24, 24, 27),
+            fg: Color::Rgb(228, 228, 231),
+            accent: Color::Rgb(180, 194, 214),
+            success: Color::Rgb(134, 212, 162),
+            warning: Color::Rgb(228, 196, 128),
+            error: Color::Rgb(234, 134, 146),
+            muted: Color::Rgb(138, 138, 150),
+            border: Color::Rgb(68, 68, 78),
+            selected_bg: Color::Rgb(56, 56, 66),
+            panel_bg: Color::Rgb(32, 32, 36),
+            subtle_bg: Color::Rgb(42, 42, 48),
+            selected_fg: Color::Rgb(250, 250, 252),
+            bar_bg: Color::Rgb(20, 20, 23),
+            bar_fg: Color::Rgb(208, 208, 216),
+            surface_bg: Color::Rgb(37, 37, 42),
+            accent_fg: Color::Rgb(20, 20, 23),
+            info: Color::Rgb(152, 192, 224),
+            badge_protected: Color::Rgb(192, 168, 224),
+            heading_h1: Color::Rgb(236, 236, 242),
+            heading_h2: Color::Rgb(212, 194, 152),
+            heading_h3: Color::Rgb(162, 204, 178),
+            code_fg: Color::Rgb(198, 182, 224),
+            code_bg: Color::Rgb(40, 40, 46),
+            diff_add_fg: Color::Rgb(148, 224, 172),
+            diff_add_bg: Color::Rgb(36, 76, 52),
+            diff_add_line_bg: Color::Rgb(28, 44, 34),
+            diff_del_fg: Color::Rgb(240, 158, 168),
+            diff_del_bg: Color::Rgb(96, 40, 48),
+            diff_del_line_bg: Color::Rgb(48, 30, 34),
+            diff_change_line_bg: Color::Rgb(42, 44, 52),
+            visual_bg: Color::Rgb(74, 70, 48),
+            visual_fg: Color::Rgb(248, 240, 176),
+        }
+    }
+
+    /// Sleek low-glare slate dark palette with 3-step surface elevation.
     pub const fn dark() -> Self {
         Self {
             kind: ThemeKind::Dark,
@@ -221,7 +265,7 @@ impl Theme {
     }
 
     /// Terminal-native palette using `Color::Reset` + named ANSI colors so
-    /// transparent or custom-themed terminals show through cleanly.
+    /// transparent or custom-themed terminals show through cleanly (default).
     pub const fn terminal() -> Self {
         Self {
             kind: ThemeKind::Terminal,
@@ -233,12 +277,12 @@ impl Theme {
             error: Color::Red,
             muted: Color::DarkGray,
             border: Color::DarkGray,
-            selected_bg: Color::Blue,
+            selected_bg: Color::DarkGray,
             panel_bg: Color::Reset,
-            subtle_bg: Color::DarkGray,
+            subtle_bg: Color::Reset,
             selected_fg: Color::White,
-            bar_bg: Color::Black,
-            bar_fg: Color::Gray,
+            bar_bg: Color::Reset,
+            bar_fg: Color::Reset,
             surface_bg: Color::Reset,
             accent_fg: Color::Black,
             info: Color::Cyan,
@@ -262,9 +306,10 @@ impl Theme {
 
     pub const fn from_kind(kind: ThemeKind) -> Self {
         match kind {
+            ThemeKind::Terminal => Self::terminal(),
+            ThemeKind::Gray => Self::gray(),
             ThemeKind::Dark => Self::dark(),
             ThemeKind::Light => Self::light(),
-            ThemeKind::Terminal => Self::terminal(),
         }
     }
 
@@ -370,7 +415,7 @@ pub fn resolve_theme_kind(cli_theme: Option<&str>, root: &Path) -> ThemeKind {
     {
         return kind;
     }
-    ThemeKind::Dark
+    ThemeKind::Terminal
 }
 
 /// Resolve border mode precedence: `ORBIT_BORDERS` env > repo `.orbit/settings.json`
@@ -441,31 +486,41 @@ mod tests {
 
     #[test]
     fn parses_theme_kinds_and_cycles() {
+        assert_eq!(ThemeKind::default(), ThemeKind::Terminal);
+        assert_eq!(ThemeKind::parse("terminal"), Some(ThemeKind::Terminal));
+        assert_eq!(ThemeKind::parse("gray"), Some(ThemeKind::Gray));
+        assert_eq!(ThemeKind::parse("GREY"), Some(ThemeKind::Gray));
         assert_eq!(ThemeKind::parse("dark"), Some(ThemeKind::Dark));
         assert_eq!(ThemeKind::parse("LIGHT"), Some(ThemeKind::Light));
-        assert_eq!(ThemeKind::parse("terminal"), Some(ThemeKind::Terminal));
         assert_eq!(ThemeKind::parse("unknown"), None);
+        assert_eq!(ThemeKind::Terminal.next(), ThemeKind::Gray);
+        assert_eq!(ThemeKind::Gray.next(), ThemeKind::Dark);
         assert_eq!(ThemeKind::Dark.next(), ThemeKind::Light);
         assert_eq!(ThemeKind::Light.next(), ThemeKind::Terminal);
-        assert_eq!(ThemeKind::Terminal.next(), ThemeKind::Dark);
     }
 
     #[test]
     fn border_mode_auto_handles_dark_light_terminal_and_ascii() {
+        assert!(!BorderMode::Auto.use_borders(ThemeKind::Terminal, false));
+        assert!(!BorderMode::Auto.use_borders(ThemeKind::Gray, false));
         assert!(!BorderMode::Auto.use_borders(ThemeKind::Dark, false));
         assert!(!BorderMode::Auto.use_borders(ThemeKind::Light, false));
-        assert!(BorderMode::Auto.use_borders(ThemeKind::Terminal, false));
         assert!(BorderMode::Auto.use_borders(ThemeKind::Dark, true));
+        assert!(BorderMode::Auto.use_borders(ThemeKind::Terminal, true));
         assert!(BorderMode::Box.use_borders(ThemeKind::Dark, false));
         assert!(!BorderMode::None.use_borders(ThemeKind::Terminal, false));
         assert!(BorderMode::None.use_borders(ThemeKind::Dark, true));
     }
 
     #[test]
-    fn dark_and_light_have_distinct_surface_elevation_and_status_colors() {
+    fn dark_gray_and_light_have_distinct_surface_elevation_and_status_colors() {
+        let g = Theme::gray();
         let d = Theme::dark();
         let l = Theme::light();
         assert_ne!(d.bg, l.bg);
+        assert_ne!(g.bg, d.bg);
+        assert_ne!(g.bg, g.panel_bg);
+        assert_ne!(g.panel_bg, g.subtle_bg);
         assert_ne!(d.bg, d.panel_bg);
         assert_ne!(d.panel_bg, d.subtle_bg);
         assert_ne!(l.bg, l.panel_bg);

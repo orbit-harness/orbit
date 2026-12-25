@@ -539,7 +539,7 @@ impl AppState {
             modal: None,
             readonly,
             ascii,
-            theme: Theme::dark(),
+            theme: Theme::default(),
             border_mode: BorderMode::Auto,
             graphics_protocol: GraphicsProtocol::None,
             mouse_capture: true,

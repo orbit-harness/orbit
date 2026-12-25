@@ -113,6 +113,9 @@ async fn run_async(opts: TuiOptions) -> Result<(), OrbitError> {
         if matches!(ev, AppEvent::RefreshDone(_)) {
             is_fetching = false;
         }
+        if matches!(ev, AppEvent::Resize(_, _)) {
+            let _ = guard.terminal.clear();
+        }
         let actions = state.reduce(ev);
         for action in actions {
             match action {

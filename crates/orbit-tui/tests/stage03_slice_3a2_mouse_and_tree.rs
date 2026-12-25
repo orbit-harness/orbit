@@ -264,23 +264,49 @@ fn top_bar_task_and_mode_clicks_plus_rail_and_doc_tab_clicks() {
     ));
     state.modal = None;
 
-    // Click doc tabs switch active doc.
+    // Redundant horizontal doc-tab bar is removed; clicking docs in the Rail switches active doc.
     let ui = ui_for(&state);
-    assert!(ui.doc_tabs.len() >= 3, "doc tabs: {:?}", ui.doc_tabs);
-    let readme_tab = ui
-        .doc_tabs
+    assert!(ui.doc_tab_bar.is_none());
+    let rail_inner = ui.rail_inner.expect("rail inner");
+    let rows = state.build_rail_rows();
+    let readme_row = rows
         .iter()
-        .find(|(_, idx)| *idx == 2)
-        .expect("readme tab");
-    click(&mut state, readme_tab.0.x + 1, readme_tab.0.y);
+        .position(|r| {
+            matches!(
+                r,
+                orbit_tui::app::RailRow::TaskDoc {
+                    task_id,
+                    doc: orbit_tui::app::BoardDocKind::Readme,
+                    ..
+                } if task_id == "alpha_task"
+            )
+        })
+        .expect("readme rail row");
+    click(
+        &mut state,
+        rail_inner.x + 1,
+        rail_inner.y + readme_row as u16,
+    );
     assert_eq!(state.active_doc, orbit_tui::app::BoardDocKind::Readme);
     assert!(state.doc_content.contains("README_ALPHA_MARKER"));
-    let stage_tab = ui
-        .doc_tabs
+    let stage_row = rows
         .iter()
-        .find(|(_, idx)| *idx == 1)
-        .expect("stage tab");
-    click(&mut state, stage_tab.0.x + 1, stage_tab.0.y);
+        .position(|r| {
+            matches!(
+                r,
+                orbit_tui::app::RailRow::TaskSubFile {
+                    task_id,
+                    label,
+                    ..
+                } if task_id == "alpha_task" && label == "01_plan.md"
+            )
+        })
+        .expect("stage rail row");
+    click(
+        &mut state,
+        rail_inner.x + 1,
+        rail_inner.y + stage_row as u16,
+    );
     assert!(matches!(
         state.active_doc,
         orbit_tui::app::BoardDocKind::Stage(_)

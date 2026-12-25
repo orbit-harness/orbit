@@ -37,10 +37,6 @@ fn render_board_view(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
     let header_title = build_context_title(state, ui);
     let _inner = render_pane_frame(state, frame, ui.main_area, &header_title, focused);
 
-    if let Some(tab_area) = ui.doc_tab_bar {
-        render_doc_tab_bar(state, frame, tab_area);
-    }
-
     if let Some(cards_area) = ui.cards_strip
         && let Some(v5) = state.selected_v5_task.as_ref()
     {
@@ -85,11 +81,29 @@ fn build_context_title(state: &AppState, ui: &UiLayout) -> String {
     } else {
         "v4"
     };
+    let doc_tag = if !matches!(state.active_doc, crate::app::BoardDocKind::State) {
+        state
+            .doc_path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|n| format!("{sep}{}", n.to_string_lossy()))
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    // Include compact mode/trust tag in title when Roster strip is absent (e.g. non-state doc or unbound task)
+    let mode_tag = if ui.seats_strip.is_none()
+        && let Some(v5) = state.selected_v5_task.as_ref()
+    {
+        format!("{sep}{}", format_runtime_mode_plain(state, v5))
+    } else {
+        String::new()
+    };
     let icon = sym.state_icon(&t.state);
     let pos_tag = board_scroll_badge(state, ui);
 
     format!(
-        "{}  {icon} {}{sep}{storage_tag}{sep}stage={}{sep}{edit_tag}{sep}{pos_tag}{sep}{}",
+        "{}{doc_tag}  {icon} {}{sep}{storage_tag}{sep}stage={}{mode_tag}{sep}{edit_tag}{sep}{pos_tag}{sep}{}",
         t.task,
         t.state,
         t.stage,
@@ -97,8 +111,32 @@ fn build_context_title(state: &AppState, ui: &UiLayout) -> String {
     )
 }
 
+fn format_runtime_mode_plain(state: &AppState, v5: &TaskStateV5) -> String {
+    let sym = SymbolSet::for_ascii(state.ascii);
+    let sep = if state.ascii { " | " } else { " · " };
+    let trust_lbl = if state.repo_trusted {
+        "trusted"
+    } else {
+        "untrusted"
+    };
+    match v5.execution_mode {
+        ExecutionMode::AlwaysOn => {
+            let (d_icon, d_lbl) = if state.live_runtime.daemon_running {
+                (sym.running, "orbitd")
+            } else {
+                (sym.blocked, "orbitd stopped")
+            };
+            format!(
+                "{d_icon} {d_lbl}{sep}always-on {}/{}{sep}{trust_lbl}",
+                v5.hop_count, v5.max_hops
+            )
+        }
+        ExecutionMode::Manual => format!("manual{sep}{trust_lbl}"),
+    }
+}
+
 fn board_scroll_badge(state: &AppState, ui: &UiLayout) -> String {
-    let total = state.board_total_lines(ui.board_body.width);
+    let total = state.board_total_lines(ui.board_body.width.saturating_sub(1).max(1));
     let viewport = ui.board_body.height as usize;
     if total <= viewport || viewport == 0 {
         return "All".to_string();
@@ -113,138 +151,6 @@ fn board_scroll_badge(state: &AppState, ui: &UiLayout) -> String {
         let pct = (cur * 100) / max_scroll.max(1);
         format!("{pct}%")
     }
-}
-
-fn render_doc_tab_bar(state: &AppState, frame: &mut Frame, area: Rect) {
-    let theme = &state.theme;
-    let sym = SymbolSet::for_ascii(state.ascii);
-    let bg = theme.subtle_bg;
-    let mut spans: Vec<Span> = vec![Span::styled(" ", Style::default().bg(bg))];
-
-    let docs = state.selected_task_docs();
-    if docs.is_empty() {
-        let doc_title = state
-            .doc_path
-            .as_ref()
-            .and_then(|p| p.file_name())
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| "Board".to_string());
-        spans.push(Span::styled(
-            format!(" {doc_title} "),
-            Style::default()
-                .fg(theme.accent)
-                .bg(bg)
-                .add_modifier(Modifier::BOLD),
-        ));
-    } else {
-        let mut active_in_tabs = false;
-        for (label, doc_kind) in &docs {
-            let active = &state.active_doc == doc_kind;
-            if active {
-                active_in_tabs = true;
-            }
-            let st = if active {
-                Style::default()
-                    .fg(theme.accent)
-                    .bg(theme.panel_bg)
-                    .add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(theme.muted).bg(bg)
-            };
-            spans.push(Span::styled(format!(" {label} "), st));
-            spans.push(Span::styled(" ", Style::default().bg(bg)));
-        }
-        // If user opened an older stage or asset from the rail, show its filename as active pill!
-        if !active_in_tabs
-            && let Some(name) = state
-                .doc_path
-                .as_ref()
-                .and_then(|p| p.file_name())
-                .map(|n| n.to_string_lossy().to_string())
-        {
-            spans.push(Span::styled(
-                format!(" {name} "),
-                Style::default()
-                    .fg(theme.accent)
-                    .bg(theme.panel_bg)
-                    .add_modifier(Modifier::BOLD),
-            ));
-        }
-    }
-
-    // Right side: live orbitd + execution mode indicator (single source of truth!)
-    let mut right_spans: Vec<Span> = Vec::new();
-    if let Some(v5) = state.selected_v5_task.as_ref() {
-        let sep = if state.ascii { " | " } else { " · " };
-        match v5.execution_mode {
-            ExecutionMode::AlwaysOn => {
-                let (d_icon, d_lbl, d_col) = if state.live_runtime.daemon_running {
-                    (sym.running, "orbitd", theme.success)
-                } else {
-                    (sym.blocked, "orbitd stopped", theme.warning)
-                };
-                right_spans.push(Span::styled(
-                    format!("{d_icon} {d_lbl}"),
-                    Style::default().fg(d_col).bg(bg),
-                ));
-                right_spans.push(Span::styled(sep, Style::default().fg(theme.muted).bg(bg)));
-                right_spans.push(Span::styled(
-                    format!("always-on {}/{}", v5.hop_count, v5.max_hops),
-                    Style::default()
-                        .fg(theme.success)
-                        .bg(bg)
-                        .add_modifier(Modifier::BOLD),
-                ));
-            }
-            ExecutionMode::Manual => {
-                right_spans.push(Span::styled(
-                    "manual",
-                    Style::default().fg(theme.muted).bg(bg),
-                ));
-            }
-        }
-        let (trust_lbl, trust_col) = if state.repo_trusted {
-            ("trusted", theme.success)
-        } else {
-            ("untrusted", theme.warning)
-        };
-        right_spans.push(Span::styled(sep, Style::default().fg(theme.muted).bg(bg)));
-        right_spans.push(Span::styled(
-            format!("{trust_lbl} "),
-            Style::default().fg(trust_col).bg(bg),
-        ));
-    } else {
-        let wrap_lbl = if state.wrap_lines {
-            "wrap:on "
-        } else {
-            "wrap:off "
-        };
-        right_spans.push(Span::styled(
-            wrap_lbl,
-            Style::default().fg(theme.muted).bg(bg),
-        ));
-    }
-
-    let left_w: usize = spans
-        .iter()
-        .map(|s| UnicodeWidthStr::width(s.content.as_ref()))
-        .sum();
-    let right_w: usize = right_spans
-        .iter()
-        .map(|s| UnicodeWidthStr::width(s.content.as_ref()))
-        .sum();
-    let pad = (area.width as usize).saturating_sub(left_w + right_w);
-    if pad > 0 {
-        spans.push(Span::styled(" ".repeat(pad), Style::default().bg(bg)));
-    }
-    if left_w + right_w <= area.width as usize {
-        spans.extend(right_spans);
-    }
-
-    frame.render_widget(
-        Paragraph::new(Line::from(spans)).style(Style::default().bg(bg)),
-        area,
-    );
 }
 
 fn render_pending_cards_strip(state: &AppState, v5: &TaskStateV5, frame: &mut Frame, area: Rect) {
@@ -295,14 +201,71 @@ fn render_role_roster_strip(state: &AppState, v5: &TaskStateV5, frame: &mut Fram
     let theme = &state.theme;
     let sym = SymbolSet::for_ascii(state.ascii);
     let bg = theme.panel_bg;
+    let sep = if state.ascii { " | " } else { " · " };
 
-    let header = section_header_line(
-        state,
-        "Role Seat Roster",
-        "M mode · W wake · U unbind",
-        area.width as usize,
-        false,
-    );
+    // Left: bold Role Seat Roster + live daemon/mode/trust badge; Right: muted action hints
+    let mut header_spans: Vec<Span<'static>> = vec![Span::styled(
+        " Role Seat Roster",
+        Style::default()
+            .fg(theme.accent)
+            .bg(bg)
+            .add_modifier(Modifier::BOLD),
+    )];
+    header_spans.push(Span::styled("   ", Style::default().bg(bg)));
+    match v5.execution_mode {
+        ExecutionMode::AlwaysOn => {
+            let (d_icon, d_lbl, d_col) = if state.live_runtime.daemon_running {
+                (sym.running, "orbitd", theme.success)
+            } else {
+                (sym.blocked, "orbitd stopped", theme.warning)
+            };
+            header_spans.push(Span::styled(
+                format!("{d_icon} {d_lbl}"),
+                Style::default().fg(d_col).bg(bg),
+            ));
+            header_spans.push(Span::styled(sep, Style::default().fg(theme.muted).bg(bg)));
+            header_spans.push(Span::styled(
+                format!("always-on {}/{}", v5.hop_count, v5.max_hops),
+                Style::default()
+                    .fg(theme.success)
+                    .bg(bg)
+                    .add_modifier(Modifier::BOLD),
+            ));
+        }
+        ExecutionMode::Manual => {
+            header_spans.push(Span::styled(
+                "manual",
+                Style::default().fg(theme.muted).bg(bg),
+            ));
+        }
+    }
+    let (trust_lbl, trust_col) = if state.repo_trusted {
+        ("trusted", theme.success)
+    } else {
+        ("untrusted", theme.warning)
+    };
+    header_spans.push(Span::styled(sep, Style::default().fg(theme.muted).bg(bg)));
+    header_spans.push(Span::styled(
+        trust_lbl,
+        Style::default().fg(trust_col).bg(bg),
+    ));
+
+    let right_hint = "M mode · W wake · U unbind ";
+    let left_w: usize = header_spans
+        .iter()
+        .map(|s| UnicodeWidthStr::width(s.content.as_ref()))
+        .sum();
+    let right_w = UnicodeWidthStr::width(right_hint);
+    let total_w = area.width as usize;
+    if left_w + right_w < total_w {
+        let pad = total_w.saturating_sub(left_w + right_w);
+        header_spans.push(Span::styled(" ".repeat(pad), Style::default().bg(bg)));
+        header_spans.push(Span::styled(
+            right_hint,
+            Style::default().fg(theme.muted).bg(bg),
+        ));
+    }
+    let header = Line::from(header_spans);
 
     let roles = state.displayed_roster_roles();
     let mut lines = Vec::with_capacity(1 + roles.len() + 1);
@@ -474,13 +437,24 @@ fn render_document_body(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
     } else {
         (area, None)
     };
-    let mut rendered = state.render_document(content_area.width);
+    let mut rendered = state.render_document(content_area.width.saturating_sub(1).max(1));
     if let Some(q) = state.search_query_for(SearchPane::Board) {
         for line in &mut rendered.lines {
             *line = apply_search_highlight_line(line, Some(q), theme);
         }
     }
     let total_lines = rendered.lines.len();
+    let has_scrollbar = total_lines > content_area.height as usize && content_area.width > 1;
+    let text_area = if has_scrollbar {
+        Rect::new(
+            content_area.x,
+            content_area.y,
+            content_area.width.saturating_sub(1),
+            content_area.height,
+        )
+    } else {
+        content_area
+    };
     let max_scroll = total_lines.saturating_sub(content_area.height as usize);
     let scroll_y = (state.main_scroll as usize).min(max_scroll) as u16;
 
@@ -490,7 +464,7 @@ fn render_document_body(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
     if state.wrap_lines {
         para = para.wrap(Wrap { trim: false });
     }
-    frame.render_widget(para, content_area);
+    frame.render_widget(para, text_area);
     if let Some(sa) = search_area {
         render_search_bar(state, frame, sa, SearchPane::Board);
     }

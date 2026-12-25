@@ -237,11 +237,20 @@ fn top_bar_adaptive_two_row_underline_and_border_mode_auto() {
     assert!(!row0.contains("[1 Board]"));
     assert!(row1.contains('━'));
 
-    // BorderMode::Auto on Dark is borderless with 1-col `bg` gutter + `▎` accent focus stripe.
+    // BorderMode::Auto defaults to borderless Terminal theme with 1-col `│` hairline + `▎` accent stripe.
+    assert_eq!(state.theme.kind, ThemeKind::Terminal);
     assert_eq!(state.border_mode, BorderMode::Auto);
-    assert_eq!(buf[(34, 2)].bg, Theme::dark().bg);
+    assert_eq!(buf[(34, 2)].symbol(), "│");
     assert_eq!(buf[(35, 2)].symbol(), "▎");
-    assert_eq!(buf[(35, 2)].fg, Theme::dark().accent);
+    assert_eq!(buf[(35, 2)].fg, Theme::terminal().accent);
+
+    // Switching to Dark uses surface-elevated `bg` gutter + `panel_bg` pane body.
+    state.set_theme_kind(ThemeKind::Dark);
+    let dark_buf = render_buf(&state, 120, 30);
+    assert_eq!(dark_buf[(34, 2)].bg, Theme::dark().bg);
+    assert_eq!(dark_buf[(35, 2)].symbol(), "▎");
+    assert_eq!(dark_buf[(35, 2)].fg, Theme::dark().accent);
+    state.set_theme_kind(ThemeKind::Terminal);
 
     // Live `B` toggle switches Auto -> Box -> None -> Auto.
     state.reduce(key(KeyCode::Char('B')));
@@ -598,5 +607,71 @@ fn board_scroll_clamps_to_max_and_status_bar_chips_are_clickable() {
     let ui2 = compute_layout(&state, Rect::new(0, 0, 140, 30));
     let theme_chip2 = ui2.status_theme_chip.unwrap_or(theme_chip);
     state.reduce(click(theme_chip2.x + 1, theme_chip2.y));
-    assert_eq!(state.theme.kind, ThemeKind::Light);
+    assert_eq!(state.theme.kind, ThemeKind::Gray);
+}
+
+#[test]
+fn board_current_state_semantic_highlights_line_spacing_and_no_doc_tab_bar() {
+    let tmp = TempRoot::new("state_highlights");
+    seed_v5_task(tmp.path(), "color_task");
+
+    let mut state = new_state(tmp.path(), "color_task", false, 140, 40);
+    state.set_theme_kind(ThemeKind::Gray);
+    let ui = compute_layout(&state, Rect::new(0, 0, 140, 40));
+    // Redundant doc-tab bar is removed.
+    assert!(ui.doc_tab_bar.is_none());
+
+    let buf = render_buf(&state, 140, 40);
+    let screen = buf_text(&buf);
+    let theme = state.theme;
+
+    // Distinct semantic Theme colors for Next (warning), Stage (info), Mode (badge_protected)
+    for (needle, expected_fg) in [
+        ("cowork", theme.badge_protected),
+        ("02_impl", theme.info),
+        ("define plan", theme.warning),
+    ] {
+        let y = screen
+            .lines()
+            .position(|l| l.contains(needle) && l.contains("•"))
+            .unwrap_or_else(|| {
+                panic!("missing Current state field containing {needle}:\n{screen}")
+            });
+        let line = screen.lines().nth(y).unwrap();
+        let byte_idx = line.find(needle).unwrap();
+        let x = line[..byte_idx].chars().count();
+        assert_eq!(
+            buf[(x as u16, y as u16)].fg,
+            expected_fg,
+            "unexpected color for {needle} at ({x},{y}) in line: {line:?}"
+        );
+    }
+
+    // Comfortable breathing space after headings (`## Current state` followed by blank row)
+    // and between handoff entries (`NEWEST_HANDOFF_ENTRY` separated from `OLDER_HANDOFF_ENTRY`).
+    let heading_y = screen
+        .lines()
+        .position(|l| l.contains("## Current state"))
+        .expect("heading line");
+    let after_heading = screen.lines().nth(heading_y + 1).unwrap();
+    let board_x0 = ui.board_body.x as usize;
+    assert!(
+        after_heading
+            .chars()
+            .skip(board_x0)
+            .all(|c| c.is_whitespace()),
+        "expected blank breathing row after heading, got: {after_heading:?}"
+    );
+    let newest_y = screen
+        .lines()
+        .position(|l| l.contains("NEWEST_HANDOFF_ENTRY"))
+        .expect("newest handoff");
+    let older_y = screen
+        .lines()
+        .position(|l| l.contains("OLDER_HANDOFF_ENTRY"))
+        .expect("older handoff");
+    assert!(
+        older_y >= newest_y + 2,
+        "expected breathing space between handoffs: newest={newest_y}, older={older_y}"
+    );
 }

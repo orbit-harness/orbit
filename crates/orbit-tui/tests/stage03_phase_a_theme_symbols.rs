@@ -138,15 +138,30 @@ fn theme_dark_light_terminal_cycle_and_focus_colors() {
     let mut state = sample_v5_state(tmp.path(), false);
     state.focus = FocusPane::Main;
 
+    // Default theme matches the user's terminal (`ThemeKind::Terminal`, borderless with `│` hairline).
+    assert_eq!(state.theme.kind, ThemeKind::Terminal);
+    let term_buf = render_buffer(&state, 120, 32);
+    assert_eq!(term_buf[(60, 0)].bg, Theme::terminal().bar_bg);
+    assert_eq!(term_buf[(1, 1)].fg, Theme::terminal().accent);
+    assert_eq!(term_buf[(34, 2)].symbol(), "│");
+    assert_eq!(term_buf[(35, 2)].symbol(), "▎");
+    assert_eq!(term_buf[(35, 2)].fg, Theme::terminal().accent);
+
+    // Press T -> Gray charcoal theme (3-step elevation)
+    state.reduce(key(KeyCode::Char('T')));
+    assert_eq!(state.theme.kind, ThemeKind::Gray);
+    let gray_buf = render_buffer(&state, 120, 32);
+    assert_eq!(gray_buf[(60, 0)].bg, Theme::gray().bar_bg);
+    assert_eq!(gray_buf[(34, 2)].bg, Theme::gray().bg);
+    assert_eq!(gray_buf[(1, 2)].bg, Theme::gray().panel_bg);
+    assert_eq!(gray_buf[(35, 2)].fg, Theme::gray().accent);
+
+    // Press T -> Dark theme
+    state.reduce(key(KeyCode::Char('T')));
     assert_eq!(state.theme.kind, ThemeKind::Dark);
     let dark_buf = render_buffer(&state, 120, 32);
-    // Top bar & bottom status bar use distinct bar_bg; row 1 underline uses accent fg.
     assert_eq!(dark_buf[(60, 0)].bg, Theme::dark().bar_bg);
-    assert_eq!(dark_buf[(1, 1)].fg, Theme::dark().accent);
     assert_eq!(dark_buf[(60, 31)].bg, Theme::dark().bar_bg);
-    assert_eq!(dark_buf[(1, 31)].fg, Theme::dark().accent);
-    // BorderMode::Auto on Dark uses surface elevation: rail_bg gutter at x = rail_w (34),
-    // and focused Main pane renders 1-cell accent focus stripe `▎` at x = 35, y = 2.
     assert_eq!(dark_buf[(34, 2)].bg, Theme::dark().bg);
     assert_eq!(dark_buf[(35, 2)].symbol(), "▎");
     assert_eq!(dark_buf[(35, 2)].fg, Theme::dark().accent);
@@ -161,14 +176,9 @@ fn theme_dark_light_terminal_cycle_and_focus_colors() {
     assert_eq!(light_buf[(35, 2)].fg, Theme::light().accent);
     assert_ne!(light_buf[(60, 0)].bg, dark_buf[(60, 0)].bg);
 
-    // Press T -> Terminal theme (BorderMode::Auto switches to bordered), T -> back to Dark
+    // Press T -> back to Terminal default
     state.reduce(key(KeyCode::Char('T')));
     assert_eq!(state.theme.kind, ThemeKind::Terminal);
-    let term_buf = render_buffer(&state, 120, 32);
-    assert_eq!(term_buf[(34, 2)].symbol(), "┌");
-    assert_eq!(term_buf[(34, 2)].fg, Theme::terminal().accent);
-    state.reduce(key(KeyCode::Char('T')));
-    assert_eq!(state.theme.kind, ThemeKind::Dark);
 }
 
 #[test]

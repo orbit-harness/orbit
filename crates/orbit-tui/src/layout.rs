@@ -430,8 +430,6 @@ fn compute_board_sublayout(state: &AppState, ui: &mut UiLayout) {
             .is_some_and(|v5| !v5.slices.is_empty());
 
     let mut constraints = Vec::new();
-    // 1-line clickable Doc Tab Bar
-    constraints.push(Constraint::Length(1));
     // Pending Decision Cards stay visible above ANY doc if awaiting human decision
     if pending_cards_count > 0 {
         constraints.push(Constraint::Length(1 + pending_cards_count.min(4) as u16));
@@ -454,20 +452,8 @@ fn compute_board_sublayout(state: &AppState, ui: &mut UiLayout) {
         .split(inner);
 
     let mut idx = 0usize;
-    ui.doc_tab_bar = Some(chunks[idx]);
-    // Compute doc tab hit rects
-    let docs = state.selected_task_docs();
-    let mut tx = chunks[idx].x.saturating_add(1);
-    for (doc_idx, (label, _)) in docs.iter().enumerate() {
-        let text = format!(" {label} ");
-        let w = UnicodeWidthStr::width(text.as_str()) as u16;
-        if tx.saturating_add(w) <= chunks[idx].right() {
-            ui.doc_tabs
-                .push((Rect::new(tx, chunks[idx].y, w, 1), doc_idx));
-        }
-        tx = tx.saturating_add(w).saturating_add(1);
-    }
-    idx += 1;
+    ui.doc_tab_bar = None;
+    ui.doc_tabs.clear();
 
     if pending_cards_count > 0 {
         let r = chunks[idx];

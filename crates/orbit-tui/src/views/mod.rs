@@ -40,6 +40,34 @@ pub fn render(state: &AppState, frame: &mut Frame) {
         logs::render(state, frame, logs_area);
     }
 
+    // In borderless mode on flat-background themes (e.g. Terminal default where bg == panel_bg),
+    // paint a crisp single-cell hairline separator in the 1-col gutter without 4-sided box clutter.
+    if !state.use_borders() && theme.bg == theme.panel_bg {
+        let sym = SymbolSet::for_ascii(state.ascii);
+        let div_style = Style::default().fg(theme.border).bg(theme.bg);
+        if let Some(dx) = ui.rail_divider_x {
+            let y0 = ui.right_area.y;
+            let h = ui.right_area.height;
+            if h > 0 && dx < area.right() {
+                let vlines: Vec<Line> = (0..h)
+                    .map(|_| Line::from(Span::styled(sym.separator, div_style)))
+                    .collect();
+                frame.render_widget(Paragraph::new(vlines), Rect::new(dx, y0, 1, h));
+            }
+        }
+        if let Some(ly) = ui.logs_divider_y
+            && ui.logs_area.is_some()
+            && ly < area.bottom()
+            && ui.right_area.width > 0
+        {
+            let hline = sym.h_rule.repeat(ui.right_area.width as usize);
+            frame.render_widget(
+                Paragraph::new(Line::from(Span::styled(hline, div_style))),
+                Rect::new(ui.right_area.x, ly, ui.right_area.width, 1),
+            );
+        }
+    }
+
     render_status_bar(state, frame, ui.status_bar);
 
     if let Some(ref modal) = state.modal {
@@ -326,8 +354,17 @@ fn render_top_bar(state: &AppState, frame: &mut Frame, ui: &layout::UiLayout) {
     );
 
     // Row 1 (when height >= 16): crisp accent `━` underline under active task tab & active mode tab
+    // (with a subtle `─` hairline baseline on flat-background themes like Terminal).
     if two_rows {
-        let mut under = vec![(" ", Style::default().bg(theme.bar_bg)); area.width as usize];
+        let baseline = if theme.bar_bg == theme.bg {
+            (
+                sym.h_rule,
+                Style::default().fg(theme.border).bg(theme.bar_bg),
+            )
+        } else {
+            (" ", Style::default().bg(theme.bar_bg))
+        };
+        let mut under = vec![baseline; area.width as usize];
         // Active task underline
         for (rect, tid) in &ui.task_tabs {
             if state.selected_task.as_deref() == Some(tid.as_str()) {

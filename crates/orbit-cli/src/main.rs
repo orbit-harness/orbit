@@ -390,7 +390,7 @@ enum Commands {
         /// Force pure ASCII borders/symbols and disable inline graphics probing (also `ORBIT_ASCII=1`)
         #[arg(long)]
         ascii: bool,
-        /// Color theme (`dark` | `light` | `terminal`; overrides `ORBIT_THEME` and settings)
+        /// Color theme (`terminal` | `gray` | `dark` | `light`; overrides `ORBIT_THEME` and settings)
         #[arg(long)]
         theme: Option<String>,
     },

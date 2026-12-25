@@ -135,6 +135,9 @@ struct MarkdownRenderer<'a> {
     code_buf: String,
     in_blockquote: bool,
     pending_bullet: bool,
+    in_heading: bool,
+    heading_buf: String,
+    current_section: String,
     table: Option<TableCollect>,
 }
 
@@ -165,6 +168,9 @@ fn render_markdown_internal(
         code_buf: String::new(),
         in_blockquote: false,
         pending_bullet: false,
+        in_heading: false,
+        heading_buf: String::new(),
+        current_section: String::new(),
         table: None,
     };
 
@@ -255,9 +261,12 @@ impl<'a> MarkdownRenderer<'a> {
         match tag {
             Tag::Heading { level, .. } => {
                 self.flush_line();
-                if !self.lines.is_empty() {
+                if !self.lines.is_empty() && self.lines.last().is_some_and(|l| !l.spans.is_empty())
+                {
                     self.lines.push(Line::default());
                 }
+                self.in_heading = true;
+                self.heading_buf.clear();
                 let (prefix, color) = match level {
                     HeadingLevel::H1 => ("# ", self.theme.heading_h1),
                     HeadingLevel::H2 => ("## ", self.theme.heading_h2),
@@ -338,8 +347,11 @@ impl<'a> MarkdownRenderer<'a> {
     fn handle_end(&mut self, tag: TagEnd) {
         match tag {
             TagEnd::Heading(_) => {
+                self.in_heading = false;
+                self.current_section = self.heading_buf.trim().to_ascii_lowercase();
                 self.style_stack.pop();
                 self.flush_line();
+                self.lines.push(Line::default());
             }
             TagEnd::Strong | TagEnd::Emphasis | TagEnd::Strikethrough => {
                 self.style_stack.pop();
@@ -361,7 +373,17 @@ impl<'a> MarkdownRenderer<'a> {
             }
             TagEnd::Item => {
                 self.pending_bullet = false;
-                self.flush_line();
+                if self.current_section == "current state" {
+                    let styled = self.restyle_current_state_item();
+                    if !styled.spans.is_empty() {
+                        self.lines.push(styled);
+                    }
+                } else {
+                    self.flush_line();
+                    if matches!(self.current_section.as_str(), "handoffs" | "decisions") {
+                        self.lines.push(Line::default());
+                    }
+                }
             }
             TagEnd::TableCell => {
                 if let Some(table) = self.table.as_mut() {
@@ -410,8 +432,96 @@ impl<'a> MarkdownRenderer<'a> {
                 Style::default().fg(self.theme.warning),
             ));
         }
+        if self.in_heading {
+            self.heading_buf.push_str(txt);
+        }
         let st = self.current_style();
         self.current.push(Span::styled(txt.to_string(), st));
+    }
+
+    /// Apply distinct semantic colors from `Theme` to `## Current state` key-value items
+    /// (`State`, `Next`, `Stage`, `Mode`, `Goal`, `Planner`, `Executors`, etc.) while preserving
+    /// any rich inline markdown styling (`**bold**`, `` `code` ``) inside the value.
+    fn restyle_current_state_item(&mut self) -> Line<'static> {
+        let raw_spans = std::mem::take(&mut self.current);
+        if raw_spans.len() < 2 {
+            return Line::from(raw_spans);
+        }
+        // Span 0 is the bullet (`  • `), Span 1 starts with `Key: value`
+        let first_text = raw_spans[1].content.as_ref();
+        let Some((key, rest)) = first_text.split_once(':') else {
+            return Line::from(raw_spans);
+        };
+        let key_trim = key.trim();
+        let val_head = rest.trim_start();
+        let key_lower = key_trim.to_ascii_lowercase();
+        let default_style = self.base_style();
+
+        let (val_style, state_icon): (Style, Option<&'static str>) = match key_lower.as_str() {
+            "state" => {
+                let col = self.theme.state_color(val_head);
+                (
+                    Style::default().fg(col).add_modifier(Modifier::BOLD),
+                    Some(self.sym.state_icon(val_head)),
+                )
+            }
+            "next" => (
+                Style::default()
+                    .fg(self.theme.warning)
+                    .add_modifier(Modifier::BOLD),
+                None,
+            ),
+            "stage" => (
+                Style::default()
+                    .fg(self.theme.info)
+                    .add_modifier(Modifier::BOLD),
+                None,
+            ),
+            "mode" => (
+                Style::default()
+                    .fg(self.theme.badge_protected)
+                    .add_modifier(Modifier::BOLD),
+                None,
+            ),
+            "goal" => (
+                Style::default()
+                    .fg(self.theme.fg)
+                    .add_modifier(Modifier::BOLD),
+                None,
+            ),
+            "planner" | "executors" | "executor" | "reviewer" => {
+                let empty = val_head.is_empty() || val_head == "-" || val_head.starts_with('(');
+                let col = if empty {
+                    self.theme.muted
+                } else {
+                    self.theme.success
+                };
+                (Style::default().fg(col), None)
+            }
+            "workspace" | "records" | "plan" => (Style::default().fg(self.theme.muted), None),
+            _ => (default_style, None),
+        };
+
+        let mut out = Vec::with_capacity(raw_spans.len() + 2);
+        out.push(raw_spans[0].clone());
+        out.push(Span::styled(
+            format!("{key_trim}: "),
+            Style::default().fg(self.theme.muted),
+        ));
+        if let Some(ic) = state_icon {
+            out.push(Span::styled(format!("{ic} "), val_style));
+        }
+        if !val_head.is_empty() {
+            out.push(Span::styled(val_head.to_string(), val_style));
+        }
+        for s in raw_spans.into_iter().skip(2) {
+            if s.style == default_style {
+                out.push(Span::styled(s.content.into_owned(), val_style));
+            } else {
+                out.push(s);
+            }
+        }
+        Line::from(out)
     }
 
     fn handle_code(&mut self, code: &str) {
