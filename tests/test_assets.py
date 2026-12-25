@@ -689,11 +689,23 @@ class AssetTests(unittest.TestCase):
         self.assertIn("name: material", mkdocs_text)
         self.assertIn("rfcs/", mkdocs_text)
         nav_files = re.findall(r":\s+([a-zA-Z0-9_./-]+\.md)\s*$", mkdocs_text, re.M)
-        self.assertGreaterEqual(len(nav_files), 8, "mkdocs.yml nav should list handbook pages")
+        self.assertGreaterEqual(len(nav_files), 10, "mkdocs.yml nav should list handbook pages")
         for rel in nav_files:
             with self.subTest(nav_file=rel):
                 self.assertTrue((ROOT / "docs" / rel).is_file(), f"missing docs/{rel}")
-        self.assertTrue((ROOT / "docs/assets/orbit-arch.jpg").is_file())
+                zh_rel = rel[:-3] + ".zh.md"
+                self.assertTrue((ROOT / "docs" / zh_rel).is_file(), f"missing docs/{zh_rel}")
+        for asset in (
+            "docs/assets/orbit-arch.jpg",
+            "docs/assets/tui-board-annotated.svg",
+            "docs/assets/tui-live-preview.svg",
+            "docs/assets/tui-files-preview.svg",
+            "docs/assets/tui-diff-preview.svg",
+        ):
+            self.assertTrue((ROOT / asset).is_file(), f"missing {asset}")
+        self.assertIn("locale: en", mkdocs_text)
+        self.assertIn("locale: zh", mkdocs_text)
+        self.assertIn("default: true", mkdocs_text)
 
         ci_text = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         self.assertIn("docs-check:", ci_text)

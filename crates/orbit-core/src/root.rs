@@ -56,7 +56,7 @@ pub fn resolve_root(
     }
 
     Err(OrbitError::invalid(
-        "not inside an Orbit workspace or Git worktree; pass --root explicitly",
+        "not inside an Orbit workspace or Git worktree; run 'orbit init' in this directory first or pass --root <path>",
     ))
 }
 

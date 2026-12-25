@@ -2,36 +2,37 @@
 
 Every `orbit` command supports `--root <ROOT>` (auto-detected via `ORBIT_TARGET_ROOT`, ancestor `ORBIT.md`/`.orbit/`, or Git common dir) and `--timeout <SECS>`. Most commands support `--format json | text`.
 
-Run `orbit <command> --help` for full option details.
+Run `orbit` with no subcommand for a quick workspace overview / getting-started card, or `orbit <command> --help` for full option details. See [Configuration Files](configuration.md) for all `~/.config/orbit/` and `.orbit/` config files.
 
 ---
 
 ## Installation, Setup & Health
 
-| Command | Purpose |
-|---|---|
-| `orbit install --global` | Interactive EN/ZH guided installer (`--yes`, `--profile full\|core\|minimal`, `--skills`, `--harnesses`, `--lang en\|zh`, `--dry-run`) |
-| `orbit init` | 1-second per-repo `.orbit/` & `ORBIT.md` initialization (worktree & non-Git aware; `--vendor` adds standalone `coord.py`) |
-| `orbit update --dry-run` / `--apply` | SHA256SUMS-verified binary + skills self-update with `CHANGELOG.md` delta |
-| `orbit doctor` | Strictly read-only workspace health check (schema, torn JSONL, links, stale claims) |
-| `orbit migrate` | Lossless, paused-writer & backup-gated `v4` Markdown → `v5` JsonlDir migration |
-| `orbit guide <topic>` | Print compile-time embedded offline guides (e.g. `orbit guide trust`, `orbit guide tools`) |
+| Command | What it does | Example |
+|---|---|---|
+| `orbit` *(bare)* | Print a workspace summary (inside an Orbit repo) or quick-start card (in an empty dir) | `orbit` |
+| `orbit install --global` | Interactive EN/ZH guided installer (`--yes`, `--profile full\|core\|minimal`, `--skills`, `--harnesses`, `--lang en\|zh`, `--dry-run`) | `orbit install --global` |
+| `orbit init` | Initialize `ORBIT.md` and `.orbit/` in any Git repo, linked worktree, or plain folder (`--vendor` adds Python `coord.py`) | `orbit init` |
+| `orbit update` | SHA256SUMS-verified binary + skills self-update with `CHANGELOG.md` delta (`--dry-run` / `--apply`) | `orbit update --dry-run` |
+| `orbit doctor` | Strictly read-only workspace health check (schema, torn JSONL, links, stale claims) | `orbit doctor --format text` |
+| `orbit migrate` | Lossless, paused-writer & backup-gated `v4` Markdown → `v5` JsonlDir migration | `orbit migrate --dry-run` |
+| `orbit guide [topic]` | Print compile-time embedded offline guides (`trust`, `tools`, etc.) | `orbit guide trust` |
 
 ---
 
 ## Tasks, Handoffs, Decisions & Slices
 
-| Command | Purpose |
-|---|---|
-| `orbit status` | Read-only global or single-task (`--task <id>`) status with `[STALE?]` hints |
-| `orbit init-task` | Create a new task (`--task <id> --goal "..." --mode cowork\|solo`) |
-| `orbit handoff` | Record an atomic CAS-checked handoff (`--task`, `--by`, `--state`, `--next`, `--msg`, optional `--no-wake` / `--wake`) |
-| `orbit decide` | Record an atomic decision (`--task`, `--by`, `--msg`, optional `--kind correction`) |
-| `orbit set-state` | Transition workflow state (`ready`, `running`, `blocked`, `review`, `done`, `cancelled`) |
-| `orbit slice` | Manage parallel slices (`(slice_id, attempt_id)` authority & dependency DAG) |
-| `orbit ready` | List zero-blocker ready tasks or slices respecting `blocks` edges |
-| `orbit card` | Manage HITL Decision Cards (`select`, `confirm`, `input`, `editor`) and answer them |
-| `orbit exec` | Run a bounded command capturing `runs/<run_id>/{output.log,run.json}` |
+| Command | What it does | Example |
+|---|---|---|
+| `orbit status` | Read-only global or single-task (`--task <id>`) status with `[STALE?]` hints | `orbit status --format text` |
+| `orbit init-task` | Create a new task folder (`.orbit/tasks/<id>/`) as a `solo` or `cowork` working unit | `orbit init-task --task hello --goal "fix bug" --by planner --mode solo` |
+| `orbit handoff` | Record an atomic CAS-checked handoff updating `State` and `Next` | `orbit handoff --task hello --by planner --state ready --next "Executor: run tests" --msg "Ready"` |
+| `orbit decide` | Record an atomic decision (`--kind correction` for retrospective lessons) | `orbit decide --task hello --by planner --msg "Use SQLite cache"` |
+| `orbit set-state` | Transition workflow state (`ready`, `running`, `blocked`, `review`, `done`, `cancelled`) | `orbit set-state --task hello --state done --by planner` |
+| `orbit slice` | Manage parallel slices (`upsert`, `list`, `ready`) with `(slice_id, attempt_id)` fencing & DAG edges | `orbit slice upsert --task hello --slice s1 --title "Add test" --by planner` |
+| `orbit ready` | List zero-blocker ready tasks or slices respecting `blocks` edges | `orbit ready --task hello --format text` |
+| `orbit card` | Open/list/answer HITL Decision Cards (`select`, `confirm`, `input`, `editor`) | `orbit card list --task hello` |
+| `orbit exec` | Run a bounded command capturing `runs/<run_id>/{output.log,run.json}` | `orbit exec --task hello -- pytest` |
 
 ---
 
@@ -39,8 +40,8 @@ Run `orbit <command> --help` for full option details.
 
 | Command | Purpose |
 |---|---|
-| `orbit claim` | Acquire an exclusive resource claim (`--task`, `--session`, `--resource`, `--pid`, `--ttl`) |
-| `orbit release` | Release an active resource claim (`--claim <id> --by <session>`) |
+| `orbit claim` | Acquire an exclusive resource claim (`--task`, `--session`, `--resource`, `--pid`, `--ttl <secs>`) |
+| `orbit release` | Release an active resource claim (`--task <id> --session <session> --claim <claim_id>`) |
 | `orbit worktree` | Manage linked Git worktrees sharing one canonical `.orbit/` root |
 | `orbit index` / `orbit search` | Rebuild and query the disposable local-SSD SQLite cache (`~/.cache/orbit/index.sqlite`) |
 

@@ -10,7 +10,7 @@ A 5-minute walkthrough to go from zero to running **Orbit v0.3.1** — single-bi
 
 ```bash
 # 1. Install the SHA256SUMS-verified single binary (macOS / Linux):
-curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.1
 # Or: brew install orbit-harness/tap/orbit   |   cargo binstall orbit-cli
 
 # 2. Run the guided EN/ZH interactive installer (Language -> Profile/Skills -> Harnesses -> UI):
@@ -110,7 +110,9 @@ orbit mode --task startup_latency --by planner --execution always_on --acp-permi
 orbit daemon start --background --root .             # watch handoffs & stream to `orbit tui` Live tab
 ```
 
-See the full [ACP Always-On Guide](docs/guides/acp-always-on.md).
+> **Current constraint:** ACP wakes run headless in the background and stream to `orbit tui` Tab `2` (`Live`) for monitoring and `[PERM]` approvals. When you want a direct interactive conversation with that agent after an ACP wake completes, re-enter its own session (e.g. `agy --resume <session_id>` or `pi --session <id>`).
+
+See the full [ACP Always-On Guide](docs/guides/acp-always-on.md) and [Configuration Files](docs/reference/configuration.md).
 
 ---
 

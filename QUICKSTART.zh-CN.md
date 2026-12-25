@@ -10,7 +10,7 @@
 
 ```bash
 # 1. 安装单二进制 orbit CLI（macOS / Linux，自动校验 SHA256SUMS）：
-curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.1
 # 或：brew install orbit-harness/tap/orbit   |   cargo binstall orbit-cli
 
 # 2. 运行交互式中英文安装向导（语言选择 -> 档位/多选技能 -> 自动探测 Harness -> UI 模式）：
@@ -110,7 +110,9 @@ orbit mode --task startup_latency --by planner --execution always_on --acp-permi
 orbit daemon start --background --root .             # 后台守护进程：驱动唤醒并实时推流到 Live 标签
 ```
 
-完整配置见 [ACP Always-On 指南](docs/guides/acp-always-on.md)。
+> **当前限制说明：** ACP 唤醒在后台无头执行，并将过程实时推送到 `orbit tui` 的 `2 实时` 标签供查看与 `[PERM]` 审批；当你需要与该 Agent 进行直接交互对话时，请重新进入该 Agent 自身会话（例如 `agy --resume <session_id>` 或 `pi --session <id>`）。
+
+完整配置见 [ACP Always-On 指南](docs/guides/acp-always-on.md) 与 [配置文件说明](docs/reference/configuration.md)。
 
 ---
 

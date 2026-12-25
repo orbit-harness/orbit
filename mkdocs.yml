@@ -39,6 +39,35 @@ theme:
 
 plugins:
   - search
+  - i18n:
+      docs_structure: suffix
+      fallback_to_default: true
+      reconfigure_material: true
+      reconfigure_search: true
+      languages:
+        - locale: en
+          default: true
+          name: English
+          build: true
+        - locale: zh
+          name: 简体中文
+          build: true
+          nav_translations:
+            Home: 首页
+            Getting Started: 快速开始
+            First Task: 第一个任务
+            Install Details: 安装与初始化
+            Cowork (Multi-Agent): 多 Agent 协同（Cowork）
+            Guides: 使用指南
+            Use Cases & Recipes: 典型用例
+            Terminal Cockpit (orbit tui): 终端驾驶舱（orbit tui）
+            ACP Always-On Wake-Ups: ACP Always-On 自动唤醒
+            Skills Kit (7 Skills): 技能集（7 个技能）
+            Reference: 参考手册
+            CLI Reference: CLI 命令参考
+            Configuration Files: 配置文件说明
+            Supported Harnesses: 支持的 Harness
+            Trust & Security: 信任与安全
 
 markdown_extensions:
   - admonition
@@ -58,8 +87,9 @@ markdown_extensions:
 nav:
   - Home: index.md
   - Getting Started:
-      - Install & Setup: getting-started/install.md
-      - Quick Start: getting-started/quickstart.md
+      - First Task: getting-started/first-task.md
+      - Install Details: getting-started/install.md
+      - Cowork (Multi-Agent): getting-started/cowork.md
   - Guides:
       - Use Cases & Recipes: guides/use-cases.md
       - Terminal Cockpit (orbit tui): guides/tui.md
@@ -67,5 +97,6 @@ nav:
       - Skills Kit (7 Skills): guides/skills.md
   - Reference:
       - CLI Reference: reference/cli.md
+      - Configuration Files: reference/configuration.md
       - Supported Harnesses: reference/harnesses.md
       - Trust & Security: reference/security.md

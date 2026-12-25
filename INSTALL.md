@@ -13,7 +13,7 @@ For the single-binary Rust `orbit` CLI (bundling native 4-tab `orbit tui`, embed
 
 ```bash
 # 1. Install the binary (all channels verify SHA256SUMS before writing):
-curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.1
 # Windows PowerShell: irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
 # Or: brew install orbit-harness/tap/orbit  |  cargo binstall orbit-cli
 
@@ -36,7 +36,7 @@ orbit daemon start --background --root .
 orbit update --dry-run && orbit update --apply
 ```
 
-See the full [Install & Setup Guide](docs/getting-started/install.md) and [ACP Always-On Guide](docs/guides/acp-always-on.md).
+See the full [Install & Setup Guide](docs/getting-started/install.md), [Configuration Files](docs/reference/configuration.md), and [ACP Always-On Guide](docs/guides/acp-always-on.md).
 
 > **Trust boundary (`~/.config/orbit/trust.json`):** `orbit init` never auto-trusts a repo. Passive reads and `manual` handoffs work immediately; `always-on` wake and `.orbit/hooks/*` require explicit `orbit trust add` (an **input-loading consent gate, not an OS kernel sandbox**; inspect offline with `orbit guide trust`).
 

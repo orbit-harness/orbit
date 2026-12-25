@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 240" width="820" height="240" role="img" aria-label="Orbit TUI Files tab preview">
+  <defs>
+    <style>
+      .mono-sm { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 11px; }
+    </style>
+  </defs>
+  <rect x="0" y="0" width="820" height="240" rx="10" fill="#131822" stroke="#2a3444" stroke-width="1.5"/>
+  <rect x="0" y="0" width="820" height="32" rx="10" fill="#18202c"/>
+  <rect x="0" y="20" width="820" height="12" fill="#18202c"/>
+  <text x="16" y="21" class="mono-sm" fill="#94a3b8">orbit tui — Tab 3: Files (Folded Tree + Rendered Markdown)</text>
+  <text x="646" y="21" class="mono-sm" fill="#38bdf8" font-weight="700">Files</text>
+  <rect x="646" y="28" width="34" height="2" fill="#38bdf8"/>
+
+  <!-- Tree -->
+  <rect x="10" y="42" width="210" height="160" rx="5" fill="#161c28"/>
+  <text x="20" y="62" class="mono-sm" fill="#94a3b8">▸ crates/</text>
+  <text x="20" y="82" class="mono-sm" fill="#94a3b8">▾ docs/</text>
+  <rect x="16" y="90" width="198" height="22" rx="4" fill="#1e3a5f"/>
+  <text x="32" y="105" class="mono-sm" fill="#f8fafc">M  index.md</text>
+  <text x="20" y="128" class="mono-sm" fill="#94a3b8">▸ scripts/</text>
+  <text x="20" y="148" class="mono-sm" fill="#fbbf24">M  README.md</text>
+  <text x="20" y="168" class="mono-sm" fill="#34d399">?  mkdocs.yml</text>
+
+  <!-- Preview -->
+  <rect x="230" y="42" width="580" height="160" rx="5" fill="#161c28"/>
+  <rect x="230" y="42" width="3" height="160" fill="#38bdf8"/>
+  <text x="244" y="62" class="mono-sm" fill="#38bdf8" font-weight="700">docs/index.md  (rendered · press r for raw)</text>
+  <text x="244" y="88" class="mono-sm" fill="#f8fafc" font-weight="700"># Orbit — First 5 Steps</text>
+  <text x="244" y="112" class="mono-sm" fill="#cbd5e1">Run orbit init-task to create your first task, then open orbit tui</text>
+  <text x="244" y="132" class="mono-sm" fill="#cbd5e1">to inspect State, Role, and Next on the Board.</text>
+  <rect x="244" y="148" width="540" height="36" rx="4" fill="#111620"/>
+  <text x="256" y="170" class="mono-sm" fill="#34d399">orbit init-task --task hello --goal "one-line change" --by planner --mode solo</text>
+
+  <rect x="0" y="210" width="820" height="30" rx="8" fill="#18202c"/>
+  <text x="16" y="229" class="mono-sm" fill="#94a3b8">Files · folded by default</text>
+  <text x="456" y="229" class="mono-sm" fill="#64748b">f fuzzy find · F grep · r raw/rendered · V+h quote</text>
+</svg>

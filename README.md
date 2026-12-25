@@ -31,8 +31,8 @@ Coding agents already ship subagents, goals, and swarms—but those loops usuall
 Install the single-binary `orbit` CLI (bundles native `orbit tui`, optional `orbitd`, embedded skills/templates, and `SHA256SUMS` verification):
 
 ```bash
-# macOS / Linux (SHA256SUMS-verified):
-curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh
+# macOS / Linux (SHA256SUMS-verified; omit --version for auto-latest):
+curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.1
 # Windows PowerShell: irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
 # Homebrew / cargo-binstall / minimal headless build:
 brew install orbit-harness/tap/orbit
@@ -134,5 +134,5 @@ Remove only installed Orbit router blocks, skills, prompts, helper and workflow;
 
 ## Documentation & validation
 
-- **User Handbook:** [Docs Site](https://orbit-harness.github.io/orbit/) · [Quick Start](QUICKSTART.md) · [Use Cases](docs/guides/use-cases.md) · [TUI Guide](docs/guides/tui.md) · [ACP Always-On](docs/guides/acp-always-on.md) · [Skills Guide](docs/guides/skills.md) · [Worked Examples](examples/README.md) · [Roadmap](docs/rfcs/0002-orbit-v03-architecture-and-roadmap.md)
+- **User Handbook:** [Docs Site](https://orbit-harness.github.io/orbit/) · [Quick Start](QUICKSTART.md) · [Use Cases](docs/guides/use-cases.md) · [TUI Guide](docs/guides/tui.md) · [ACP Always-On](docs/guides/acp-always-on.md) · [Skills Guide](docs/guides/skills.md) · [Config Reference](docs/reference/configuration.md) · [Worked Examples](examples/README.md) · [Roadmap](docs/rfcs/0002-orbit-v03-architecture-and-roadmap.md)
 - **Run tests locally:** `cargo test --workspace` and `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v` ([tests/README.md](tests/README.md)). The optional [package.json](package.json) exports only `skills/` for Pi.

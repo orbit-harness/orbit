@@ -144,3 +144,14 @@ Stop the daemon cleanly anytime:
 ```bash
 orbit daemon stop --root .
 ```
+
+---
+
+## Current constraint: conversing with an ACP-waked agent
+
+!!! info "Monitor in `orbit tui` Live, converse directly in the agent's session"
+    When `orbitd` wakes a bound role via ACP (`session/load` or `session/resume`), that turn executes headless in the background and streams progress to **`orbit tui` Tab `2` (`Live`)**, where you can monitor thoughts/tools and approve `[PERM]` gates (`a` / `y` / `n`).
+
+    **`Live` is a monitoring and approval control plane, not an interactive chat prompt.** Whenever you want to hold a direct follow-up conversation with that agent after an ACP wake completes, **enter / resume the agent's own session** (for example `agy --resume <session_id>`, `pi --session <id>`, `claude --resume <id>`, or your harness UI). The ACP wake turn is persisted in that session's own history.
+
+For all ACP and daemon config keys, see [Configuration Files](../reference/configuration.md).

@@ -68,6 +68,7 @@ orbit tui
 - Read/edit/test commands inside the repo or linked worktree auto-approve under `workspace_auto`; sensitive operations (`git push`, destructive shell ops, external paths) raise an interactive `[PERM]` prompt in `orbit tui` (`a`/`y`/`n`).
 - When the Executor finishes and hands back to the Planner, `orbitd` wakes `planner/agy-acp` automatically.
 - Human check-ins reset `hop_count` to `0`, while runaway agent loops stop cleanly at `max_hops` (default `10`).
+- **Interactive follow-up:** To have a direct conversation with a role after an ACP wake completes, resume that agent's own session (e.g. `agy --resume <session_id>` or `pi --session <id>`).
 
 ---
 
@@ -76,9 +77,9 @@ orbit tui
 **Best when:** Two Executors run simultaneously on different slices or experiments on the same machine/cluster.
 
 1. Use **linked Git worktrees** (`orbit worktree add`) only when parallel edits touch overlapping files; all linked worktrees automatically share one canonical `.orbit/` root.
-2. Acquire exclusive resources before running jobs:
+2. Acquire exclusive resources before running jobs (`--ttl` is in seconds, e.g. `14400` = 4h):
    ```bash
-   orbit claim --task my_task --session executor/gpu-1 --resource gpu/0 --pid $$ --ttl 4h
+   orbit claim --task my_task --session executor/gpu-1 --resource gpu/0 --pid $$ --ttl 14400
    ```
 3. Check live occupancy and `[STALE?]` dead-PID/expired-TTL hints:
    ```bash
@@ -86,7 +87,7 @@ orbit tui
    ```
 4. Release claims cleanly when finished (or press `x` on a claim in `orbit tui`):
    ```bash
-   orbit release --claim <claim_id> --by executor/gpu-1
+   orbit release --task my_task --session executor/gpu-1 --claim <claim_id>
    ```
 
 ---

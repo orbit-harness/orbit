@@ -1,0 +1,129 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 490" width="960" height="490" role="img" aria-label="Orbit TUI Board annotated with Task, State, Role, and Next">
+  <defs>
+    <style>
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 13px; }
+      .mono-sm { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 11.5px; }
+      .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; font-size: 12.5px; font-weight: 600; }
+      .sans-sm { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; font-size: 11px; }
+    </style>
+  </defs>
+
+  <!-- Outer canvas -->
+  <rect x="0" y="0" width="960" height="490" rx="12" fill="#0d1117"/>
+
+  <!-- Terminal window frame -->
+  <rect x="24" y="54" width="700" height="398" rx="10" fill="#131822" stroke="#2a3444" stroke-width="1.5"/>
+
+  <!-- Window title dots + Top Tab Bar -->
+  <rect x="24" y="54" width="700" height="36" rx="10" fill="#18202c"/>
+  <rect x="24" y="78" width="700" height="12" fill="#18202c"/>
+  <circle cx="44" cy="72" r="5" fill="#f87171"/>
+  <circle cx="62" cy="72" r="5" fill="#fbbf24"/>
+  <circle cx="80" cy="72" r="5" fill="#34d399"/>
+  <text x="104" y="76" class="mono" fill="#94a3b8">orbit tui</text>
+
+  <!-- Tabs -->
+  <text x="430" y="76" class="mono" fill="#38bdf8" font-weight="700">Board</text>
+  <rect x="430" y="84" width="42" height="2.5" rx="1" fill="#38bdf8"/>
+  <text x="498" y="76" class="mono" fill="#64748b">Live</text>
+  <text x="556" y="76" class="mono" fill="#64748b">Files</text>
+  <text x="622" y="76" class="mono" fill="#64748b">Diff</text>
+
+  <!-- Left Rail -->
+  <rect x="34" y="100" width="210" height="310" rx="6" fill="#161c28"/>
+  <rect x="34" y="100" width="210" height="26" rx="4" fill="#1e2736"/>
+  <text x="44" y="117" class="mono-sm" fill="#94a3b8" font-weight="700">ACTIVE (1)</text>
+
+  <!-- Selected Task row (Callout 1 target) -->
+  <rect x="38" y="132" width="202" height="28" rx="5" fill="#1e3a5f" stroke="#38bdf8" stroke-width="1.5"/>
+  <circle cx="51" cy="146" r="4" fill="#34d399"/>
+  <text x="62" y="150" class="mono" fill="#f8fafc" font-weight="700">hello</text>
+  <text x="150" y="150" class="mono-sm" fill="#34d399">ready</text>
+
+  <text x="54" y="178" class="mono-sm" fill="#cbd5e1">  state.md</text>
+  <text x="54" y="198" class="mono-sm" fill="#64748b">  README.md</text>
+  <text x="54" y="218" class="mono-sm" fill="#64748b">▸ stages/ (0)</text>
+
+  <rect x="34" y="246" width="210" height="24" rx="4" fill="#1b2230"/>
+  <text x="44" y="262" class="mono-sm" fill="#64748b">CLOSED (0)</text>
+  <rect x="34" y="278" width="210" height="24" rx="4" fill="#1b2230"/>
+  <text x="44" y="294" class="mono-sm" fill="#64748b">CLAIMS (0)</text>
+
+  <!-- Main Board Pane -->
+  <rect x="254" y="100" width="460" height="310" rx="6" fill="#161c28"/>
+  <rect x="254" y="100" width="3" height="310" rx="1" fill="#38bdf8"/>
+
+  <!-- Heading -->
+  <text x="272" y="124" class="mono" fill="#f8fafc" font-weight="700"># Task: hello</text>
+  <text x="272" y="148" class="mono" fill="#38bdf8" font-weight="700">Current state</text>
+
+  <text x="272" y="172" class="mono-sm" fill="#94a3b8">• Goal:  </text>
+  <text x="340" y="172" class="mono-sm" fill="#e2e8f0">one-line change</text>
+
+  <!-- State row (Callout 2 target) -->
+  <rect x="266" y="182" width="436" height="24" rx="4" fill="#142b29" stroke="#34d399" stroke-width="1.3"/>
+  <text x="272" y="198" class="mono-sm" fill="#94a3b8">• State: </text>
+  <text x="340" y="198" class="mono-sm" fill="#34d399" font-weight="700">● ready</text>
+  <text x="432" y="198" class="mono-sm" fill="#64748b">Mode: solo · manual</text>
+
+  <!-- Next row (Callout 4 target) -->
+  <rect x="266" y="212" width="436" height="24" rx="4" fill="#2c2416" stroke="#fbbf24" stroke-width="1.3"/>
+  <text x="272" y="228" class="mono-sm" fill="#94a3b8">• Next:  </text>
+  <text x="340" y="228" class="mono-sm" fill="#fbbf24" font-weight="700">Planner: make one-line change &amp; verify</text>
+
+  <text x="272" y="256" class="mono-sm" fill="#94a3b8">• Planner: </text>
+  <text x="352" y="256" class="mono-sm" fill="#e2e8f0">planner</text>
+
+  <!-- Role Seat Roster (Callout 3 target) -->
+  <rect x="266" y="276" width="436" height="72" rx="5" fill="#1e1b33" stroke="#a78bfa" stroke-width="1.3"/>
+  <text x="276" y="295" class="mono-sm" fill="#a78bfa" font-weight="700">Role Seat Roster</text>
+  <text x="276" y="317" class="mono-sm" fill="#e2e8f0">planner</text>
+  <text x="360" y="317" class="mono-sm" fill="#34d399">● bound</text>
+  <text x="448" y="317" class="mono-sm" fill="#94a3b8">idle · manual</text>
+  <text x="276" y="337" class="mono-sm" fill="#64748b">executor</text>
+  <text x="360" y="337" class="mono-sm" fill="#64748b">○ unassigned (optional for solo)</text>
+
+  <!-- Handoffs preview -->
+  <text x="272" y="372" class="mono-sm" fill="#38bdf8" font-weight="700">Handoffs</text>
+  <text x="272" y="392" class="mono-sm" fill="#94a3b8">• 2026-12-26 planner — Initialized task hello</text>
+
+  <!-- Bottom Status Bar -->
+  <rect x="24" y="420" width="700" height="32" rx="8" fill="#18202c"/>
+  <circle cx="42" cy="436" r="4" fill="#34d399"/>
+  <text x="53" y="440" class="mono-sm" fill="#34d399">ready</text>
+  <text x="100" y="440" class="mono-sm" fill="#64748b">· CAS OK · v5</text>
+  <text x="442" y="440" class="mono-sm" fill="#64748b">1-4 tabs · h handoff · ? help · q quit</text>
+
+  <!-- Callout 1: TASK (Top Left) -->
+  <rect x="24" y="10" width="220" height="34" rx="7" fill="#0f2942" stroke="#38bdf8" stroke-width="1.5"/>
+  <circle cx="42" cy="27" r="10" fill="#38bdf8"/>
+  <text x="38.5" y="31" class="sans" fill="#0d1117">1</text>
+  <text x="60" y="24" class="sans" fill="#e0f2fe">Task</text>
+  <text x="60" y="38" class="sans-sm" fill="#93c5fd">Your active unit (.orbit/tasks/hello/)</text>
+  <path d="M 134 44 L 134 132" stroke="#38bdf8" stroke-width="1.5" stroke-dasharray="4 3" fill="none"/>
+
+  <!-- Callout 2: STATE (Right panel #1) -->
+  <rect x="744" y="156" width="196" height="58" rx="8" fill="#0f2a27" stroke="#34d399" stroke-width="1.5"/>
+  <circle cx="764" cy="176" r="10" fill="#34d399"/>
+  <text x="760.5" y="180" class="sans" fill="#0d1117">2</text>
+  <text x="782" y="180" class="sans" fill="#d1fae5">State</text>
+  <text x="758" y="200" class="sans-sm" fill="#a7f3d0">ready / running / review / done</text>
+  <path d="M 702 194 L 744 185" stroke="#34d399" stroke-width="1.5" fill="none"/>
+
+  <!-- Callout 4: NEXT (Right panel #2) -->
+  <rect x="744" y="228" width="196" height="58" rx="8" fill="#2c2212" stroke="#fbbf24" stroke-width="1.5"/>
+  <circle cx="764" cy="248" r="10" fill="#fbbf24"/>
+  <text x="760.5" y="252" class="sans" fill="#0d1117">3</text>
+  <text x="782" y="252" class="sans" fill="#fef3c7">Next</text>
+  <text x="758" y="272" class="sans-sm" fill="#fde68a">Who acts next &amp; exact action</text>
+  <path d="M 702 224 L 744 252" stroke="#fbbf24" stroke-width="1.5" fill="none"/>
+
+  <!-- Callout 3: ROLE (Right panel #3) -->
+  <rect x="744" y="300" width="196" height="66" rx="8" fill="#201938" stroke="#a78bfa" stroke-width="1.5"/>
+  <circle cx="764" cy="320" r="10" fill="#a78bfa"/>
+  <text x="760.5" y="324" class="sans" fill="#0d1117">4</text>
+  <text x="782" y="324" class="sans" fill="#ede9fe">Role</text>
+  <text x="758" y="344" class="sans-sm" fill="#ddd6fe">Live planner / executor seats</text>
+  <text x="758" y="358" class="sans-sm" fill="#c4b5fd">(working vs idle synced live)</text>
+  <path d="M 702 316 L 744 330" stroke="#a78bfa" stroke-width="1.5" fill="none"/>
+</svg>

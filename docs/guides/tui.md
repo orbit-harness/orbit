@@ -23,7 +23,9 @@ ORBIT_LANG=zh orbit tui          # Chinese UI chrome (or set permanently via `or
 | **ASCII fallback** | `--ascii` | `ORBIT_ASCII=1` | auto-enabled on non-UTF-8 terminals |
 | **UI language** | — *(set via `orbit install --lang`)* | `ORBIT_LANG=en\|zh` | `"language": "en" \| "zh"` |
 | **Live `[THOUGHT]` visibility** | `v` key inside Live tab | — | `orbit acp config --live-thoughts on\|off` |
-| **Live history cap** | — | — | `orbit acp config --live-history 500` |
+| **Live history cap** | — | `ORBIT_LIVE_HISTORY_LINES` | `orbit acp config --live-history 500` |
+
+See [Configuration Files](../reference/configuration.md) for all `~/.config/orbit/` and `.orbit/` config files and precedence rules.
 
 !!! note "Bilingual UI preserves protocol safety"
     When `language == "zh"` (or `ORBIT_LANG=zh`), tab labels (`看板` / `实时` / `文件` / `差异`), rail headers (`进行中` / `已关闭` / `资源占用`), stage badges (`已完成`), and roster headings localize cleanly, while machine-parsed keys in `state.md` remain English so mixed-language agents stay 100% interoperable.
@@ -36,6 +38,8 @@ Switch tabs anytime with **`1`**, **`2`**, **`3`**, **`4`** (or click the top ta
 
 ### `1` Board — Shared Task Truth & Control Plane
 
+![Orbit TUI Board annotated with Task, State, Role, and Next](../assets/tui-board-annotated.svg)
+
 - **Left Rail:**
   - `ACTIVE` and `CLOSED` (`c` to toggle) task trees plus `CLAIMS` (`C` to toggle).
   - Expand a task to browse `state.md`, `stages/` (with right-aligned live completion badges: `done` for finished stages, `k/n` for in-progress stages), `assets/`, and `README.md`.
@@ -47,6 +51,8 @@ Switch tabs anytime with **`1`**, **`2`**, **`3`**, **`4`** (or click the top ta
   - Press **`l`** to split a live auto-tailing `runs/*.log` viewer at the bottom.
 
 ### `2` Live — Real-Time ACP Execution Stream
+
+![Orbit TUI Live tab preview](../assets/tui-live-preview.svg)
 
 When any ACP role is running, a live dot indicator appears on the `Live` tab without stealing focus.
 
@@ -61,14 +67,19 @@ When any ACP role is running, a live dot indicator appears on the `Live` tab wit
   - Verb-peeled 1-line tool rows (`▸ ✓ Read ...`, `▸ ✓ $ ...`) with consecutive completed tool grouping (`▸ ✓ Ran 3 commands · Read 2 files`); press **`t`** to fold/unfold tool details or `Enter` on a single group.
   - Auto-scrolls by default; scrolling up pauses with a `↓ N new` badge; press **`End`** or **`f`** to jump back to live tail.
   - **Inline `[PERM]` approvals:** when an ACP agent hits a permission gate, an orange `⚠ Permission required` card renders right in the transcript—press **`a`** (choose option), **`y`** (allow once), or **`n`** (cancel).
+  - **Interactive follow-up:** `Live` streams headless ACP turns for observation and `[PERM]` approval; to chat directly with the agent after an ACP wake, re-enter its session (e.g. `agy --resume <id>`, `pi --session <id>`).
 
 ### `3` Files — Workspace Explorer & Rendered Markdown
+
+![Orbit TUI Files tab preview](../assets/tui-files-preview.svg)
 
 - Default-folded, Git-status-badged workspace file tree on the left (keeps attention clean on large repos).
 - Rendered Markdown preview with `syntect` syntax highlighting for code files; press **`r`** to toggle raw source vs. rendered Markdown.
 - Press **`f`** for fuzzy file finder, **`F`** for live workspace grep, and **`V` → select lines → `h`** to quote exact line ranges directly into a handoff modal.
 
 ### `4` Diff — Side-by-Side 6-Layer Git Audit
+
+![Orbit TUI Diff tab preview](../assets/tui-diff-preview.svg)
 
 - Side-by-Side diff by default on wide terminals (`>=88` cols; press **`v`** to toggle unified vs. side-by-side).
 - **Clickable 6-layer diff bar** at the top: `Unstaged` · `Staged` · `Local` · `Unpushed` · `Branch` · `History` (`g` cycles layers; `H` opens commit history picker).

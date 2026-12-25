@@ -10,9 +10,10 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand, ValueEnum};
 use orbit_core::bundle::{EMBEDDED_SKILLS, SUPPORTED_HARNESSES, skills_for_profile};
 use orbit_core::install::{
-    InitRepoRequest, InstallGlobalRequest, OrbitGlobalPaths, UpdateGlobalRequest, detect_harnesses,
-    init_repo, install_global, normalize_harnesses, normalize_skills, resolve_acp_profile,
-    resolve_all_acp_profiles, resolve_configured_acp_harnesses, resolve_live_display_config,
+    InitRepoReport, InitRepoRequest, InstallGlobalReport, InstallGlobalRequest, OrbitGlobalPaths,
+    UpdateGlobalRequest, detect_harnesses, init_repo, install_global, normalize_harnesses,
+    normalize_skills, resolve_acp_profile, resolve_all_acp_profiles,
+    resolve_configured_acp_harnesses, resolve_live_display_config, resolve_ui_language,
     save_acp_harnesses, save_acp_profile, save_live_display_config, update_global,
 };
 use orbit_core::storage::{
@@ -69,7 +70,7 @@ struct Cli {
     timeout: Option<f64>,
 
     #[command(subcommand)]
-    command: Commands,
+    command: Option<Commands>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -466,8 +467,9 @@ enum Commands {
         /// Preview install actions without modifying any files
         #[arg(long)]
         dry_run: bool,
-        #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
-        format: OutputFormat,
+        /// Output format (defaults to human-readable text on interactive terminals, json when piped)
+        #[arg(long, value_enum)]
+        format: Option<OutputFormat>,
     },
     /// 1-second per-repo Orbit data-root init (worktree & non-Git aware, optional --vendor fallback)
     Init {
@@ -486,8 +488,9 @@ enum Commands {
         /// Preview init actions without modifying files
         #[arg(long)]
         dry_run: bool,
-        #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
-        format: OutputFormat,
+        /// Output format (defaults to human-readable text on interactive terminals, json when piped)
+        #[arg(long, value_enum)]
+        format: Option<OutputFormat>,
     },
     /// Verify SHA256SUMS and update global Orbit binary + skills once for all repos
     Update {
@@ -941,10 +944,303 @@ fn print_json<T: serde::Serialize>(val: &T) -> Result<(), OrbitError> {
     Ok(())
 }
 
+fn path_env_contains_dir(dir: &Path) -> bool {
+    let Some(raw) = std::env::var_os("PATH") else {
+        return false;
+    };
+    let target = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    std::env::split_paths(&raw).any(|entry| {
+        entry == dir
+            || fs::canonicalize(&entry)
+                .map(|p| p == target)
+                .unwrap_or(false)
+    })
+}
+
+fn find_initialized_orbit_root(explicit_root: Option<&Path>) -> Option<PathBuf> {
+    let candidate = resolve_root(explicit_root, None).ok()?;
+    if candidate.join("ORBIT.md").is_file() || candidate.join(".orbit").is_dir() {
+        Some(candidate)
+    } else {
+        None
+    }
+}
+
+fn print_bare_orbit_overview(explicit_root: Option<&Path>) {
+    let orbit_root = find_initialized_orbit_root(explicit_root);
+    let is_zh = resolve_ui_language(orbit_root.as_deref()) == "zh";
+    let version = env!("CARGO_PKG_VERSION");
+    let global_paths = OrbitGlobalPaths::resolve(None);
+    let global_installed = global_paths.settings_file.is_file();
+
+    if let Some(root) = orbit_root {
+        let active_tasks = read_global_status(&root, false, false)
+            .map(|s| s.tasks.len())
+            .unwrap_or(0);
+        #[cfg(feature = "daemon")]
+        let daemon_live = orbitd::daemon_status(&root)
+            .map(|s| s.running)
+            .unwrap_or(false);
+        #[cfg(not(feature = "daemon"))]
+        let daemon_live = false;
+
+        if is_zh {
+            println!("Orbit v{version} — 本地优先多 Agent 共享任务板");
+            println!("  当前仓库：{}", root.display());
+            println!(
+                "  活跃任务：{active_tasks} · 守护进程 orbitd：{}",
+                if daemon_live {
+                    "运行中"
+                } else {
+                    "未启动"
+                }
+            );
+            println!();
+            println!("常用命令：");
+            println!(
+                "  orbit tui                     打开 4 标签终端驾驶舱（看板 / 实时 / 文件 / 差异）"
+            );
+            println!("  orbit status --format text    查看当前任务状态与资源锁");
+            println!("  orbit doctor --format text    只读健康体检");
+            println!("  orbit acp doctor --format text  探测已配置的 ACP v1 适配器（零 Token）");
+            println!("  orbit --help                  查看全部子命令");
+            println!();
+            println!(
+                "配置文件：{}（全局）· {}/.orbit/settings.json（仓库覆盖）",
+                global_paths.settings_file.display(),
+                root.display()
+            );
+        } else {
+            println!("Orbit v{version} — local-first multi-agent shared task board");
+            println!("  Workspace: {}", root.display());
+            println!(
+                "  Active tasks: {active_tasks} · daemon (orbitd): {}",
+                if daemon_live { "running" } else { "stopped" }
+            );
+            println!();
+            println!("Quick commands:");
+            println!(
+                "  orbit tui                       Open the 4-tab terminal cockpit (Board / Live / Files / Diff)"
+            );
+            println!("  orbit status --format text      View active tasks and resource claims");
+            println!("  orbit doctor --format text      Run read-only workspace health check");
+            println!(
+                "  orbit acp doctor --format text  Probe configured ACP v1 adapters (zero LLM spend)"
+            );
+            println!("  orbit --help                    Show all commands");
+            println!();
+            println!(
+                "Config: {} (global) · {}/.orbit/settings.json (repo override)",
+                global_paths.settings_file.display(),
+                root.display()
+            );
+        }
+    } else if is_zh {
+        println!("Orbit v{version} — 本地优先多 Agent 共享任务板");
+        println!("  当前目录未检测到 Orbit 仓库（缺少 ORBIT.md 或 .orbit/）。");
+        if global_installed {
+            println!(
+                "  全局配置：{}（已就绪）",
+                global_paths.settings_file.display()
+            );
+        } else {
+            println!("  提示：尚未完成全局安装，请先运行 `orbit install --global`。");
+        }
+        println!();
+        println!("快速开始：");
+        println!("  orbit install --global          交互式引导安装（语言、技能、Harness、TUI）");
+        println!("  orbit init                      在当前代码仓库 1 秒初始化 Orbit");
+        println!(
+            "  orbit tui                       打开 4 标签终端驾驶舱（看板 / 实时 / 文件 / 差异）"
+        );
+        println!("  orbit acp doctor --format text  探测本地 ACP v1 Agent 适配器");
+        println!("  orbit --help                    查看全部子命令");
+        println!();
+        println!("文档：https://orbit-harness.github.io/orbit/");
+    } else {
+        println!("Orbit v{version} — local-first multi-agent shared task board");
+        println!(
+            "  No Orbit workspace found in the current directory (missing ORBIT.md / .orbit/)."
+        );
+        if global_installed {
+            println!(
+                "  Global config: {} (ready)",
+                global_paths.settings_file.display()
+            );
+        } else {
+            println!("  Tip: global setup not found yet — run `orbit install --global` first.");
+        }
+        println!();
+        println!("Get started:");
+        println!(
+            "  orbit install --global          Guided setup (language, skills, harnesses, TUI)"
+        );
+        println!(
+            "  orbit init                      Initialize Orbit in the current repository (~1s)"
+        );
+        println!(
+            "  orbit tui                       Open the 4-tab terminal cockpit (Board / Live / Files / Diff)"
+        );
+        println!(
+            "  orbit acp doctor --format text  Probe configured ACP v1 adapters (zero LLM spend)"
+        );
+        println!("  orbit --help                    Show all commands");
+        println!();
+        println!("Docs: https://orbit-harness.github.io/orbit/");
+    }
+}
+
+fn print_install_text_report(report: &InstallGlobalReport) {
+    let is_zh = report.language.as_deref() == Some("zh");
+    let bin_parent = Path::new(&report.binary_path).parent();
+    let in_path = bin_parent.map(path_env_contains_dir).unwrap_or(true);
+    let settings_path = Path::new(&report.config_dir).join("settings.json");
+
+    if is_zh {
+        println!(
+            "✓ Orbit 全局安装{}（v{}）",
+            if report.dry_run { "预演" } else { "完成" },
+            env!("CARGO_PKG_VERSION")
+        );
+        println!("  二进制：  {}", report.binary_path);
+        println!("  配置文件：{}", settings_path.display());
+        println!("  目标工具：{}", report.harnesses.join(", "));
+        println!("  已装技能：{}", report.skills.join(", "));
+        println!(
+            "  已启模块：tui_popup={} · global_router={} · local_index={}",
+            report.enable_tui_popup, report.enable_global_router, report.enable_local_index
+        );
+        if let Some(snippet) = &report.tmux_popup_snippet {
+            println!("  tmux 配置：{snippet}");
+        }
+        if !in_path && let Some(dir) = bin_parent {
+            println!();
+            println!("提示：{} 暂不在 PATH 中，可执行：", dir.display());
+            println!("  export PATH=\"{}:$PATH\"", dir.display());
+        }
+        println!();
+        println!("快速上手指南：");
+        println!("  1. 进入你的代码仓库并初始化：   cd <your-repo> && orbit init");
+        println!("  2. 打开 4 标签终端驾驶舱：      orbit tui");
+        println!("  3. 在 Agent 中重载技能并开新会话（Antigravity: /skills reload · Pi: /reload）");
+        println!(
+            "  4. 如需 ACP 自动唤醒：          orbit acp doctor --format text && orbit trust add --root ."
+        );
+        println!();
+        println!("文档与配置说明：https://orbit-harness.github.io/orbit/");
+    } else {
+        println!(
+            "✓ Orbit global install {} (v{})",
+            if report.dry_run {
+                "preview"
+            } else {
+                "complete"
+            },
+            env!("CARGO_PKG_VERSION")
+        );
+        println!("  Binary:    {}", report.binary_path);
+        println!("  Config:    {}", settings_path.display());
+        println!("  Harnesses: {}", report.harnesses.join(", "));
+        println!("  Skills:    {}", report.skills.join(", "));
+        println!(
+            "  Modules:   tui_popup={} · global_router={} · local_index={}",
+            report.enable_tui_popup, report.enable_global_router, report.enable_local_index
+        );
+        if let Some(snippet) = &report.tmux_popup_snippet {
+            println!("  tmux snippet: {snippet}");
+        }
+        if !in_path && let Some(dir) = bin_parent {
+            println!();
+            println!(
+                "Note: {} is not on your PATH yet. Add it with:",
+                dir.display()
+            );
+            println!("  export PATH=\"{}:$PATH\"", dir.display());
+        }
+        println!();
+        println!("Quick start:");
+        println!("  1. Initialize a repository (~1s):   cd <your-repo> && orbit init");
+        println!("  2. Launch the 4-tab TUI cockpit:    orbit tui");
+        println!(
+            "  3. Reload skills & open a fresh agent chat (Antigravity: /skills reload · Pi: /reload)"
+        );
+        println!(
+            "  4. Optional ACP always-on wake:     orbit acp doctor --format text && orbit trust add --root ."
+        );
+        println!();
+        println!("Docs & config reference: https://orbit-harness.github.io/orbit/");
+    }
+}
+
+fn print_init_text_report(report: &InitRepoReport, is_zh: bool) {
+    let global_settings = OrbitGlobalPaths::resolve(None).settings_file;
+    if is_zh {
+        println!(
+            "✓ Orbit 仓库初始化{}",
+            if report.dry_run { "预演" } else { "完成" }
+        );
+        println!("  仓库根目录：{}", report.canonical_root);
+        println!(
+            "  环境信息：  git={} · worktree={} · vendor={}",
+            report.is_git_repo, report.is_linked_worktree, report.vendored
+        );
+        println!("  目标工具：  {}", report.harnesses.join(", "));
+        if !report.created_or_updated.is_empty() {
+            println!("  已写入文件：{}", report.created_or_updated.join(", "));
+        }
+        println!();
+        println!("下一步：");
+        println!("  1. 打开终端驾驶舱查看任务板：  orbit tui");
+        println!("  2. 新开 Agent 会话并开始任务： /task <id> planner  或直接创建 solo 任务");
+        println!(
+            "  3. 可选开启 ACP always-on：    orbit trust add --root . && orbit daemon start --background"
+        );
+        println!(
+            "  配置位置：{}（全局）· {}/.orbit/settings.json（仓库级覆盖）",
+            global_settings.display(),
+            report.canonical_root
+        );
+    } else {
+        println!(
+            "✓ Orbit workspace {} ({})",
+            if report.dry_run {
+                "init preview"
+            } else {
+                "initialized"
+            },
+            report.canonical_root
+        );
+        println!(
+            "  Environment: git={} · worktree={} · vendor={}",
+            report.is_git_repo, report.is_linked_worktree, report.vendored
+        );
+        println!("  Harnesses:   {}", report.harnesses.join(", "));
+        if !report.created_or_updated.is_empty() {
+            println!("  Files:       {}", report.created_or_updated.join(", "));
+        }
+        println!();
+        println!("Next steps:");
+        println!("  1. Open the 4-tab TUI cockpit:  orbit tui");
+        println!("  2. Start a fresh agent chat:    /task <id> planner  (or start a solo task)");
+        println!(
+            "  3. Optional ACP always-on:      orbit trust add --root . && orbit daemon start --background"
+        );
+        println!(
+            "  Config files: {} (global) · {}/.orbit/settings.json (repo override)",
+            global_settings.display(),
+            report.canonical_root
+        );
+    }
+}
+
 fn run(cli: Cli) -> Result<i32, OrbitError> {
     let acp_timeout = cli.timeout.unwrap_or(12.0);
     let lock_timeout = cli.timeout.unwrap_or(2.0);
-    match cli.command {
+    let Some(command) = cli.command else {
+        print_bare_orbit_overview(cli.root.as_deref());
+        return Ok(0);
+    };
+    match command {
         Commands::Guide { topic } => {
             match topic {
                 None => {
@@ -2139,7 +2435,8 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                 && skills.is_empty()
                 && io::stdin().is_terminal()
                 && io::stdout().is_terminal();
-            if interactive || auto_interactive {
+            let used_interactive = interactive || auto_interactive;
+            if used_interactive {
                 let use_tty_wizard = io::stdin().is_terminal() && io::stderr().is_terminal();
                 #[cfg(feature = "tui")]
                 if use_tty_wizard {
@@ -2211,49 +2508,16 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                 orbit_version: env!("CARGO_PKG_VERSION").to_string(),
                 dry_run: effective_dry_run,
             })?;
-            match format {
-                OutputFormat::Json => print_json(&report)?,
-                OutputFormat::Text => {
-                    if report.language.as_deref() == Some("zh") {
-                        println!(
-                            "Orbit 全局安装（{}）：binary={}",
-                            if report.dry_run {
-                                "预演"
-                            } else {
-                                "已完成"
-                            },
-                            report.binary_path
-                        );
-                        println!("  目标工具：{}", report.harnesses.join(", "));
-                        println!("  已选技能：{}", report.skills.join(", "));
-                        println!(
-                            "  已启用模块：tui_popup={} global_router={} local_index={}",
-                            report.enable_tui_popup,
-                            report.enable_global_router,
-                            report.enable_local_index
-                        );
-                        if let Some(snippet) = &report.tmux_popup_snippet {
-                            println!("  tmux 弹窗配置：{snippet}");
-                        }
-                    } else {
-                        println!(
-                            "Orbit global install ({}): binary={}",
-                            if report.dry_run { "dry-run" } else { "applied" },
-                            report.binary_path
-                        );
-                        println!("  harnesses: {}", report.harnesses.join(", "));
-                        println!("  skills: {}", report.skills.join(", "));
-                        println!(
-                            "  modules: tui_popup={} global_router={} local_index={}",
-                            report.enable_tui_popup,
-                            report.enable_global_router,
-                            report.enable_local_index
-                        );
-                        if let Some(snippet) = &report.tmux_popup_snippet {
-                            println!("  tmux snippet: {snippet}");
-                        }
-                    }
+            let effective_format = format.unwrap_or_else(|| {
+                if io::stdout().is_terminal() {
+                    OutputFormat::Text
+                } else {
+                    OutputFormat::Json
                 }
+            });
+            match effective_format {
+                OutputFormat::Json => print_json(&report)?,
+                OutputFormat::Text => print_install_text_report(&report),
             }
             Ok(0)
         }
@@ -2278,19 +2542,19 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                 dry_run,
                 orbit_version: env!("CARGO_PKG_VERSION").to_string(),
             })?;
-            match format {
+            let effective_format = format.unwrap_or_else(|| {
+                if io::stdout().is_terminal() {
+                    OutputFormat::Text
+                } else {
+                    OutputFormat::Json
+                }
+            });
+            match effective_format {
                 OutputFormat::Json => print_json(&report)?,
                 OutputFormat::Text => {
-                    println!(
-                        "Orbit init ({}): root={} git={} worktree={} vendor={}",
-                        if report.dry_run { "dry-run" } else { "applied" },
-                        report.canonical_root,
-                        report.is_git_repo,
-                        report.is_linked_worktree,
-                        report.vendored
-                    );
-                    println!("  harnesses: {}", report.harnesses.join(", "));
-                    println!("  files: {}", report.created_or_updated.join(", "));
+                    let is_zh =
+                        resolve_ui_language(Some(Path::new(&report.canonical_root))) == "zh";
+                    print_init_text_report(&report, is_zh);
                 }
             }
             Ok(0)

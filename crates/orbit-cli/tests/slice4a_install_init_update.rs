@@ -1431,3 +1431,92 @@ fn scenario_05_update_dry_run_apply_changelog_delta_and_tampered_checksum_fail_c
         "tampered update must not mutate settings.json"
     );
 }
+
+#[test]
+fn scenario_06_bare_orbit_and_human_readable_install_init_guides() {
+    let area = TempArea::new("bare-orbit-guides");
+
+    // 1. Bare `orbit` in an empty non-Orbit directory prints concise getting-started guide (not 29-command clap dump).
+    let empty_dir = area.base.join("empty_home");
+    fs::create_dir_all(&empty_dir).expect("create empty dir");
+    let bare_empty = orbit_in(&area, &empty_dir, &[]);
+    assert_exit(&bare_empty, 0);
+    let empty_out = String::from_utf8_lossy(&bare_empty.stdout);
+    assert!(
+        empty_out.contains("No Orbit workspace found"),
+        "{empty_out}"
+    );
+    assert!(empty_out.contains("orbit install --global"), "{empty_out}");
+    assert!(empty_out.contains("orbit init"), "{empty_out}");
+    assert!(empty_out.contains("orbit --help"), "{empty_out}");
+    assert!(
+        !empty_out.contains("Usage: orbit [OPTIONS] <COMMAND>"),
+        "bare orbit must not dump raw clap usage wall: {empty_out}"
+    );
+
+    // 2. `orbit install --global --format text` prints readable summary + Quick start (EN and ZH).
+    let inst_en = orbit_in(
+        &area,
+        &area.home,
+        &[
+            "install",
+            "--global",
+            "--yes",
+            "--profile",
+            "full",
+            "--lang",
+            "en",
+            "--format",
+            "text",
+        ],
+    );
+    assert_exit(&inst_en, 0);
+    let inst_en_out = String::from_utf8_lossy(&inst_en.stdout);
+    assert!(
+        inst_en_out.contains("Orbit global install complete"),
+        "{inst_en_out}"
+    );
+    assert!(inst_en_out.contains("Quick start:"), "{inst_en_out}");
+    assert!(inst_en_out.contains("settings.json"), "{inst_en_out}");
+    assert!(inst_en_out.contains("orbit tui"), "{inst_en_out}");
+
+    let inst_zh = orbit_in(
+        &area,
+        &area.home,
+        &[
+            "install",
+            "--global",
+            "--yes",
+            "--profile",
+            "full",
+            "--lang",
+            "zh",
+            "--format",
+            "text",
+        ],
+    );
+    assert_exit(&inst_zh, 0);
+    let inst_zh_out = String::from_utf8_lossy(&inst_zh.stdout);
+    assert!(inst_zh_out.contains("Orbit 全局安装完成"), "{inst_zh_out}");
+    assert!(inst_zh_out.contains("快速上手指南："), "{inst_zh_out}");
+
+    // 3. `orbit init --format text` prints readable summary + Next steps (respecting saved ZH language).
+    let repo = area.base.join("demo_repo");
+    fs::create_dir_all(&repo).expect("create repo dir");
+    let init_zh = orbit_in(&area, &repo, &["init", "--format", "text"]);
+    assert_exit(&init_zh, 0);
+    let init_zh_out = String::from_utf8_lossy(&init_zh.stdout);
+    assert!(
+        init_zh_out.contains("Orbit 仓库初始化完成"),
+        "{init_zh_out}"
+    );
+    assert!(init_zh_out.contains("下一步："), "{init_zh_out}");
+    assert!(init_zh_out.contains("settings.json"), "{init_zh_out}");
+
+    // 4. Bare `orbit` inside initialized workspace prints workspace overview (ZH).
+    let bare_repo = orbit_in(&area, &repo, &[]);
+    assert_exit(&bare_repo, 0);
+    let bare_repo_out = String::from_utf8_lossy(&bare_repo.stdout);
+    assert!(bare_repo_out.contains("当前仓库："), "{bare_repo_out}");
+    assert!(bare_repo_out.contains("orbit tui"), "{bare_repo_out}");
+}

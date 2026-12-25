@@ -149,10 +149,22 @@ if [ -n "$SOURCE_DIR" ]; then
 else
   if [ "$VERSION" = "latest" ]; then
     command -v curl >/dev/null 2>&1 || { echo "error: curl is required to download releases" >&2; exit 2; }
-    VERSION="$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" \
-      | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
+    # Prefer the rate-limit-free GitHub /releases/latest redirect before falling back to the REST API.
+    EFFECTIVE_URL="$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/${REPO}/releases/latest" 2>/dev/null || true)"
+    case "$EFFECTIVE_URL" in
+      */releases/tag/*)
+        VERSION="${EFFECTIVE_URL##*/releases/tag/}"
+        ;;
+      *)
+        VERSION=""
+        ;;
+    esac
     if [ -z "$VERSION" ]; then
-      echo "error: could not resolve latest release tag for ${REPO}; pass --version <tag>" >&2
+      VERSION="$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" \
+        | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1 || true)"
+    fi
+    if [ -z "$VERSION" ]; then
+      echo "error: could not resolve latest release tag for ${REPO}; pass --version <tag> (e.g. --version v0.3.1)" >&2
       exit 2
     fi
   fi
@@ -218,10 +230,18 @@ mv -f "$STAGE_BIN" "$DEST_BIN"
 
 echo "Installed orbit (${TARGET}, sha256=${ACTUAL_SHA}) -> ${DEST_BIN}"
 
+case ":${PATH}:" in
+  *":${PREFIX}:"*) ;;
+  *)
+    echo "Note: ${PREFIX} is not in your PATH yet. Add it with:"
+    echo "  export PATH=\"${PREFIX}:\$PATH\""
+    ;;
+esac
+
 if [ "$NO_SETUP" -eq 0 ]; then
   if [ "$AUTO_YES" -eq 1 ]; then
-    "$DEST_BIN" install --global --yes
+    "$DEST_BIN" install --global --yes --format text
   else
-    echo "Next step: run '${DEST_BIN} install --global' to choose harnesses, skills, and TUI popup options."
+    echo "Next step: run '${DEST_BIN} install --global' to choose language, harnesses, skills, and TUI options."
   fi
 fi

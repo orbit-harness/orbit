@@ -9,6 +9,10 @@ All official channels verify `SHA256SUMS` before replacing the binary.
 === "macOS / Linux (curl)"
 
     ```bash
+    # Recommended (explicit release tag, avoids shared-IP API limits):
+    curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.1
+
+    # Or auto-resolve the latest release:
     curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh
     ```
 
@@ -80,21 +84,28 @@ orbit install --global --dry-run --skills bind-role,fork-task,task-cleaner,repor
 - Harness-native skills & `/task` prompts under `~/.agents/skills/`, `~/.claude/skills/`, `~/.pi/agent/{skills,prompts}/`.
 - Optional ~28-word conditional global router that activates **only** in repos containing `ORBIT.md`.
 
+For a complete breakdown of every global and per-repo config file (`settings.json`, `trust.json`, `sessions.json`, `acp-registry.json`), see [Configuration Files](../reference/configuration.md).
+
 ---
 
-## 3. Initialize a repository
+## 3. Initialize a repository (`orbit init`)
 
-Inside any Git repository (regular checkout, linked Git worktree, or non-Git folder):
+`orbit init` works in **any** directory — a regular Git repository, a linked Git worktree, or a plain non-Git folder:
 
 ```bash
 cd /path/to/your-repo
 orbit init
 ```
 
-- Creates `ORBIT.md` and `.orbit/` (canonical root across linked Git worktrees) in ~1 second.
-- Adds local exclusions so `.orbit/` and `ORBIT.md` stay untracked by default.
+*What `orbit init` does:*
+
+- Creates `ORBIT.md` (project index) and `.orbit/` (canonical task storage shared across linked Git worktrees) in ~1 second.
+- Adds local Git exclude rules when inside a Git repo so `.orbit/` and `ORBIT.md` stay untracked by default.
 - Pass `--vendor` if you also want standalone Python `.orbit/tools/coord.py` + `coord_lib/` bundled inside the repo.
-- Run `orbit doctor` anytime for a strictly read-only health check.
+- Run `orbit doctor --format text` anytime for a strictly read-only health check.
+
+!!! warning "Run `orbit init` before `orbit init-task` in non-Git folders"
+    If you run `orbit init-task` inside a plain empty directory (like `~/orbit-test`) before running `orbit init`, Orbit will stop with `not inside an Orbit workspace or Git worktree; run 'orbit init' in this directory first`. Run `orbit init` once in that folder and retry.
 
 !!! tip "Open a fresh agent session"
     After installing or updating skills/routers, reload your harness (**Pi:** `/reload` + `/trust`; **Antigravity:** `/skills reload`; **Codex / Claude Code:** start a new session) and open a **fresh session** for real project work.

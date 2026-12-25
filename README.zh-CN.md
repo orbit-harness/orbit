@@ -26,8 +26,8 @@
 安装单二进制 `orbit` CLI（内置原生 `orbit tui`、可选 `orbitd`、全部嵌入技能与模板，所有渠道均校验 `SHA256SUMS`）：
 
 ```bash
-# macOS / Linux（SHA256SUMS 校验）：
-curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh
+# macOS / Linux（SHA256SUMS 校验；省略 --version 则自动获取最新版）：
+curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.1
 # Windows PowerShell：irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
 # Homebrew / cargo-binstall / 极简无头源码编译：
 brew install orbit-harness/tap/orbit
@@ -131,5 +131,5 @@ Rust CLI 用户直接运行 `orbit update --dry-run && orbit update --apply`。�
 
 ## 文档与本地验证
 
-- **用户手册：** [在线文档](https://orbit-harness.github.io/orbit/) · [5 分钟快速上手](QUICKSTART.zh-CN.md) · [典型用例](docs/guides/use-cases.md) · [TUI 指南](docs/guides/tui.md) · [ACP Always-On](docs/guides/acp-always-on.md) · [技能详解](docs/guides/skills.md) · [实战示例](examples/README.md) · [演进路线图](docs/rfcs/0002-orbit-v03-architecture-and-roadmap.md)
+- **用户手册：** [在线文档](https://orbit-harness.github.io/orbit/) · [5 分钟快速上手](QUICKSTART.zh-CN.md) · [典型用例](docs/guides/use-cases.md) · [TUI 指南](docs/guides/tui.md) · [ACP Always-On](docs/guides/acp-always-on.md) · [技能详解](docs/guides/skills.md) · [配置文件说明](docs/reference/configuration.md) · [实战示例](examples/README.md) · [演进路线图](docs/rfcs/0002-orbit-v03-architecture-and-roadmap.md)
 - **本地运行测试：** `cargo test --workspace` 与 `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v`（详见 [tests/README.md](tests/README.md)）。可选 [package.json](package.json) 仅为 Pi 导出 `skills/`。
