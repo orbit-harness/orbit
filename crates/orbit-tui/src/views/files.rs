@@ -10,7 +10,8 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{List, ListItem, ListState, Paragraph, Wrap};
+use ratatui::widgets::{List, ListItem, ListState, Paragraph};
+use unicode_width::UnicodeWidthStr;
 
 use crate::app::{AppState, FocusPane};
 use crate::highlight;
@@ -50,6 +51,7 @@ pub struct FilesState {
     pub tree_scroll: usize,
     pub open_rel_path: Option<String>,
     pub open_content: String,
+    pub raw_markdown: bool,
     pub code_cursor: usize, // 0-based line index
     pub code_scroll: usize,
     pub visual_anchor: Option<usize>,
@@ -61,24 +63,37 @@ impl FilesState {
         self.workspace_dir = workspace_dir.clone();
         self.entries = collect_workspace_files(&workspace_dir);
         self.git_status = load_git_status(&workspace_dir);
-        self.collapsed_dirs.clear();
+        self.collapsed_dirs = collect_all_dirs(&self.entries);
         self.rebuild_tree_rows();
         self.tree_cursor = self.tree_cursor.min(self.entries.len().saturating_sub(1));
         if self.open_rel_path.is_none()
             && let Some(first) = self.entries.first().cloned()
         {
-            self.open_file(&first, 0);
+            let initial = self
+                .entries
+                .iter()
+                .find(|entry| !entry.contains('/'))
+                .cloned()
+                .unwrap_or(first);
+            self.open_file_with_expand(&initial, 0, false);
         } else if let Some(ref open) = self.open_rel_path.clone() {
             self.sync_tree_to_path(open);
         }
     }
 
     pub fn open_file(&mut self, rel_path: &str, line_idx: usize) {
+        self.open_file_with_expand(rel_path, line_idx, true);
+    }
+
+    fn open_file_with_expand(&mut self, rel_path: &str, line_idx: usize, expand: bool) {
         let full = self.workspace_dir.join(rel_path);
         self.open_rel_path = Some(rel_path.to_string());
         self.visual_anchor = None;
         if let Some(pos) = self.entries.iter().position(|e| e == rel_path) {
             self.tree_cursor = pos;
+        }
+        if expand && self.expand_ancestors(rel_path) {
+            self.rebuild_tree_rows();
         }
         self.sync_tree_to_path(rel_path);
 
@@ -191,6 +206,86 @@ impl FilesState {
         self.tree_selected_dir = Some(dir);
     }
 
+    pub fn expand_ancestors(&mut self, rel_path: &str) -> bool {
+        let parts: Vec<&str> = rel_path.split('/').filter(|p| !p.is_empty()).collect();
+        if parts.len() <= 1 {
+            return false;
+        }
+        let mut changed = false;
+        let mut prefix = String::new();
+        for part in &parts[..parts.len() - 1] {
+            if !prefix.is_empty() {
+                prefix.push('/');
+            }
+            prefix.push_str(part);
+            if self.collapsed_dirs.remove(&prefix) {
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    pub fn expand_all_dirs(&mut self) {
+        self.collapsed_dirs.clear();
+        self.rebuild_tree_rows();
+        if let Some(ref open) = self.open_rel_path.clone() {
+            self.sync_tree_to_path(open);
+        }
+    }
+
+    pub fn collapse_all_dirs(&mut self) {
+        self.collapsed_dirs = collect_all_dirs(&self.entries);
+        self.rebuild_tree_rows();
+    }
+
+    pub fn is_rendered_markdown(&self) -> bool {
+        let is_md = self
+            .open_rel_path
+            .as_deref()
+            .is_some_and(|rel| rel.to_ascii_lowercase().ends_with(".md"));
+        is_md && !self.raw_markdown
+    }
+
+    pub fn clamp_code_scroll(&mut self, wrap_lines: bool, content_width: usize, viewport_h: usize) {
+        let lines: Vec<&str> = self.open_content.lines().collect();
+        if lines.is_empty() {
+            self.code_scroll = 0;
+            self.code_cursor = 0;
+            return;
+        }
+        self.code_cursor = self.code_cursor.min(lines.len() - 1);
+        let viewport = viewport_h.max(1);
+        let counts: Vec<usize> = if !wrap_lines {
+            vec![1; lines.len()]
+        } else {
+            let text_width = content_width.saturating_sub(8).max(1);
+            lines
+                .iter()
+                .map(|line| {
+                    let w = UnicodeWidthStr::width(*line);
+                    if w == 0 { 1 } else { w.div_ceil(text_width) }
+                })
+                .collect()
+        };
+        let total: usize = counts.iter().sum();
+        let max_start = if total <= viewport {
+            0
+        } else {
+            let mut suffix = 0usize;
+            let mut best = 0usize;
+            for (idx, count) in counts.iter().enumerate().rev() {
+                suffix += *count;
+                if suffix >= viewport {
+                    best = idx;
+                }
+            }
+            best
+        };
+        if self.code_scroll > max_start {
+            self.code_scroll = max_start;
+        }
+    }
+
     pub fn effective_tree_scroll(&self, viewport_h: usize) -> usize {
         if viewport_h == 0 || self.tree_rows.is_empty() {
             return 0;
@@ -230,6 +325,26 @@ impl FilesState {
             Some(format!("{rel}:L{start}-L{end} — "))
         }
     }
+}
+
+/// Collect every directory path implied by the flat file entry list.
+pub fn collect_all_dirs(entries: &[String]) -> BTreeSet<String> {
+    let mut dirs = BTreeSet::new();
+    for entry in entries {
+        let parts: Vec<&str> = entry.split('/').filter(|p| !p.is_empty()).collect();
+        if parts.len() <= 1 {
+            continue;
+        }
+        let mut prefix = String::new();
+        for part in &parts[..parts.len() - 1] {
+            if !prefix.is_empty() {
+                prefix.push('/');
+            }
+            prefix.push_str(part);
+            dirs.insert(prefix.clone());
+        }
+    }
+    dirs
 }
 
 /// Load a path -> single-char git status map from `git status --porcelain`.
@@ -543,6 +658,20 @@ pub fn render(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
         return;
     };
     let code_focused = main_focused && state.files.focus_code;
+    let is_md = state
+        .files
+        .open_rel_path
+        .as_deref()
+        .is_some_and(|rel| rel.to_ascii_lowercase().ends_with(".md"));
+    let md_badge = if is_md {
+        if state.files.raw_markdown {
+            " · md:raw · r render"
+        } else {
+            " · md:rendered · r raw"
+        }
+    } else {
+        ""
+    };
     let title = match &state.files.open_rel_path {
         Some(rel) => {
             let vis = if let Some((_, a, b)) = state.files.selected_line_range()
@@ -552,7 +681,7 @@ pub fn render(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
             } else {
                 " · V visual · h quote · e edit".to_string()
             };
-            format!("{rel}{vis}")
+            format!("{rel}{md_badge}{vis}")
         }
         None => "Code Viewer · f to open file".to_string(),
     };
@@ -571,6 +700,69 @@ pub fn render(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
     let inner_h = content_area.height as usize;
     let is_notice = state.files.open_content.starts_with("Binary file (")
         || state.files.open_content.starts_with("Large file (");
+    let query = state.search_query_for(crate::app::SearchPane::Files);
+
+    if is_md && !state.files.raw_markdown && !is_notice {
+        let render_for_width = |width: usize| -> Vec<Line<'static>> {
+            let text = crate::markdown::render_markdown_cached(
+                &state.files.open_content,
+                width.max(1),
+                state.wrap_lines,
+                theme,
+                state.ascii,
+                highlight::is_ready(),
+            );
+            let mut logical: Vec<Line<'static>> = text.lines;
+            if let Some(q) = query {
+                for line in &mut logical {
+                    *line = crate::views::apply_search_highlight_line(line, Some(q), theme);
+                }
+            }
+            if state.wrap_lines {
+                let mut out = Vec::new();
+                for line in logical {
+                    for chunk in crate::views::wrap_styled_spans(&line.spans, width.max(1)) {
+                        out.push(Line::from(chunk));
+                    }
+                }
+                out
+            } else {
+                logical
+            }
+        };
+        let mut width = content_area.width.max(1) as usize;
+        let mut visual = render_for_width(width);
+        let reserve = visual.len() > inner_h && width > 1;
+        if reserve {
+            width -= 1;
+            visual = render_for_width(width);
+        }
+        let total = visual.len();
+        let start = state.files.code_scroll.min(total.saturating_sub(1));
+        let end = (start + inner_h).min(total);
+        let slice: Vec<Line<'static>> = if total == 0 {
+            vec![Line::styled(
+                "(empty file or no workspace files found)",
+                Style::default().fg(theme.muted),
+            )]
+        } else {
+            visual[start..end].to_vec()
+        };
+        frame.render_widget(
+            Paragraph::new(slice).style(theme.panel_style()),
+            content_area,
+        );
+        if let Some(sa) = search_area {
+            crate::views::render_search_bar(state, frame, sa, crate::app::SearchPane::Files);
+        }
+        if total > inner_h
+            && let Some(hit) = crate::layout::ScrollbarHit::from_inner(content_area)
+        {
+            render_scrollbar_track(frame, hit.track, state, total, inner_h, start, code_focused);
+        }
+        return;
+    }
+
     let raw_lines = if is_notice {
         vec![Line::from(Span::styled(
             state.files.open_content.clone(),
@@ -582,73 +774,125 @@ pub fn render(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
             &state.files.open_content,
         )
     };
-    let total = raw_lines.len();
-    let start = state.files.code_scroll.min(total.saturating_sub(1));
-    let end = (start + inner_h).min(total);
-    let query = state.search_query_for(crate::app::SearchPane::Files);
+    let total_logical = raw_lines.len();
+    if total_logical == 0 {
+        frame.render_widget(
+            Paragraph::new(Line::styled(
+                "(empty file or no workspace files found)",
+                Style::default().fg(theme.muted),
+            ))
+            .style(theme.panel_style()),
+            content_area,
+        );
+        if let Some(sa) = search_area {
+            crate::views::render_search_bar(state, frame, sa, crate::app::SearchPane::Files);
+        }
+        return;
+    }
 
     let sel_range = state.files.visual_anchor.map(|a| {
         let c = state.files.code_cursor;
         (a.min(c), a.max(c))
     });
+    let sep_w = UnicodeWidthStr::width(sym.separator).max(1);
+    let digits = total_logical.max(1).to_string().len().max(4);
+    let gutter_w = digits + 1 + sep_w + 1;
 
-    let rendered: Vec<Line<'static>> = if total == 0 {
-        vec![Line::styled(
-            "(empty file or no workspace files found)",
-            Style::default().fg(theme.muted),
-        )]
-    } else {
-        raw_lines[start..end]
-            .iter()
-            .enumerate()
-            .map(|(offset, line)| {
-                let idx = start + offset;
-                let in_visual = sel_range.is_some_and(|(a, b)| idx >= a && idx <= b);
-                let is_cursor = idx == state.files.code_cursor;
-                let gutter_style = if in_visual {
-                    Style::default()
-                        .fg(theme.visual_fg)
-                        .bg(theme.visual_bg)
-                        .add_modifier(Modifier::BOLD)
-                } else if is_cursor {
-                    Style::default()
-                        .fg(theme.accent)
-                        .add_modifier(Modifier::BOLD)
+    let build_visual = |width: usize| -> (Vec<Line<'static>>, Vec<usize>) {
+        let text_width = width.saturating_sub(gutter_w).max(1);
+        let mut visual_lines: Vec<Line<'static>> = Vec::new();
+        let mut first_indices: Vec<usize> = Vec::with_capacity(total_logical);
+        for (idx, line) in raw_lines.iter().enumerate() {
+            first_indices.push(visual_lines.len());
+            let in_visual = sel_range.is_some_and(|(a, b)| idx >= a && idx <= b);
+            let is_cursor = idx == state.files.code_cursor;
+            let gutter_style = if in_visual {
+                Style::default()
+                    .fg(theme.visual_fg)
+                    .bg(theme.visual_bg)
+                    .add_modifier(Modifier::BOLD)
+            } else if is_cursor {
+                Style::default()
+                    .fg(theme.accent)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(theme.muted)
+            };
+            let content_spans: Vec<Span<'static>> = if in_visual {
+                line.spans
+                    .iter()
+                    .map(|s| Span::styled(s.content.to_string(), s.style.bg(theme.visual_bg)))
+                    .collect()
+            } else {
+                line.spans.clone()
+            };
+            let mut content_line = Line::from(content_spans);
+            if let Some(q) = query {
+                content_line =
+                    crate::views::apply_search_highlight_line(&content_line, Some(q), theme);
+            }
+            let segments: Vec<Vec<Span<'static>>> = if state.wrap_lines {
+                crate::views::wrap_styled_spans(&content_line.spans, text_width)
+            } else {
+                vec![crate::views::truncate_styled_spans(
+                    &content_line.spans,
+                    text_width,
+                )]
+            };
+            for (seg_idx, seg) in segments.into_iter().enumerate() {
+                let gutter = if seg_idx == 0 {
+                    format!("{:>digits$} {} ", idx + 1, sym.separator)
+                } else {
+                    " ".repeat(gutter_w)
+                };
+                let gstyle = if seg_idx == 0 {
+                    gutter_style
                 } else {
                     Style::default().fg(theme.muted)
                 };
-                let mut spans = vec![Span::styled(
-                    format!("{:>4} {} ", idx + 1, sym.separator),
-                    gutter_style,
-                )];
-                if in_visual {
-                    for s in &line.spans {
-                        spans.push(Span::styled(
-                            s.content.to_string(),
-                            s.style.bg(theme.visual_bg),
-                        ));
-                    }
-                } else {
-                    spans.extend(line.spans.iter().cloned());
-                }
-                let mut line = Line::from(spans);
-                if let Some(q) = query {
-                    line = crate::views::apply_search_highlight_line(&line, Some(q), theme);
-                }
-                line
-            })
-            .collect()
+                let mut spans = vec![Span::styled(gutter, gstyle)];
+                spans.extend(seg);
+                visual_lines.push(Line::from(spans));
+            }
+        }
+        (visual_lines, first_indices)
     };
 
-    let mut para = Paragraph::new(rendered).style(theme.panel_style());
-    if state.wrap_lines {
-        para = para.wrap(Wrap { trim: false });
+    let mut width = content_area.width.max(1) as usize;
+    let (mut visual_lines, mut first_indices) = build_visual(width);
+    let reserve = visual_lines.len() > inner_h && width > 1;
+    if reserve {
+        width -= 1;
+        let (v, f) = build_visual(width);
+        visual_lines = v;
+        first_indices = f;
     }
-    frame.render_widget(para, content_area);
+    let total_visual = visual_lines.len();
+    let logical_start = state.files.code_scroll.min(total_logical.saturating_sub(1));
+    let start_visual = first_indices
+        .get(logical_start)
+        .copied()
+        .unwrap_or(0)
+        .min(total_visual.saturating_sub(1));
+    let end_visual = (start_visual + inner_h).min(total_visual);
+    let rendered: Vec<Line<'static>> = visual_lines[start_visual..end_visual].to_vec();
+
+    frame.render_widget(
+        Paragraph::new(rendered).style(theme.panel_style()),
+        content_area,
+    );
     if let Some(sa) = search_area {
         crate::views::render_search_bar(state, frame, sa, crate::app::SearchPane::Files);
     }
     if let Some(hit) = crate::layout::ScrollbarHit::from_inner(content_area) {
-        render_scrollbar_track(frame, hit.track, state, total, inner_h, start, code_focused);
+        render_scrollbar_track(
+            frame,
+            hit.track,
+            state,
+            total_visual,
+            inner_h,
+            start_visual,
+            code_focused,
+        );
     }
 }

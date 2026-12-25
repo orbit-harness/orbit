@@ -12,7 +12,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{
     Block, Borders, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState,
 };
-use unicode_width::UnicodeWidthStr;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::app::{AppState, CasBadge, FocusPane, SearchPane, ToastLevel, ViewMode};
 use crate::layout;
@@ -46,8 +46,17 @@ pub fn render(state: &AppState, frame: &mut Frame) {
         let sym = SymbolSet::for_ascii(state.ascii);
         let div_style = Style::default().fg(theme.border).bg(theme.bg);
         if let Some(dx) = ui.rail_divider_x {
-            let y0 = ui.right_area.y;
-            let h = ui.right_area.height;
+            let y0 = if state.active_mode == ViewMode::Diff {
+                ui.diff_scope_bar
+                    .map(|b| b.bottom().max(ui.right_area.y))
+                    .unwrap_or(ui.right_area.y)
+            } else {
+                ui.right_area.y
+            };
+            let h = ui
+                .right_area
+                .height
+                .saturating_sub(y0.saturating_sub(ui.right_area.y));
             if h > 0 && dx < area.right() {
                 let vlines: Vec<Line> = (0..h)
                     .map(|_| Line::from(Span::styled(sym.separator, div_style)))
@@ -564,6 +573,63 @@ pub fn render_scrollbar_track(
         .position(offset.min(total.saturating_sub(1)))
         .viewport_content_length(viewport);
     frame.render_stateful_widget(scrollbar, track, &mut scroll_state);
+}
+
+/// Pre-wrap styled spans to display width, preserving span styles on every visual line.
+pub fn wrap_styled_spans(spans: &[Span<'static>], max_width: usize) -> Vec<Vec<Span<'static>>> {
+    if max_width == 0 {
+        return vec![spans.to_vec()];
+    }
+    let mut lines: Vec<Vec<Span<'static>>> = Vec::new();
+    let mut current: Vec<Span<'static>> = Vec::new();
+    let mut used = 0usize;
+    for span in spans {
+        let mut chunk = String::new();
+        let style = span.style;
+        for ch in span.content.chars() {
+            let w = UnicodeWidthChar::width(ch).unwrap_or(0);
+            if used + w > max_width && used > 0 {
+                if !chunk.is_empty() {
+                    current.push(Span::styled(std::mem::take(&mut chunk), style));
+                }
+                lines.push(std::mem::take(&mut current));
+                used = 0;
+            }
+            chunk.push(ch);
+            used += w;
+        }
+        if !chunk.is_empty() {
+            current.push(Span::styled(chunk, style));
+        }
+    }
+    if !current.is_empty() || lines.is_empty() {
+        lines.push(current);
+    }
+    lines
+}
+
+/// Truncate styled spans to a maximum display width.
+pub fn truncate_styled_spans(spans: &[Span<'static>], max_width: usize) -> Vec<Span<'static>> {
+    let mut out: Vec<Span<'static>> = Vec::new();
+    let mut used = 0usize;
+    for span in spans {
+        let mut content = String::new();
+        for ch in span.content.chars() {
+            let w = UnicodeWidthChar::width(ch).unwrap_or(0);
+            if used + w > max_width {
+                break;
+            }
+            content.push(ch);
+            used += w;
+        }
+        if !content.is_empty() {
+            out.push(Span::styled(content, span.style));
+        }
+        if used >= max_width {
+            break;
+        }
+    }
+    out
 }
 
 pub fn truncate_display(text: &str, max_width: usize, ascii: bool) -> String {

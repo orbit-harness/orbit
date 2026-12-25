@@ -1,0 +1,495 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use orbit_core::v4::read_global_status;
+use orbit_tui::app::{AppEvent, AppState, FocusPane, ViewMode};
+use orbit_tui::layout::{ScrollbarHit, compute_layout, pane_inner_rect};
+use orbit_tui::views;
+use orbit_tui::views::diff::DiffScope;
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
+use ratatui::crossterm::event::{
+    KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
+use ratatui::layout::Rect;
+
+static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+
+struct Fixture {
+    root: PathBuf,
+}
+
+impl Fixture {
+    fn new(tag: &str) -> Self {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system time after epoch")
+            .as_nanos();
+        let seq = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "orbit-slice3a4b-{tag}-{}-{seq}-{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&root).expect("create fixture root");
+        let root = fs::canonicalize(&root).expect("canonical fixture root");
+        Self { root }
+    }
+
+    fn root(&self) -> &Path {
+        &self.root
+    }
+
+    fn write(&self, rel: &str, content: &str) {
+        write_file(&self.root, rel, content);
+    }
+
+    fn init_workspace(&self) {
+        self.write(
+            "ORBIT.md",
+            "# ORBIT\n\n## Active task index\n\n| Added | Task ID | Purpose | State board |\n|---|---|---|---|\n",
+        );
+        self.write(
+            ".orbit/shared/README.md",
+            "# Shared coordination\n\n<!-- orbit:claims:start -->\n| Claim | Task | Session | Resources | Since | Job |\n|---|---|---|---|---|---|\n<!-- orbit:claims:end -->\n",
+        );
+        self.write(".orbit/tasks/README.md", "# Task workspaces\n");
+    }
+
+    fn add_task(&self, task: &str, workspace: &str, state: &str) {
+        let board = format!(
+            "# Task: {task}\n\n## Current state\n\n\
+             - Goal: {task} goal\n\
+             - Mode: cowork\n\
+             - State: {state}\n\
+             - Stage: single_stage\n\
+             - Planner: planner/a\n\
+             - Executors: executor/b\n\
+             - Reviewer: (optional)\n\
+             - Next: executor/b — work on {task}\n\
+             - Workspace: {workspace}\n\n\
+             ## Handoffs\n\
+             - 2026-12-24 10:00 planner/a — created {task}\n\n\
+             ## Decisions\n"
+        );
+        self.write(&format!(".orbit/tasks/{task}/state.md"), &board);
+    }
+
+    fn app(&self, task: &str, width: u16, height: u16) -> AppState {
+        let status = read_global_status(&self.root, true, false).expect("read status");
+        AppState::new(
+            self.root.clone(),
+            status,
+            Some(task.to_string()),
+            false,
+            false,
+            (width, height),
+        )
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+fn write_file(base: &Path, rel: &str, content: &str) {
+    let path = base.join(rel);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).expect("create fixture parent");
+    }
+    fs::write(path, content).expect("write fixture file");
+}
+
+fn git_ok(cwd: &Path, args: &[&str]) {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(cwd)
+        .args([
+            "-c",
+            "user.name=Slice3A4B Fixture",
+            "-c",
+            "user.email=slice3a4b@example.invalid",
+            "-c",
+            "commit.gpgSign=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+        ])
+        .args(args)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .output()
+        .expect("run git");
+    assert!(
+        output.status.success(),
+        "git {args:?} failed\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn init_git_repo(path: &Path) {
+    fs::create_dir_all(path).expect("create repo");
+    git_ok(path, &["init", "-q", "--template="]);
+    git_ok(path, &["config", "user.email", "slice3a4b@example.invalid"]);
+    git_ok(path, &["config", "user.name", "Slice3A4B"]);
+    git_ok(path, &["config", "commit.gpgsign", "false"]);
+}
+
+fn commit_all(repo: &Path, msg: &str) {
+    git_ok(repo, &["add", "-A"]);
+    git_ok(repo, &["commit", "-qm", msg]);
+}
+
+fn key(code: KeyCode) -> AppEvent {
+    AppEvent::Key(KeyEvent::new(code, KeyModifiers::NONE))
+}
+
+fn click(column: u16, row: u16) -> AppEvent {
+    AppEvent::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    })
+}
+
+fn type_text(state: &mut AppState, text: &str) {
+    for ch in text.chars() {
+        assert!(state.reduce(key(KeyCode::Char(ch))).is_empty());
+    }
+}
+
+fn ui_for(state: &AppState) -> orbit_tui::layout::UiLayout {
+    compute_layout(
+        state,
+        Rect::new(0, 0, state.terminal_size.0, state.terminal_size.1),
+    )
+}
+
+fn render_buf(state: &AppState, w: u16, h: u16) -> ratatui::buffer::Buffer {
+    let backend = TestBackend::new(w, h);
+    let mut term = Terminal::new(backend).expect("test backend");
+    term.draw(|f| views::render(state, f)).expect("draw");
+    term.backend().buffer().clone()
+}
+
+fn buf_text(buf: &ratatui::buffer::Buffer) -> String {
+    let area = buf.area;
+    let mut out = String::new();
+    for y in 0..area.height {
+        for x in 0..area.width {
+            out.push_str(buf[(x, y)].symbol());
+        }
+        out.push('\n');
+    }
+    out
+}
+
+fn render_screen(state: &AppState, w: u16, h: u16) -> String {
+    buf_text(&render_buf(state, w, h))
+}
+
+#[test]
+fn files_small_window_wrap_non_overlap_scrollbar_margin_and_resize_clamp() {
+    let fx = Fixture::new("files_wrap");
+    fx.init_workspace();
+    let ws = fx.root().join("ws");
+    let mut content = String::new();
+    for i in 0..40 {
+        content.push_str(&format!(
+            "LINE_{i:02}_START this is a deliberately long code line with tokens alpha beta gamma delta epsilon zeta LINE_{i:02}_END\n"
+        ));
+    }
+    write_file(&ws, "src/long.rs", &content);
+    fx.add_task("files_task", ws.to_string_lossy().as_ref(), "ready");
+
+    let mut state = fx.app("files_task", 46, 13);
+    assert!(state.reduce(key(KeyCode::Char('2'))).is_empty());
+    state.files.open_file("src/long.rs", 0);
+    state.files.focus_code = true;
+    state.wrap_lines = true;
+
+    let ui = ui_for(&state);
+    let code_area = ui.files_code_area.expect("code area");
+    let inner = pane_inner_rect(code_area, ui.bordered);
+    let buf = render_buf(&state, 46, 13);
+    let text = buf_text(&buf);
+    // Wrapped code stays inside the code pane; the status bar remains intact.
+    assert!(text.contains("LINE_00_START"), "{text}");
+    assert!(text.contains("Files"), "{text}");
+    assert!(text.lines().last().unwrap().contains("q quit"), "{text}");
+    assert!(!text.lines().last().unwrap().contains("LINE_"), "{text}");
+
+    // Reserve the rightmost column for the vertical scrollbar when content overflows.
+    let hit = ScrollbarHit::from_inner(inner).expect("scrollbar hit");
+    for y in inner.y..inner.bottom() {
+        let sym = buf[(hit.track.x, y)].symbol();
+        assert!(
+            matches!(sym, "█" | "│" | "#" | "|" | " "),
+            "scrollbar column {y} was overwritten by code text: {sym:?}\n{text}"
+        );
+    }
+
+    // Scroll far down, resize smaller -> scroll is clamped and rendering stays bounded.
+    state.files.code_scroll = 39;
+    state.files.code_cursor = 39;
+    state.reduce(AppEvent::Resize(46, 8));
+    assert!(state.files.code_scroll < 39);
+    assert!(state.files.code_scroll <= state.files.open_content.lines().count().saturating_sub(1));
+    let ui_small = ui_for(&state);
+    let small_inner = pane_inner_rect(
+        ui_small.files_code_area.expect("small code area"),
+        ui_small.bordered,
+    );
+    let small_buf = render_buf(&state, 46, 8);
+    let small_text = buf_text(&small_buf);
+    assert!(
+        small_text
+            .lines()
+            .nth(ui_small.status_bar.y as usize)
+            .unwrap()
+            .contains("Files")
+    );
+    for y in small_inner.y..small_inner.bottom() {
+        let row: String = (small_inner.x..small_inner.right())
+            .map(|x| small_buf[(x, y)].symbol())
+            .collect();
+        assert!(
+            !row.contains("LINE_") || row.contains('│') || row.contains('|'),
+            "code row outside gutter: {row:?}"
+        );
+    }
+}
+
+#[test]
+fn default_folded_tree_auto_expands_ancestors_and_expand_collapse_all_keys() {
+    let fx = Fixture::new("tree_fold");
+    fx.init_workspace();
+    let ws = fx.root().join("ws");
+    write_file(&ws, "alpha/beta/deep.rs", "fn deep() {}\n");
+    write_file(&ws, "zeta/file.md", "# Zeta\n");
+    write_file(&ws, "root.txt", "root level file\n");
+    fx.add_task("tree_task", ws.to_string_lossy().as_ref(), "ready");
+
+    let mut state = fx.app("tree_task", 120, 34);
+    assert!(state.reduce(key(KeyCode::Char('2'))).is_empty());
+    assert_eq!(state.active_mode, ViewMode::Files);
+    assert!(state.files.collapsed_dirs.contains("alpha"));
+    assert!(state.files.collapsed_dirs.contains("alpha/beta"));
+    assert!(state.files.collapsed_dirs.contains("zeta"));
+    assert!(
+        state
+            .files
+            .tree_rows
+            .iter()
+            .any(|r| r.is_dir && r.path == "alpha")
+    );
+    assert!(
+        !state
+            .files
+            .tree_rows
+            .iter()
+            .any(|r| r.path == "alpha/beta/deep.rs")
+    );
+
+    // Opening a nested file auto-expands all its ancestor directories and selects it.
+    state.files.open_file("alpha/beta/deep.rs", 0);
+    assert!(!state.files.collapsed_dirs.contains("alpha"));
+    assert!(!state.files.collapsed_dirs.contains("alpha/beta"));
+    assert!(state.files.collapsed_dirs.contains("zeta"));
+    assert!(
+        state
+            .files
+            .tree_rows
+            .iter()
+            .any(|r| r.path == "alpha/beta/deep.rs")
+    );
+    let selected_row = &state.files.tree_rows[state.files.tree_row_cursor];
+    assert_eq!(selected_row.path, "alpha/beta/deep.rs");
+
+    // C collapses all folders, E expands all folders (when Files tree focused).
+    state.focus = FocusPane::Main;
+    state.files.focus_code = false;
+    assert!(state.reduce(key(KeyCode::Char('C'))).is_empty());
+    assert!(state.files.collapsed_dirs.contains("alpha"));
+    assert!(state.files.collapsed_dirs.contains("alpha/beta"));
+    assert!(state.files.collapsed_dirs.contains("zeta"));
+    assert!(
+        !state
+            .files
+            .tree_rows
+            .iter()
+            .any(|r| r.path == "alpha/beta/deep.rs")
+    );
+    assert!(state.reduce(key(KeyCode::Char('E'))).is_empty());
+    assert!(state.files.collapsed_dirs.is_empty());
+    assert!(
+        state
+            .files
+            .tree_rows
+            .iter()
+            .any(|r| r.path == "alpha/beta/deep.rs")
+    );
+
+    // Keyboard-open a collapsed nested file after C still expands ancestors.
+    assert!(state.reduce(key(KeyCode::Char('C'))).is_empty());
+    assert!(state.files.collapsed_dirs.contains("alpha/beta"));
+    state.files.open_file("alpha/beta/deep.rs", 0);
+    assert!(!state.files.collapsed_dirs.contains("alpha"));
+    assert!(!state.files.collapsed_dirs.contains("alpha/beta"));
+}
+
+#[test]
+fn files_markdown_renders_table_and_r_toggles_raw() {
+    let fx = Fixture::new("md_render");
+    fx.init_workspace();
+    let ws = fx.root().join("ws");
+    write_file(
+        &ws,
+        "README.md",
+        "# Rendered Title\n\n| Role | State |\n|---|---|\n| Planner | running |\n\n```rust\nfn main() {}\n```\n",
+    );
+    fx.add_task("md_task", ws.to_string_lossy().as_ref(), "ready");
+
+    let mut state = fx.app("md_task", 120, 34);
+    assert!(state.reduce(key(KeyCode::Char('2'))).is_empty());
+    state.files.open_file("README.md", 0);
+    assert!(!state.files.raw_markdown);
+    assert!(state.files.is_rendered_markdown());
+    let rendered = render_screen(&state, 120, 34);
+    assert!(rendered.contains("md:rendered · r raw"), "{rendered}");
+    assert!(rendered.contains("Rendered Title"), "{rendered}");
+    assert!(
+        rendered.contains("Role") && rendered.contains("Planner"),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains('┌') || rendered.contains('+'),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains("── rust ──") || rendered.contains("-- rust --"),
+        "{rendered}"
+    );
+
+    // `/` search highlights matches inside rendered Markdown too.
+    state.focus = FocusPane::Main;
+    assert!(state.reduce(key(KeyCode::Char('/'))).is_empty());
+    type_text(&mut state, "Planner");
+    assert!(state.reduce(key(KeyCode::Enter)).is_empty());
+    let search_buf = render_buf(&state, 120, 34);
+    let has_visual = (0..34).any(|y| {
+        (0..120).any(|x| {
+            let cell = &search_buf[(x, y)];
+            cell.bg == state.theme.visual_bg && cell.fg == state.theme.visual_fg
+        })
+    });
+    assert!(
+        has_visual,
+        "rendered Markdown search match should be highlighted"
+    );
+    assert!(state.reduce(key(KeyCode::Esc)).is_empty());
+
+    // r switches rendered -> raw with line numbers, then back to rendered.
+    assert!(state.reduce(key(KeyCode::Char('r'))).is_empty());
+    assert!(state.files.raw_markdown);
+    let raw = render_screen(&state, 120, 34);
+    assert!(raw.contains("md:raw · r render"), "{raw}");
+    assert!(raw.contains("| Role | State |"), "{raw}");
+    assert!(raw.contains("   1 │ # Rendered Title"), "{raw}");
+    assert!(!state.files.is_rendered_markdown());
+
+    assert!(state.reduce(key(KeyCode::Char('r'))).is_empty());
+    assert!(!state.files.raw_markdown);
+    let rendered_again = render_screen(&state, 120, 34);
+    assert!(
+        rendered_again.contains("md:rendered · r raw"),
+        "{rendered_again}"
+    );
+    assert!(
+        rendered_again.contains("Rendered Title"),
+        "{rendered_again}"
+    );
+}
+
+#[test]
+fn diff_clickable_multi_layer_bar_switches_all_six_scopes() {
+    let fx = Fixture::new("diff_layers");
+    fx.init_workspace();
+    let repo = fx.root().join("repo");
+    init_git_repo(&repo);
+    write_file(&repo, "src/app.rs", "fn app() {}\n");
+    commit_all(&repo, "baseline");
+    write_file(&repo, "src/staged.rs", "fn staged() {}\n");
+    git_ok(&repo, &["add", "src/staged.rs"]);
+    write_file(&repo, "src/app.rs", "fn app() { let changed = 1; }\n");
+    fx.add_task("layers_task", "repo", "running");
+
+    let mut state = fx.app("layers_task", 140, 36);
+    assert!(state.reduce(key(KeyCode::Char('3'))).is_empty());
+    let ui = ui_for(&state);
+    assert_eq!(ui.diff_scope_tabs.len(), 6);
+    assert!(ui.diff_scope_bar.is_some());
+    let labels: Vec<&str> = ui
+        .diff_scope_tabs
+        .iter()
+        .map(|(_, s)| match s {
+            DiffScope::Head => "Local",
+            other => other.label(),
+        })
+        .collect();
+    assert_eq!(
+        labels,
+        vec![
+            "Unstaged", "Staged", "Local", "Unpushed", "Branch", "History"
+        ]
+    );
+    let screen = render_screen(&state, 140, 36);
+    for label in &labels {
+        assert!(
+            screen.contains(label),
+            "missing diff layer label {label}: {screen}"
+        );
+    }
+    // Viewer header is compact (no long keybind cram list).
+    let header = screen
+        .lines()
+        .find(|line| line.contains("Diff ["))
+        .expect("diff header");
+    assert!(header.contains("Diff [Unstaged"), "{header}");
+    assert!(!header.contains("v layout"), "{header}");
+    assert!(!header.contains("g scope"), "{header}");
+
+    let expected = [
+        (DiffScope::Unstaged, "Unstaged"),
+        (DiffScope::Staged, "Staged"),
+        (DiffScope::Head, "Local"),
+        (DiffScope::Unpushed, "Unpushed"),
+        (DiffScope::Branch, "Branch"),
+        (DiffScope::History, "History"),
+    ];
+    for (scope, label) in expected {
+        let ui = ui_for(&state);
+        let (rect, _) = ui
+            .diff_scope_tabs
+            .iter()
+            .find(|(_, s)| *s == scope)
+            .unwrap_or_else(|| panic!("missing tab for {label}"));
+        let col = rect.x + rect.width / 2;
+        assert!(state.reduce(click(col, rect.y)).is_empty());
+        assert_eq!(state.diff.scope, scope, "clicking {label} switched scope");
+        let rendered = render_screen(&state, 140, 36);
+        assert!(
+            rendered.contains(&format!("Diff [{}", scope.label())),
+            "scope {label} not reflected in header: {rendered}"
+        );
+    }
+    assert_eq!(state.diff.scope, DiffScope::History);
+}

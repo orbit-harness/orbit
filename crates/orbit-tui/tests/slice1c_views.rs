@@ -268,8 +268,32 @@ fn scenario_01_view2_files_tree_code_viewer_and_editor_guard() {
     assert!(state.files.entries.iter().any(|e| e == ".gitignore"));
     assert!(!state.files.entries.iter().any(|e| e == "ignored.txt"));
     assert!(!state.files.entries.iter().any(|e| e.starts_with("target/")));
+    assert!(
+        state.files.collapsed_dirs.contains("src"),
+        "directories start folded on initial load"
+    );
+    assert!(
+        !state
+            .files
+            .tree_rows
+            .iter()
+            .any(|r| r.path == "src/main.rs"),
+        "folded tree hides nested files until expanded"
+    );
 
     open_file_via_tree(&mut state, "src/main.rs");
+    assert!(
+        !state.files.collapsed_dirs.contains("src"),
+        "opening a nested file expands its ancestor folders"
+    );
+    assert!(
+        state
+            .files
+            .tree_rows
+            .iter()
+            .any(|r| r.path == "src/main.rs"),
+        "opened nested file becomes visible in tree"
+    );
     let screen = render_screen(&state, 140, 40);
     assert!(screen.contains("Files ("));
     assert!(screen.contains("src/main.rs"));

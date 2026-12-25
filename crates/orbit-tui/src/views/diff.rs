@@ -1053,11 +1053,66 @@ fn filler_cell(sym: &SymbolSet, width: usize, style: Style) -> Vec<Span<'static>
 }
 
 pub fn render_layout(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
+    if let Some(bar) = ui.diff_scope_bar {
+        render_scope_bar(state, frame, bar, ui);
+    }
     if let Some(sidebar) = ui.diff_files_area {
         render_sidebar(state, frame, sidebar, ui);
     }
     let viewer = ui.diff_area.unwrap_or(ui.main_area);
     render_viewer(state, frame, viewer);
+}
+
+fn scope_tab_label(scope: DiffScope) -> &'static str {
+    match scope {
+        DiffScope::Head => "Local",
+        _ => scope.label(),
+    }
+}
+
+fn render_scope_bar(state: &AppState, frame: &mut Frame, bar: Rect, ui: &UiLayout) {
+    if bar.width == 0 || bar.height == 0 {
+        return;
+    }
+    let theme = &state.theme;
+    let bg = theme.subtle_bg;
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    let mut cursor = bar.x;
+    for (rect, scope) in &ui.diff_scope_tabs {
+        if rect.x > cursor {
+            spans.push(Span::styled(
+                " ".repeat((rect.x - cursor) as usize),
+                Style::default().bg(bg),
+            ));
+        }
+        let label = scope_tab_label(*scope);
+        let text = format!(" {label} ");
+        let active = state.diff.scope == *scope;
+        let style = if active {
+            let mut st = Style::default()
+                .fg(theme.accent)
+                .bg(bg)
+                .add_modifier(Modifier::BOLD);
+            if state.theme.kind == crate::theme::ThemeKind::Terminal {
+                st = st.add_modifier(Modifier::UNDERLINED);
+            }
+            st
+        } else {
+            Style::default().fg(theme.muted).bg(bg)
+        };
+        spans.push(Span::styled(text, style));
+        cursor = rect.right();
+    }
+    if cursor < bar.right() {
+        spans.push(Span::styled(
+            " ".repeat((bar.right() - cursor) as usize),
+            Style::default().bg(bg),
+        ));
+    }
+    frame.render_widget(
+        Paragraph::new(Line::from(spans)).style(Style::default().bg(bg)),
+        bar,
+    );
 }
 
 /// Legacy viewer-only entrypoint (kept for compatibility).
@@ -1191,7 +1246,7 @@ fn render_viewer(state: &AppState, frame: &mut Frame, area: Rect) {
         "wrap:off"
     };
     let title = format!(
-        "Diff [{} · {} · {} hunks · {} · {}]{vis_lbl} (v layout · g scope · H history · z context · w wrap · o open · b panel · ]/[: hunks · V+h quote)",
+        "Diff [{} · {} · {} hunks · {} · {}]{vis_lbl}",
         state.diff.scope.label(),
         mode_lbl,
         state.diff.hunk_indices.len(),

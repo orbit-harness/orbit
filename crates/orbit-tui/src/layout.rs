@@ -10,6 +10,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::app::{AppState, BoardDocKind, ModalState, ViewMode};
 use crate::symbols::SymbolSet;
+use crate::views::diff::DiffScope;
 
 /// Minimum sizes for a two-pane draggable split.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -176,6 +177,8 @@ pub struct UiLayout {
     pub files_code_area: Option<Rect>,
     pub files_tree_scrollbar: Option<ScrollbarHit>,
     pub files_code_scrollbar: Option<ScrollbarHit>,
+    pub diff_scope_bar: Option<Rect>,
+    pub diff_scope_tabs: Vec<(Rect, DiffScope)>,
     pub diff_files_area: Option<Rect>,
     pub diff_files_scrollbar: Option<ScrollbarHit>,
     pub diff_area: Option<Rect>,
@@ -483,7 +486,40 @@ pub fn diff_sidebar_default_width(area_width: u16) -> u16 {
 }
 
 fn compute_diff_sublayout(state: &AppState, ui: &mut UiLayout) {
-    let area = ui.main_area;
+    let full = ui.main_area;
+    let (area, bar) = if full.height >= 2 {
+        let bar = Rect::new(full.x, full.y, full.width, 1);
+        let content = Rect::new(
+            full.x,
+            full.y.saturating_add(1),
+            full.width,
+            full.height - 1,
+        );
+        ui.diff_scope_bar = Some(bar);
+        (content, Some(bar))
+    } else {
+        ui.diff_scope_bar = None;
+        (full, None)
+    };
+    if let Some(bar) = bar {
+        let scopes = [
+            ("Unstaged", DiffScope::Unstaged),
+            ("Staged", DiffScope::Staged),
+            ("Local", DiffScope::Head),
+            ("Unpushed", DiffScope::Unpushed),
+            ("Branch", DiffScope::Branch),
+            ("History", DiffScope::History),
+        ];
+        let mut x = bar.x;
+        for (label, scope) in scopes {
+            if x >= bar.right() {
+                break;
+            }
+            let w = (UnicodeWidthStr::width(label) as u16 + 2).min(bar.right() - x);
+            ui.diff_scope_tabs.push((Rect::new(x, bar.y, w, 1), scope));
+            x = x.saturating_add(w);
+        }
+    }
     let bordered = ui.bordered;
     let gutter: u16 = if bordered { 0 } else { 1 };
     let show_sidebar = state.diff.sidebar_visible && area.width >= 56;

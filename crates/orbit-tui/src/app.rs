@@ -1435,6 +1435,23 @@ impl AppState {
                 if self.diff.side_by_side_auto {
                     self.diff.sync_auto_layout(cols);
                 }
+                let ui = compute_layout(self, Rect::new(0, 0, cols, rows));
+                if let Some(code_area) = ui.files_code_area {
+                    let inner = pane_inner_rect(code_area, ui.bordered);
+                    let search_h = if self.search.open
+                        && self.search.pane == Some(SearchPane::Files)
+                        && inner.height > 1
+                    {
+                        1
+                    } else {
+                        0
+                    };
+                    self.files.clamp_code_scroll(
+                        self.wrap_lines,
+                        inner.width as usize,
+                        inner.height.saturating_sub(search_h) as usize,
+                    );
+                }
                 self.dirty = true;
                 Vec::new()
             }
@@ -1990,6 +2007,19 @@ impl AppState {
                 }
             }
             ViewMode::Diff => {
+                for (rect, scope) in &ui.diff_scope_tabs {
+                    if rect_contains(*rect, col, row) {
+                        self.diff.scope = *scope;
+                        self.diff.selected_file = None;
+                        if *scope == DiffScope::History {
+                            self.diff.selected_commit = None;
+                        }
+                        self.reload_diff();
+                        self.focus = FocusPane::Main;
+                        self.set_toast(ToastLevel::Info, format!("Diff scope: {}", scope.label()));
+                        return Vec::new();
+                    }
+                }
                 if let Some(panel_area) = ui.diff_files_area
                     && rect_contains(panel_area, col, row)
                 {
@@ -2713,6 +2743,24 @@ impl AppState {
                 self.show_closed = !self.show_closed;
                 Vec::new()
             }
+            KeyCode::Char('E')
+                if self.active_mode == ViewMode::Files
+                    && self.focus == FocusPane::Main
+                    && !self.files.focus_code =>
+            {
+                self.files.expand_all_dirs();
+                self.set_toast(ToastLevel::Info, "Files: expanded all folders");
+                Vec::new()
+            }
+            KeyCode::Char('C')
+                if self.active_mode == ViewMode::Files
+                    && self.focus == FocusPane::Main
+                    && !self.files.focus_code =>
+            {
+                self.files.collapse_all_dirs();
+                self.set_toast(ToastLevel::Info, "Files: collapsed all folders");
+                Vec::new()
+            }
             KeyCode::Char('C') => {
                 self.show_claims = !self.show_claims;
                 Vec::new()
@@ -2755,6 +2803,20 @@ impl AppState {
                 } else if self.focus == FocusPane::Logs {
                     self.focus = FocusPane::Main;
                 }
+                Vec::new()
+            }
+            KeyCode::Char('r') if self.active_mode == ViewMode::Files => {
+                self.files.raw_markdown = !self.files.raw_markdown;
+                self.files.code_scroll = 0;
+                self.files.visual_anchor = None;
+                self.set_toast(
+                    ToastLevel::Info,
+                    if self.files.raw_markdown {
+                        "Markdown: raw · r render"
+                    } else {
+                        "Markdown: rendered · r raw"
+                    },
+                );
                 Vec::new()
             }
             KeyCode::Char('r') => {

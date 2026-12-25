@@ -439,6 +439,7 @@ fn files_git_badges_and_binary_large_file_guard() {
     assert_eq!(state.files.git_status.get("src/added.rs"), Some(&'A'));
     assert_eq!(state.files.git_status.get("src/removed.rs"), Some(&'D'));
     assert_eq!(state.files.git_status.get("src/untracked.rs"), Some(&'?'));
+    assert!(state.reduce(key(KeyCode::Char('E'))).is_empty());
     let screen = render_screen(&state, 130, 34);
     assert!(screen.contains("modified.rs"), "{screen}");
     assert!(

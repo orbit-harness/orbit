@@ -635,10 +635,17 @@ fn collapsible_directory_tree_expands_collapses_and_opens_files() {
     assert_eq!(state.active_mode, ViewMode::Files);
     let rows = state.files.tree_rows.clone();
     assert!(rows.iter().any(|r| r.is_dir && r.path == "src"));
-    assert!(rows.iter().any(|r| !r.is_dir && r.path == "src/main.rs"));
+    assert!(
+        !rows.iter().any(|r| !r.is_dir && r.path == "src/main.rs"),
+        "directories start folded on initial load"
+    );
+    assert!(state.files.collapsed_dirs.contains("src"));
     let screen = render_screen(&state, 120, 34);
     assert!(screen.contains("src"), "{screen}");
-    assert!(screen.contains("main.rs"), "{screen}");
+    assert!(
+        !screen.contains("main.rs"),
+        "folded tree should hide children: {screen}"
+    );
 
     let ui = ui_for(&state);
     let tree_area = ui.files_tree_area.expect("files tree area");
@@ -656,7 +663,20 @@ fn collapsible_directory_tree_expands_collapses_and_opens_files() {
         tree_inner.y + (idx - start) as u16
     };
 
-    // Click `src` dir -> collapses and hides children.
+    // Click `src` dir -> expands and shows children.
+    let src_y = row_y(&state, "src");
+    assert!(click(&mut state, tree_inner.x + 2, src_y).is_empty());
+    assert!(!state.files.collapsed_dirs.contains("src"));
+    assert!(
+        state
+            .files
+            .tree_rows
+            .iter()
+            .any(|r| r.path == "src/main.rs")
+    );
+    assert!(render_screen(&state, 120, 34).contains("main.rs"));
+
+    // Click `src` again -> collapses and hides children.
     let src_y = row_y(&state, "src");
     assert!(click(&mut state, tree_inner.x + 2, src_y).is_empty());
     assert!(state.files.collapsed_dirs.contains("src"));
@@ -669,17 +689,10 @@ fn collapsible_directory_tree_expands_collapses_and_opens_files() {
     );
     assert!(!render_screen(&state, 120, 34).contains("main.rs"));
 
-    // Click `src` again -> expands and shows children again.
+    // Click `src` again -> expands again before opening a file row.
     let src_y = row_y(&state, "src");
     assert!(click(&mut state, tree_inner.x + 2, src_y).is_empty());
     assert!(!state.files.collapsed_dirs.contains("src"));
-    assert!(
-        state
-            .files
-            .tree_rows
-            .iter()
-            .any(|r| r.path == "src/main.rs")
-    );
 
     // Click file row -> opens file (focus remains tree pane per mouse contract).
     let main_y = row_y(&state, "src/main.rs");
