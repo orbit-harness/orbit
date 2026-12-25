@@ -8,7 +8,7 @@ use unicode_width::UnicodeWidthStr;
 use crate::app::{AppState, BoardDocKind, FocusPane, RailRow};
 use crate::layout::UiLayout;
 use crate::symbols::SymbolSet;
-use crate::v5_adapter::{compute_stage_progress_for_path, stage_is_completed_for_path};
+use crate::v5_adapter::{compute_stage_progress_for_path, stage_is_completed_with_progress};
 use crate::views::{render_pane_frame, render_scrollbar_track, truncate_display};
 
 pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
@@ -183,7 +183,7 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                     };
                     let stage_done = is_stage_file
                         && v5_for_task.is_some_and(|v5| {
-                            stage_is_completed_for_path(v5, Some(path), &stage_stem)
+                            stage_is_completed_with_progress(v5, &stage_stem, stage_prog.as_ref())
                         });
                     let indent = "  ".repeat(depth + 1);
                     let (mark, mark_color) = if *is_active_stage {

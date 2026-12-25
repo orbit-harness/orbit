@@ -13,7 +13,7 @@ use crate::layout::UiLayout;
 use crate::symbols::SymbolSet;
 use crate::theme::Theme;
 use crate::v5_adapter::{
-    RoleActivity, compute_stage_progress_for_path, stage_is_completed_for_path,
+    RoleActivity, compute_stage_progress_for_path, stage_is_completed_with_progress,
     stage_number_from_stem,
 };
 use crate::views::{
@@ -127,10 +127,11 @@ fn build_context_title(state: &AppState, ui: &UiLayout) -> String {
                 }
                 _ => return None,
             };
-            if let Some(p) = compute_stage_progress_for_path(v5, owned_path.as_deref(), &stem) {
+            let prog = compute_stage_progress_for_path(v5, owned_path.as_deref(), &stem);
+            if let Some(p) = prog.as_ref() {
                 return Some(format!("{sep}{}", p.header_badge(state.ascii)));
             }
-            if stage_is_completed_for_path(v5, owned_path.as_deref(), &stem)
+            if stage_is_completed_with_progress(v5, &stem, prog.as_ref())
                 && let Some(num) = stage_number_from_stem(&stem)
             {
                 return Some(format!("{sep}Stage {num:02}: done"));
@@ -177,7 +178,7 @@ fn format_runtime_mode_plain(state: &AppState, v5: &TaskStateV5) -> String {
 
 fn board_scroll_badge(state: &AppState, ui: &UiLayout) -> String {
     let total = state.board_total_lines(ui.board_body.width);
-    let viewport = ui.board_body.height as usize;
+    let viewport = state.board_viewport_height(ui);
     if total <= viewport || viewport == 0 {
         return "All".to_string();
     }
@@ -531,6 +532,10 @@ fn render_document_body(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
                         .bg(theme.panel_bg)
                         .add_modifier(Modifier::BOLD),
                 ));
+                if state.wrap_lines {
+                    state_line.spans =
+                        crate::views::truncate_styled_spans(&state_line.spans, content_w as usize);
+                }
             }
         }
         if let Some(v5) = state.selected_v5_task.as_ref()
@@ -590,6 +595,10 @@ fn render_document_body(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
                     .bg(theme.panel_bg)
                     .add_modifier(Modifier::BOLD),
             ));
+            if state.wrap_lines {
+                stage_line.spans =
+                    crate::views::truncate_styled_spans(&stage_line.spans, content_w as usize);
+            }
         }
     }
     if let Some(q) = state.search_query_for(SearchPane::Board) {

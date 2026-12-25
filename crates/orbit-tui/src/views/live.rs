@@ -864,6 +864,7 @@ impl LiveState {
                         Some(seat),
                         matching_runs,
                         activity,
+                        live_runtime,
                         now_ms,
                     ));
                 }
@@ -883,7 +884,15 @@ impl LiveState {
                         orphan_by_sid.entry(key).or_default().push(run);
                     }
                     for (sid, runs) in orphan_by_sid {
-                        let mut entry = build_seat_entry(tid, &role, None, runs, activity, now_ms);
+                        let mut entry = build_seat_entry(
+                            tid,
+                            &role,
+                            None,
+                            runs,
+                            activity,
+                            live_runtime,
+                            now_ms,
+                        );
                         if entry.session_id.is_none() {
                             entry.session_id = Some(sid.clone());
                             entry.seat_label = short_seat_label(&sid, &role);
@@ -1876,16 +1885,20 @@ fn build_seat_entry(
     seat: Option<&SessionRecord>,
     runs: Vec<AcpRoleRunRef>,
     activity: RoleActivity,
+    live_runtime: &LiveRuntimeState,
     now_ms: u64,
 ) -> LiveRoleEntry {
     let latest_run = runs.last();
     let is_acp = seat.is_some_and(|s| s.transport == TransportKind::Acp)
         || (seat.is_none() && latest_run.is_some());
 
+    let daemon_known_dead = live_runtime.daemon_pid.is_some() && !live_runtime.daemon_running;
     let status = if let Some(run) = latest_run {
-        if let Some(cid) = run.pending_perm_card_id.clone() {
+        let ticket_settled = live_runtime.settled_tickets.contains(&run.ticket_id);
+        let run_is_live = run.running && !ticket_settled && !daemon_known_dead;
+        if run_is_live && let Some(cid) = run.pending_perm_card_id.clone() {
             LiveRoleStatus::WaitingPerm { card_id: Some(cid) }
-        } else if run.running {
+        } else if run_is_live {
             let started = run.started_ms.unwrap_or(now_ms);
             let elapsed_secs = now_ms.saturating_sub(started) / 1000;
             LiveRoleStatus::Running { elapsed_secs }

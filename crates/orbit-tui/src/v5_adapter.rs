@@ -7,7 +7,7 @@
 //!   natively in Rust via `JsonlDirStorage` with ZERO `coord.py` subprocess spawning.
 //! - Unmigrated v4 repos continue to load via native Rust v4 reader and mutate via `CoordBridge`.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
@@ -157,6 +157,7 @@ pub struct LiveRuntimeState {
     pub role_activity: BTreeMap<String, RoleActivity>,
     pub pending_inbox: BTreeMap<String, usize>,
     pub in_flight_roles: Vec<String>,
+    pub settled_tickets: BTreeSet<String>,
 }
 
 /// Strictly read-only live runtime probe (`<1ms`): checks `.orbit/daemon/pid.json`,
@@ -211,16 +212,19 @@ pub fn load_live_runtime(
     }
 
     let mut in_flight_roles: HashSet<String> = HashSet::new();
-    let mut settled_tickets: HashSet<String> = HashSet::new();
+    let mut settled_tickets: BTreeSet<String> = BTreeSet::new();
     for (ticket_id, (etask, role, status)) in &ticket_latest_status {
         if status == "in_flight" {
-            if task_id.is_none_or(|t| t == etask) {
+            // Only treat `in_flight` effects as actively running when `orbitd` itself is live;
+            // if the daemon stopped or crashed, stale `in_flight` rows must not show ghost activity.
+            if rt.daemon_running && task_id.is_none_or(|t| t == etask) {
                 in_flight_roles.insert(role.clone());
             }
         } else {
             settled_tickets.insert(ticket_id.clone());
         }
     }
+    rt.settled_tickets = settled_tickets.clone();
 
     // Avoid double-`working` overlap: when a sender role calls `orbit handoff` mid-turn
     // before its own ACP turn finishes, `effects.jsonl` briefly has both sender and target
@@ -504,10 +508,20 @@ pub fn stage_is_completed_for_path(
     stage_path: Option<&Path>,
     stage_stem: &str,
 ) -> bool {
+    let prog = compute_stage_progress_for_path(v5, stage_path, stage_stem);
+    stage_is_completed_with_progress(v5, stage_stem, prog.as_ref())
+}
+
+/// Zero-I/O completion check reusing an already-computed [`StageProgress`].
+pub fn stage_is_completed_with_progress(
+    v5: &TaskStateV5,
+    stage_stem: &str,
+    prog: Option<&StageProgress>,
+) -> bool {
     let Some(num) = stage_number_from_stem(stage_stem) else {
         return false;
     };
-    if let Some(prog) = compute_stage_progress_for_path(v5, stage_path, stage_stem) {
+    if let Some(prog) = prog {
         if !prog.is_all_done() {
             return false;
         }

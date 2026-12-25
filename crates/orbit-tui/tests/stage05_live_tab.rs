@@ -1559,6 +1559,23 @@ fn live_tool_grouping_and_pi_acp_generic_command_extraction() {
     assert!(expanded.contains("$ cargo test --offline"), "{expanded}");
     assert!(expanded.contains("Read grp_task/state.md"), "{expanded}");
     assert!(expanded.contains("Read README.md"), "{expanded}");
+
+    // Pressing `t` (expand all) after individually opening a group must NOT invert-collapse it!
+    app.reduce(key(KeyCode::Char('t')));
+    assert!(!app.live.collapse_tool_details);
+    let all_expanded = render_text(&app, 120, 32);
+    assert!(
+        all_expanded.contains("$ git rev-parse main")
+            && all_expanded.contains("cmd: cargo test --offline"),
+        "pressing `t` to expand all must keep previously opened group expanded:\n{all_expanded}"
+    );
+    app.reduce(key(KeyCode::Char('t')));
+    assert!(app.live.collapse_tool_details);
+    let all_collapsed = render_text(&app, 120, 32);
+    assert!(
+        all_collapsed.contains("▸ ✓ Ran 2 commands · Read 2 files"),
+        "pressing `t` again must cleanly re-collapse all groups:\n{all_collapsed}"
+    );
 }
 
 #[test]
@@ -1650,6 +1667,11 @@ fn board_syncs_on_tick_log_shows_live_running_badge_and_suppresses_sender_double
     let daemon_dir = repo.dir.join(".orbit").join("daemon");
     fs::create_dir_all(&daemon_dir).unwrap();
     fs::write(
+        daemon_dir.join("pid.json"),
+        format!(r#"{{"pid":{},"host":null}}"#, std::process::id()),
+    )
+    .unwrap();
+    fs::write(
         daemon_dir.join("effects.jsonl"),
         concat!(
             r#"{"ticket_id":"wk_1","task_id":"sync_task","target_role":"planner","status":"in_flight"}"#,
@@ -1682,6 +1704,20 @@ fn board_syncs_on_tick_log_shows_live_running_badge_and_suppresses_sender_double
     assert!(
         board_screen.contains("● running (executor)"),
         "Board State line must display live running role badge: {board_screen}"
+    );
+
+    // If orbitd stops (pid.json removed) while stale `in_flight` rows remain in effects.jsonl,
+    // ghost `in_flight_roles` must immediately clear (never stuck showing `working`).
+    fs::remove_file(daemon_dir.join("pid.json")).unwrap();
+    app.reduce(AppEvent::TickLog);
+    assert!(
+        app.live_runtime.in_flight_roles.is_empty(),
+        "stale in_flight effects must clear when orbitd is not running: {:?}",
+        app.live_runtime.in_flight_roles
+    );
+    assert_eq!(
+        app.live_runtime.role_activity.get("executor").copied(),
+        Some(orbit_tui::v5_adapter::RoleActivity::Idle)
     );
 
     // Even when `orbit tui` is UNFOCUSED (e.g., side-by-side pane while Planner starts working),
@@ -1874,5 +1910,20 @@ fn board_wrapped_stage_doc_scrolls_to_exact_bottom_and_shows_stage_progress_badg
     assert!(
         bottom_screen.contains("Stage 05: 2/3 (running 5C)"),
         "stage doc header must show live Stage 05 progress: {bottom_screen}"
+    );
+
+    // Home / End work on Board, including while `/` search bar shrinks viewport by 1 row!
+    app.focus = orbit_tui::app::FocusPane::Main;
+    app.reduce(key(KeyCode::Home));
+    assert_eq!(app.main_scroll, 0);
+    app.reduce(key(KeyCode::Char('/')));
+    app.reduce(key(KeyCode::Char('5')));
+    app.reduce(key(KeyCode::Enter)); // confirms search while keeping Board search bar open
+    assert!(app.search.open);
+    app.reduce(key(KeyCode::End));
+    let end_with_search = render_text(&app, 110, 26);
+    assert!(
+        end_with_search.contains("FINAL_SLICE_5E_BOTTOM_MARKER"),
+        "End key with Board search bar open must still reach final wrapped line:\n{end_with_search}"
     );
 }

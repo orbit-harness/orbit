@@ -2075,9 +2075,19 @@ impl AppState {
         }
     }
 
+    pub fn board_viewport_height(&self, ui: &UiLayout) -> usize {
+        let search_open = self.search.open && self.search.pane == Some(SearchPane::Board);
+        let h = ui.board_body.height;
+        if search_open && h > 1 {
+            (h - 1) as usize
+        } else {
+            h as usize
+        }
+    }
+
     pub fn board_max_scroll(&self, ui: &UiLayout) -> u16 {
         let total = self.board_total_lines(ui.board_body.width);
-        let viewport = ui.board_body.height as usize;
+        let viewport = self.board_viewport_height(ui);
         total.saturating_sub(viewport).min(u16::MAX as usize) as u16
     }
 
@@ -2665,7 +2675,7 @@ impl AppState {
         if self.active_mode == ViewMode::Board
             && let Some(hit) = ui.board_scrollbar
             && hit.contains(col, row)
-            && self.board_total_lines(ui.board_body.width) > hit.track.height as usize
+            && self.board_total_lines(ui.board_body.width) > self.board_viewport_height(ui)
         {
             return Some(ScrollbarPane::Board);
         }
@@ -2724,8 +2734,14 @@ impl AppState {
             ScrollbarPane::Board => {
                 if let Some(hit) = ui.board_scrollbar {
                     let total = self.board_total_lines(ui.board_body.width);
-                    let viewport = hit.track.height as usize;
-                    let offset = scrollbar_click_to_offset(row, hit.track, total, viewport);
+                    let viewport = self.board_viewport_height(ui);
+                    let track = Rect::new(
+                        hit.track.x,
+                        hit.track.y,
+                        hit.track.width,
+                        (viewport as u16).min(hit.track.height).max(1),
+                    );
+                    let offset = scrollbar_click_to_offset(row, track, total, viewport);
                     self.main_scroll = offset.min(u16::MAX as usize) as u16;
                 }
             }
@@ -3164,6 +3180,32 @@ impl AppState {
             KeyCode::Char('1') => {
                 self.clear_search();
                 self.active_mode = ViewMode::Board;
+                if let Some(tid) = self.selected_task.clone() {
+                    let fresh_v5 = load_v5_task_detail(&self.root, &tid);
+                    let fresh_sessions = load_task_sessions(&self.root, &tid);
+                    let fresh_rt = load_live_runtime(
+                        &self.root,
+                        Some(&tid),
+                        fresh_v5.as_ref().or(self.selected_v5_task.as_ref()),
+                        &fresh_sessions,
+                    );
+                    if let Some(ref v5) = fresh_v5
+                        && let Some(summary) = self.status.tasks.iter_mut().find(|t| t.task == tid)
+                    {
+                        summary.state = v5.state.as_str().to_string();
+                        summary.stage = v5.stage.clone();
+                        summary.next = v5.next.clone();
+                        summary.board_revision = v5.board_revision.clone();
+                    }
+                    self.selected_v5_task = fresh_v5;
+                    self.selected_task_sessions = fresh_sessions;
+                    self.live_runtime = fresh_rt;
+                    if matches!(self.active_doc, BoardDocKind::State) {
+                        let path = self.root.join(format!(".orbit/tasks/{tid}/state.md"));
+                        self.doc_content = read_doc_content_safe(&path);
+                    }
+                }
+                self.clamp_board_scroll();
                 Vec::new()
             }
             KeyCode::Char('2') => {
@@ -3417,6 +3459,11 @@ impl AppState {
             }
             KeyCode::Char('t') if self.active_mode == ViewMode::Live => {
                 self.live.collapse_tool_details = !self.live.collapse_tool_details;
+                // Clear per-tool and per-tool-group overrides so `t` cleanly expands or collapses
+                // ALL tools together (preserving `block_*` long-prose expansion toggles).
+                self.live
+                    .collapsed_tools
+                    .retain(|k| k.starts_with("block_"));
                 self.sync_live_viewport_scroll();
                 self.set_toast(
                     ToastLevel::Info,
@@ -3718,6 +3765,22 @@ impl AppState {
                         FocusPane::Rail => self.rail_cursor = 0,
                     }
                 }
+                Vec::new()
+            }
+            KeyCode::Home
+                if self.active_mode == ViewMode::Board && self.focus == FocusPane::Main =>
+            {
+                self.main_scroll = 0;
+                Vec::new()
+            }
+            KeyCode::End
+                if self.active_mode == ViewMode::Board && self.focus == FocusPane::Main =>
+            {
+                let ui = compute_layout(
+                    self,
+                    Rect::new(0, 0, self.terminal_size.0, self.terminal_size.1),
+                );
+                self.main_scroll = self.board_max_scroll(&ui);
                 Vec::new()
             }
             KeyCode::End if self.active_mode == ViewMode::Live && self.focus == FocusPane::Main => {
