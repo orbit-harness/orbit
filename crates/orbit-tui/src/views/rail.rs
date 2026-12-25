@@ -8,6 +8,7 @@ use unicode_width::UnicodeWidthStr;
 use crate::app::{AppState, BoardDocKind, FocusPane, RailRow};
 use crate::layout::UiLayout;
 use crate::symbols::SymbolSet;
+use crate::v5_adapter::{compute_stage_progress, stage_is_completed};
 use crate::views::{render_pane_frame, render_scrollbar_track, truncate_display};
 
 pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
@@ -169,26 +170,80 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                             &state.active_doc,
                             BoardDocKind::Stage(p) | BoardDocKind::File(p) if p == path
                         );
-                    let indent = "  ".repeat(depth + 1);
-                    let mark = if active || *is_active_stage {
-                        sym.dot_on
+                    let is_stage_file = path
+                        .parent()
+                        .and_then(|p| p.file_name())
+                        .is_some_and(|n| n == "stages");
+                    let stage_stem = path
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().to_string())
+                        .unwrap_or_default();
+                    let v5_for_task = state
+                        .selected_v5_task
+                        .as_ref()
+                        .filter(|v5| v5.task_id == *task_id);
+                    let stage_prog = if is_stage_file {
+                        v5_for_task.and_then(|v5| compute_stage_progress(v5, &stage_stem))
                     } else {
-                        " "
+                        None
                     };
-                    let text =
-                        truncate_display(&format!("{indent}{mark} {label}"), inner_w, state.ascii);
+                    let stage_done = is_stage_file
+                        && v5_for_task.is_some_and(|v5| stage_is_completed(v5, &stage_stem));
+                    let indent = "  ".repeat(depth + 1);
+                    let (mark, mark_color) = if *is_active_stage {
+                        (
+                            if stage_done { sym.done } else { sym.dot_on },
+                            if active {
+                                theme.accent
+                            } else if stage_done {
+                                theme.success
+                            } else {
+                                theme.accent
+                            },
+                        )
+                    } else if stage_done {
+                        (sym.done, theme.success)
+                    } else if active {
+                        (sym.dot_on, theme.accent)
+                    } else {
+                        (" ", theme.muted)
+                    };
+                    let right_ratio = stage_prog
+                        .as_ref()
+                        .map(|p| format!(" {} ", p.short_ratio()))
+                        .unwrap_or_default();
+                    let right_w = UnicodeWidthStr::width(right_ratio.as_str());
+                    let lead = format!("{indent}{mark} ");
+                    let lead_w = UnicodeWidthStr::width(lead.as_str());
+                    let lbl_budget = inner_w.saturating_sub(lead_w + right_w).max(4);
+                    let lbl = truncate_display(label, lbl_budget, state.ascii);
+                    let pad = inner_w
+                        .saturating_sub(lead_w + UnicodeWidthStr::width(lbl.as_str()) + right_w);
                     let st = if active {
                         Style::default()
                             .fg(theme.accent)
                             .add_modifier(Modifier::BOLD)
                     } else if *is_active_stage {
-                        Style::default()
-                            .fg(theme.success)
-                            .add_modifier(Modifier::BOLD)
+                        Style::default().fg(theme.fg).add_modifier(Modifier::BOLD)
                     } else {
                         Style::default().fg(theme.muted)
                     };
-                    ListItem::new(Line::from(Span::styled(text, st)))
+                    let mut spans = vec![
+                        Span::styled(lead, Style::default().fg(mark_color)),
+                        Span::styled(lbl, st),
+                    ];
+                    if !right_ratio.is_empty() {
+                        spans.push(Span::raw(" ".repeat(pad)));
+                        spans.push(Span::styled(
+                            right_ratio,
+                            Style::default().fg(if stage_done {
+                                theme.success
+                            } else {
+                                theme.muted
+                            }),
+                        ));
+                    }
+                    ListItem::new(Line::from(spans))
                 }
                 RailRow::ClosedToggle => {
                     let count_str = closed_count.to_string();

@@ -5,14 +5,14 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span, Text};
-use ratatui::widgets::{Paragraph, Wrap};
+use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr;
 
 use crate::app::{AppState, BoardDocKind, FocusPane, SearchPane, ViewMode};
 use crate::layout::UiLayout;
 use crate::symbols::SymbolSet;
 use crate::theme::Theme;
-use crate::v5_adapter::RoleActivity;
+use crate::v5_adapter::{RoleActivity, compute_stage_progress};
 use crate::views::{
     apply_search_highlight_line, render_pane_frame, render_scrollbar_track, render_search_bar,
     section_header_line,
@@ -98,10 +98,26 @@ fn build_context_title(state: &AppState, ui: &UiLayout) -> String {
     } else {
         String::new()
     };
+    // Surface live stage progress pill when viewing a stage plan (`stages/NN_*.md`) or `state.md`.
+    let stage_progress_tag = state
+        .selected_v5_task
+        .as_ref()
+        .and_then(|v5| {
+            let stem = match &state.active_doc {
+                BoardDocKind::Stage(p) | BoardDocKind::File(p) => {
+                    p.file_stem().map(|s| s.to_string_lossy().to_string())?
+                }
+                BoardDocKind::State => v5.stage.clone(),
+                _ => return None,
+            };
+            compute_stage_progress(v5, &stem)
+                .map(|p| format!("{sep}{}", p.header_badge(state.ascii)))
+        })
+        .unwrap_or_default();
     let pos_tag = board_scroll_badge(state, ui);
 
     format!(
-        "{doc_name}{legacy_tag}{mode_tag}{sep}{edit_tag}{sep}{pos_tag}{sep}{}",
+        "{doc_name}{legacy_tag}{stage_progress_tag}{mode_tag}{sep}{edit_tag}{sep}{pos_tag}{sep}{}",
         short_path(&ws.path)
     )
 }
@@ -136,7 +152,7 @@ fn format_runtime_mode_plain(state: &AppState, v5: &TaskStateV5) -> String {
 }
 
 fn board_scroll_badge(state: &AppState, ui: &UiLayout) -> String {
-    let total = state.board_total_lines(ui.board_body.width.saturating_sub(1).max(1));
+    let total = state.board_total_lines(ui.board_body.width);
     let viewport = ui.board_body.height as usize;
     if total <= viewport || viewport == 0 {
         return "All".to_string();
@@ -470,24 +486,76 @@ fn render_document_body(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
     } else {
         (area, None)
     };
-    let mut rendered = state.render_document(content_area.width.saturating_sub(1).max(1));
-    if matches!(state.active_doc, BoardDocKind::State)
-        && !state.live_runtime.in_flight_roles.is_empty()
-    {
+    let content_w = AppState::board_content_width(content_area.width);
+    let mut rendered = state.render_document(content_w);
+    if matches!(state.active_doc, BoardDocKind::State) {
         let sym = SymbolSet::for_ascii(state.ascii);
-        let roles_txt = state.live_runtime.in_flight_roles.join(", ");
-        if let Some(state_line) = rendered
-            .lines
-            .iter_mut()
-            .find(|line| line.spans.iter().any(|s| s.content.as_ref() == "State: "))
+        if !state.live_runtime.in_flight_roles.is_empty() {
+            let roles_txt = state.live_runtime.in_flight_roles.join(", ");
+            if let Some(state_line) = rendered
+                .lines
+                .iter_mut()
+                .find(|line| line.spans.iter().any(|s| s.content.as_ref() == "State: "))
+            {
+                state_line
+                    .spans
+                    .push(Span::styled("  ", Style::default().bg(theme.panel_bg)));
+                state_line.spans.push(Span::styled(
+                    format!("{} running ({roles_txt})", sym.running),
+                    Style::default()
+                        .fg(theme.accent)
+                        .bg(theme.panel_bg)
+                        .add_modifier(Modifier::BOLD),
+                ));
+            }
+        }
+        if let Some(v5) = state.selected_v5_task.as_ref()
+            && let Some(prog) = compute_stage_progress(v5, &v5.stage)
+            && let Some(stage_line) = rendered
+                .lines
+                .iter_mut()
+                .find(|line| line.spans.iter().any(|s| s.content.as_ref() == "Stage: "))
         {
-            state_line
+            let (icon, col, label) = if !prog.running_codes.is_empty() {
+                (
+                    sym.running,
+                    theme.accent,
+                    format!(
+                        "{} running {}",
+                        prog.short_ratio(),
+                        prog.running_codes.join(",")
+                    ),
+                )
+            } else if !prog.blocked_codes.is_empty() {
+                (
+                    sym.blocked,
+                    theme.warning,
+                    format!(
+                        "{} blocked {}",
+                        prog.short_ratio(),
+                        prog.blocked_codes.join(",")
+                    ),
+                )
+            } else if prog.is_all_done() {
+                (
+                    sym.done,
+                    theme.success,
+                    format!("{} slices done", prog.short_ratio()),
+                )
+            } else {
+                (
+                    sym.running,
+                    theme.info,
+                    format!("{} slices", prog.short_ratio()),
+                )
+            };
+            stage_line
                 .spans
                 .push(Span::styled("  ", Style::default().bg(theme.panel_bg)));
-            state_line.spans.push(Span::styled(
-                format!("{} running ({roles_txt})", sym.running),
+            stage_line.spans.push(Span::styled(
+                format!("{icon} {label}"),
                 Style::default()
-                    .fg(theme.accent)
+                    .fg(col)
                     .bg(theme.panel_bg)
                     .add_modifier(Modifier::BOLD),
             ));
@@ -499,7 +567,8 @@ fn render_document_body(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
         }
     }
     let total_lines = rendered.lines.len();
-    let has_scrollbar = total_lines > content_area.height as usize && content_area.width > 1;
+    let vp = content_area.height as usize;
+    let has_scrollbar = total_lines > vp && content_area.width > 1;
     let text_area = if has_scrollbar {
         Rect::new(
             content_area.x,
@@ -510,15 +579,23 @@ fn render_document_body(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
     } else {
         content_area
     };
-    let max_scroll = total_lines.saturating_sub(content_area.height as usize);
-    let scroll_y = (state.main_scroll as usize).min(max_scroll) as u16;
+    let max_scroll = total_lines.saturating_sub(vp);
+    let scroll_y = (state.main_scroll as usize).min(max_scroll);
+    let visible_end = (scroll_y + vp).min(total_lines);
+    let visible_lines: Vec<Line<'static>> = if scroll_y < total_lines {
+        rendered.lines[scroll_y..visible_end].to_vec()
+    } else {
+        Vec::new()
+    };
 
-    let mut para = Paragraph::new(rendered)
+    let h_scroll = if state.wrap_lines {
+        0
+    } else {
+        state.main_h_scroll
+    };
+    let para = Paragraph::new(visible_lines)
         .style(theme.panel_style())
-        .scroll((scroll_y, state.main_h_scroll));
-    if state.wrap_lines {
-        para = para.wrap(Wrap { trim: false });
-    }
+        .scroll((0, h_scroll));
     frame.render_widget(para, text_area);
     if let Some(sa) = search_area {
         render_search_bar(state, frame, sa, SearchPane::Board);
@@ -530,8 +607,8 @@ fn render_document_body(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
             hit.track,
             state,
             total_lines,
-            content_area.height as usize,
-            scroll_y as usize,
+            vp,
+            scroll_y,
             state.focus == FocusPane::Main,
         );
     }

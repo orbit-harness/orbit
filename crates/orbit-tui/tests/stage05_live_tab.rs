@@ -1684,3 +1684,105 @@ fn board_syncs_on_tick_log_shows_live_running_badge_and_suppresses_sender_double
         "Board State line must display live running role badge: {board_screen}"
     );
 }
+
+#[test]
+fn board_wrapped_stage_doc_scrolls_to_exact_bottom_and_shows_stage_progress_badges() {
+    use orbit_core::storage::UpsertSliceRequest;
+    use orbit_core::v5::schema::{SliceOutcome, WorkState};
+    use orbit_tui::app::BoardDocKind;
+
+    let repo = TempRepo::new("board_wrap_stage");
+    let mut rw = JsonlDirStorage::open(&repo.dir, OpenMode::ReadWrite).unwrap();
+    let mut req = CreateTaskRequest::simple("stage_wrap", "Board wrap & progress", "planner/p1");
+    req.workspace = repo.dir.display().to_string();
+    req.stage = "05_tui_live_acp_tab".into();
+    rw.create_task(req).unwrap();
+    for (sid, st, outcome) in [
+        (
+            "slice_5a_core",
+            WorkState::Done,
+            Some(SliceOutcome::Succeeded),
+        ),
+        (
+            "slice_5b_ui",
+            WorkState::Done,
+            Some(SliceOutcome::Succeeded),
+        ),
+        ("slice_5c_polish", WorkState::Running, None),
+    ] {
+        rw.upsert_slice(UpsertSliceRequest {
+            task_id: "stage_wrap".into(),
+            slice_id: sid.into(),
+            title: Some(sid.into()),
+            actor: "planner/p1".into(),
+            expected_attempt_id: None,
+            assign_owner: Some(Some("planner".into())),
+            bump_attempt: false,
+            state: Some(st),
+            outcome: Some(outcome),
+            depends_on: None,
+            claim_refs: None,
+            msg: None,
+            op_id: None,
+        })
+        .unwrap();
+    }
+    drop(rw);
+
+    let stages_dir = repo.dir.join(".orbit/tasks/stage_wrap/stages");
+    fs::create_dir_all(&stages_dir).unwrap();
+    let stage_file = stages_dir.join("05_tui_live_acp_tab.md");
+    let mut md = String::from("# Stage 05: Wrapped Scroll Test\n\n");
+    for i in 1..=22 {
+        md.push_str(&format!(
+            "- **Bullet {i}:** This is a deliberately very long Markdown paragraph describing detailed architectural invariants and multi-sentence rationale so that it wraps across multiple visual lines inside a narrow Board viewport ({i}).\n"
+        ));
+    }
+    md.push_str("\n### Slice 5E\n- FINAL_SLICE_5E_BOTTOM_MARKER\n");
+    fs::write(&stage_file, &md).unwrap();
+
+    let status = read_global_status(&repo.dir, true, false).unwrap();
+    let mut app = AppState::new(
+        repo.dir.clone(),
+        status,
+        Some("stage_wrap".into()),
+        false,
+        false,
+        (110, 26),
+    );
+    // Expand `stages/` in Rail and check State board shows live stage progress.
+    app.expanded_stages.insert("stage_wrap".into());
+    let state_screen = render_text(&app, 110, 26);
+    assert!(
+        state_screen.contains("Stage 05: 2/3 (running 5C)"),
+        "Board header must show live Stage 05 progress: {state_screen}"
+    );
+    assert!(
+        state_screen.contains("2/3"),
+        "Rail stages/ entry must show compact 2/3 progress ratio: {state_screen}"
+    );
+
+    // Open the long wrapped stage file in Board mode.
+    app.active_doc = BoardDocKind::Stage(stage_file.clone());
+    app.reload_active_doc();
+    let ui = compute_layout(&app, Rect::new(0, 0, 110, 26));
+    let total_visual = app.board_total_lines(ui.board_body.width);
+    let raw_lines = md.lines().count();
+    assert!(
+        total_visual > raw_lines + 20,
+        "wrapped visual line count ({total_visual}) must exceed raw line count ({raw_lines})"
+    );
+
+    // Click the very bottom of the Board scrollbar -> must reach FINAL_SLICE_5E_BOTTOM_MARKER!
+    let sb = ui.board_scrollbar.expect("board scrollbar hit");
+    app.reduce(click(sb.track.x, sb.track.bottom() - 1));
+    let bottom_screen = render_text(&app, 110, 26);
+    assert!(
+        bottom_screen.contains("FINAL_SLICE_5E_BOTTOM_MARKER"),
+        "dragging Board scrollbar to bottom must reveal final wrapped lines:\n{bottom_screen}"
+    );
+    assert!(
+        bottom_screen.contains("Stage 05: 2/3 (running 5C)"),
+        "stage doc header must show live Stage 05 progress: {bottom_screen}"
+    );
+}

@@ -627,8 +627,14 @@ impl AppState {
         dedupe_v5_board_markdown(&self.doc_content)
     }
 
+    /// Usable text width inside `board_body` (reserving 1 column for the scrollbar track).
+    pub fn board_content_width(area_width: u16) -> u16 {
+        area_width.saturating_sub(1).max(1)
+    }
+
     /// Render the active Board document through the bounded Markdown cache (or `syntect` for
-    /// non-Markdown assets under `assets/`).
+    /// non-Markdown assets under `assets/`), pre-wrapping lines to `viewport_width` when
+    /// `wrap_lines` is enabled so `lines.len()` matches exact visual rows.
     pub fn render_document(&self, viewport_width: u16) -> ratatui::text::Text<'static> {
         let is_markdown = self
             .doc_path
@@ -638,24 +644,36 @@ impl AppState {
             .is_none_or(|ext| {
                 ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown")
             });
-        if !is_markdown {
+        let raw = if !is_markdown {
             let hint = self
                 .doc_path
                 .as_ref()
                 .map(|p| p.to_string_lossy().to_string())
                 .unwrap_or_default();
             let lines = crate::highlight::highlight_lines_if_ready(&hint, &self.doc_content);
-            return ratatui::text::Text::from(lines);
+            ratatui::text::Text::from(lines)
+        } else {
+            let body = self.board_document_for_render();
+            crate::markdown::render_markdown_cached(
+                &body,
+                viewport_width as usize,
+                self.wrap_lines,
+                &self.theme,
+                self.ascii,
+                crate::highlight::is_ready(),
+            )
+        };
+        if !self.wrap_lines {
+            return raw;
         }
-        let body = self.board_document_for_render();
-        crate::markdown::render_markdown_cached(
-            &body,
-            viewport_width as usize,
-            self.wrap_lines,
-            &self.theme,
-            self.ascii,
-            crate::highlight::is_ready(),
-        )
+        let wrap_w = viewport_width.max(1) as usize;
+        let mut wrapped = Vec::with_capacity(raw.lines.len());
+        for line in raw.lines {
+            for chunk in crate::views::wrap_styled_spans(&line.spans, wrap_w) {
+                wrapped.push(ratatui::text::Line::from(chunk));
+            }
+        }
+        ratatui::text::Text::from(wrapped)
     }
 
     pub fn search_query_for(&self, pane: SearchPane) -> Option<&str> {
@@ -712,7 +730,7 @@ impl AppState {
                     self,
                     Rect::new(0, 0, self.terminal_size.0, self.terminal_size.1),
                 );
-                let rendered = self.render_document(ui.board_body.width);
+                let rendered = self.render_document(Self::board_content_width(ui.board_body.width));
                 rendered
                     .lines
                     .iter()
@@ -2628,7 +2646,7 @@ impl AppState {
     }
 
     pub fn board_total_lines(&self, width: u16) -> usize {
-        self.render_document(width.saturating_sub(1).max(1))
+        self.render_document(Self::board_content_width(width))
             .lines
             .len()
     }

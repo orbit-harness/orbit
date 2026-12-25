@@ -339,6 +339,151 @@ fn last_handoff_actor_role(root: &Path, task_id: &str) -> Option<String> {
     None
 }
 
+/// Live slice-backed progress summary for a numbered stage (`stages/NN_*.md`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StageProgress {
+    pub stage_num: u32,
+    pub total: usize,
+    pub done: usize,
+    pub running_codes: Vec<String>,
+    pub blocked_codes: Vec<String>,
+    pub first_code: String,
+    pub last_code: String,
+}
+
+impl StageProgress {
+    pub fn is_all_done(&self) -> bool {
+        self.total > 0 && self.done == self.total
+    }
+
+    pub fn short_ratio(&self) -> String {
+        format!("{}/{}", self.done, self.total)
+    }
+
+    pub fn header_badge(&self, ascii: bool) -> String {
+        let dash = if ascii { "-" } else { "–" };
+        if !self.running_codes.is_empty() {
+            format!(
+                "Stage {:02}: {}/{} (running {})",
+                self.stage_num,
+                self.done,
+                self.total,
+                self.running_codes.join(",")
+            )
+        } else if !self.blocked_codes.is_empty() {
+            format!(
+                "Stage {:02}: {}/{} (blocked {})",
+                self.stage_num,
+                self.done,
+                self.total,
+                self.blocked_codes.join(",")
+            )
+        } else if self.done == self.total {
+            let range = if self.first_code == self.last_code {
+                self.first_code.clone()
+            } else {
+                format!("{}{dash}{}", self.first_code, self.last_code)
+            };
+            format!(
+                "Stage {:02}: {}/{} done ({range})",
+                self.stage_num, self.done, self.total
+            )
+        } else {
+            format!(
+                "Stage {:02}: {}/{} done",
+                self.stage_num, self.done, self.total
+            )
+        }
+    }
+}
+
+pub fn stage_number_from_stem(stem: &str) -> Option<u32> {
+    let digits: String = stem
+        .trim()
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    if digits.is_empty() {
+        return None;
+    }
+    digits.parse::<u32>().ok()
+}
+
+fn short_slice_code(slice_id: &str) -> String {
+    let body = slice_id.strip_prefix("slice_").unwrap_or(slice_id);
+    let head = body.split('_').next().unwrap_or(body);
+    head.to_ascii_uppercase()
+}
+
+fn slice_belongs_to_stage(slice_id: &str, stage_num: u32) -> bool {
+    let lower = slice_id.to_ascii_lowercase();
+    let Some(rest) = lower.strip_prefix("slice_") else {
+        return false;
+    };
+    let prefix = stage_num.to_string();
+    let Some(after) = rest.strip_prefix(&prefix) else {
+        return false;
+    };
+    // Avoid `slice_10_...` matching Stage 1.
+    after.chars().next().is_none_or(|c| !c.is_ascii_digit())
+}
+
+/// Derive live stage progress from `v5.slices` for a stage stem (e.g. `05_tui_live_acp_tab`).
+pub fn compute_stage_progress(v5: &TaskStateV5, stage_stem: &str) -> Option<StageProgress> {
+    let stage_num = stage_number_from_stem(stage_stem)?;
+    let matching: Vec<_> = v5
+        .slices
+        .iter()
+        .filter(|s| slice_belongs_to_stage(&s.slice_id, stage_num))
+        .collect();
+    if matching.is_empty() {
+        return None;
+    }
+    let total = matching.len();
+    let done = matching
+        .iter()
+        .filter(|s| s.state == WorkState::Done)
+        .count();
+    let running_codes: Vec<String> = matching
+        .iter()
+        .filter(|s| s.state == WorkState::Running)
+        .map(|s| short_slice_code(&s.slice_id))
+        .collect();
+    let blocked_codes: Vec<String> = matching
+        .iter()
+        .filter(|s| s.state == WorkState::Blocked)
+        .map(|s| short_slice_code(&s.slice_id))
+        .collect();
+    let first_code = short_slice_code(&matching.first()?.slice_id);
+    let last_code = short_slice_code(&matching.last()?.slice_id);
+    Some(StageProgress {
+        stage_num,
+        total,
+        done,
+        running_codes,
+        blocked_codes,
+        first_code,
+        last_code,
+    })
+}
+
+/// Whether a stage file (`stages/NN_*.md`) should show a completed `✓` mark in Rail/Board.
+pub fn stage_is_completed(v5: &TaskStateV5, stage_stem: &str) -> bool {
+    let Some(num) = stage_number_from_stem(stage_stem) else {
+        return false;
+    };
+    if let Some(prog) = compute_stage_progress(v5, stage_stem) {
+        if !prog.is_all_done() {
+            return false;
+        }
+        // Completed if all slices are done AND either it's an earlier stage or task is done/review.
+        let active_num = stage_number_from_stem(&v5.stage);
+        return active_num.is_none_or(|a| num < a)
+            || matches!(v5.state, WorkState::Done | WorkState::Review);
+    }
+    stage_number_from_stem(&v5.stage).is_some_and(|active_num| num < active_num)
+}
+
 /// Strictly read-only trust check against `~/.config/orbit/trust.json` (`ORBIT_TRUST_FILE` override).
 pub fn load_repo_trusted(root: &Path) -> bool {
     is_root_trusted(root, None).unwrap_or(false)

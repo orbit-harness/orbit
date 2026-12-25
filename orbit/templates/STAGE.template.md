@@ -1,7 +1,7 @@
 # <NN_stage_name>
 
-Task: `<task_id>` · State: planned / running / blocked / reviewed
-Planner: (session) · Executors: (session + work item)
+Task: `<task_id>` · Status: planned/running/blocked/review/done
+Progress: `0/N slices` (`<slice> ○`) · Rev: `<rev>` · Planner / Executors: `<sessions>`
 
 ## Execution plan
 
