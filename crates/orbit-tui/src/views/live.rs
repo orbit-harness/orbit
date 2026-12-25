@@ -277,7 +277,7 @@ impl Default for LiveState {
             max_scroll: 0,
             rendered_lines: 0,
             viewport_height: 1,
-            collapse_tool_details: false,
+            collapse_tool_details: true,
             collapsed_tools: HashSet::new(),
             transcript_cursor: 0,
         }
@@ -1159,9 +1159,28 @@ impl LiveState {
         let blocks = self.active_blocks();
         let pending_perm = self.pending_perm_card_id().map(str::to_string);
 
-        let mut push_line = |line: Line<'static>, tool_key: Option<String>| {
+        let mut last_was_blank = true;
+        let mut last_was_compact = false;
+        let mut last_merged_seat: Option<String> = None;
+
+        let push_raw = |out: &mut Vec<Line<'static>>,
+                        tool_meta: &mut Vec<Option<String>>,
+                        last_blank: &mut bool,
+                        line: Line<'static>,
+                        toggle_key: Option<String>| {
+            *last_blank = false;
             out.push(line);
-            tool_meta.push(tool_key);
+            tool_meta.push(toggle_key);
+        };
+
+        let push_blank = |out: &mut Vec<Line<'static>>,
+                          tool_meta: &mut Vec<Option<String>>,
+                          last_blank: &mut bool| {
+            if !*last_blank {
+                out.push(Line::styled("", Style::default().bg(bg)));
+                tool_meta.push(None);
+                *last_blank = true;
+            }
         };
 
         let mut shown_any = false;
@@ -1180,100 +1199,195 @@ impl LiveState {
             }
             shown_any = true;
 
-            let ts_span = Span::styled(
-                format!("{}  ", block.ts),
-                Style::default().fg(theme.muted).bg(bg),
-            );
+            let role_color = role_accent_color(&block.role, theme);
+            let bar_glyph = if ascii { " | " } else { " ▎ " };
+            let make_bar = || Span::styled(bar_glyph, Style::default().fg(role_color).bg(bg));
+            let seat_display = block
+                .session_id
+                .as_deref()
+                .unwrap_or(block.role.as_str())
+                .to_string();
 
-            // In Merged mode, prefix each block with a distinct color-coded `role/seat` line.
-            if is_merged {
-                let seat_display = block
-                    .session_id
+            let is_auto_perm = block.kind == AcpLiveEventKind::Perm
+                && block.status.as_deref() == Some("approved")
+                && block
+                    .result
                     .as_deref()
-                    .unwrap_or(block.role.as_str())
-                    .to_string();
-                let role_color = role_accent_color(&block.role, theme);
-                let prefix_line = Line::from(vec![
-                    ts_span.clone(),
-                    Span::styled(
-                        seat_display,
-                        Style::default()
-                            .fg(role_color)
-                            .bg(bg)
-                            .add_modifier(Modifier::BOLD),
-                    ),
-                ]);
-                push_line(
-                    apply_search_highlight_line(&prefix_line, search_query, theme),
-                    None,
-                );
+                    .is_some_and(|r| r.contains("workspace_auto"));
+
+            let tool_key = block
+                .tool_id
+                .clone()
+                .unwrap_or_else(|| format!("tool_{block_idx}"));
+            let tool_collapsed =
+                self.collapse_tool_details ^ self.collapsed_tools.contains(&tool_key);
+            let thought_key = format!("thought_{block_idx}");
+            let thought_expanded = self.collapsed_tools.contains(&thought_key);
+
+            let is_compact_block = matches!(
+                block.kind,
+                AcpLiveEventKind::Start | AcpLiveEventKind::Attach | AcpLiveEventKind::Config
+            ) || is_auto_perm
+                || (block.kind == AcpLiveEventKind::Tool && tool_collapsed)
+                || (block.kind == AcpLiveEventKind::Thought && !thought_expanded);
+
+            // In Merged mode, show the role/seat header once per contiguous seat run
+            // with a colored left stripe (`▎`) to visually separate roles cleanly.
+            if is_merged {
+                let seat_changed = last_merged_seat.as_deref() != Some(seat_display.as_str());
+                if seat_changed {
+                    push_blank(&mut out, &mut tool_meta, &mut last_was_blank);
+                    let seat_hdr = Line::from(vec![
+                        make_bar(),
+                        Span::styled(
+                            format!("{}  ", block.ts),
+                            Style::default().fg(theme.muted).bg(bg),
+                        ),
+                        Span::styled(
+                            seat_display.clone(),
+                            Style::default()
+                                .fg(role_color)
+                                .bg(bg)
+                                .add_modifier(Modifier::BOLD),
+                        ),
+                    ]);
+                    push_raw(
+                        &mut out,
+                        &mut tool_meta,
+                        &mut last_was_blank,
+                        apply_search_highlight_line(&seat_hdr, search_query, theme),
+                        None,
+                    );
+                    last_merged_seat = Some(seat_display.clone());
+                } else if !is_compact_block && last_was_compact {
+                    push_blank(&mut out, &mut tool_meta, &mut last_was_blank);
+                }
+            } else if !is_compact_block && last_was_compact {
+                push_blank(&mut out, &mut tool_meta, &mut last_was_blank);
             }
 
-            let leading_ts = if is_merged {
-                Span::styled("  ", Style::default().bg(bg))
-            } else {
-                ts_span
+            let prefix_spans = |show_ts: bool| -> Vec<Span<'static>> {
+                if is_merged {
+                    vec![make_bar(), Span::styled(" ", Style::default().bg(bg))]
+                } else if show_ts {
+                    vec![Span::styled(
+                        format!("{}  ", block.ts),
+                        Style::default().fg(theme.muted).bg(bg),
+                    )]
+                } else {
+                    vec![Span::styled("  ", Style::default().bg(bg))]
+                }
             };
+
+            let body_wrap_w = width.saturating_sub(if is_merged { 6 } else { 4 }).max(16);
 
             match block.kind {
                 AcpLiveEventKind::Start | AcpLiveEventKind::Attach | AcpLiveEventKind::Config => {
                     let tag = format!("[{}]", block.kind.tag());
-                    let line = Line::from(vec![
-                        leading_ts,
-                        Span::styled(format!("{tag} "), Style::default().fg(theme.info).bg(bg)),
-                        Span::styled(
-                            truncate_display(&block.text, width.saturating_sub(20), ascii),
-                            Style::default().fg(theme.muted).bg(bg),
+                    let mut spans = prefix_spans(true);
+                    spans.push(Span::styled(
+                        format!("{tag} "),
+                        Style::default().fg(theme.muted).bg(bg),
+                    ));
+                    spans.push(Span::styled(
+                        truncate_display(
+                            &single_line_summary(&block.text),
+                            width.saturating_sub(22),
+                            ascii,
                         ),
-                    ]);
-                    push_line(
-                        apply_search_highlight_line(&line, search_query, theme),
+                        Style::default().fg(theme.muted).bg(bg),
+                    ));
+                    push_raw(
+                        &mut out,
+                        &mut tool_meta,
+                        &mut last_was_blank,
+                        apply_search_highlight_line(&Line::from(spans), search_query, theme),
                         None,
                     );
+                    last_was_compact = true;
                 }
                 AcpLiveEventKind::Thought => {
-                    let hdr = Line::from(vec![
-                        leading_ts,
-                        Span::styled(
-                            "[THOUGHT]",
-                            Style::default()
-                                .fg(theme.muted)
-                                .bg(bg)
-                                .add_modifier(Modifier::ITALIC),
-                        ),
-                    ]);
-                    push_line(apply_search_highlight_line(&hdr, search_query, theme), None);
-                    let body_style = Style::default()
+                    let clean_lines = trim_block_lines(wrap_block_text(&block.text, body_wrap_w));
+                    let first_line = block
+                        .text
+                        .lines()
+                        .map(str::trim)
+                        .find(|l| !l.is_empty())
+                        .unwrap_or("");
+                    let multi_line = clean_lines.len() > 1;
+                    let preview = if multi_line && !first_line.is_empty() {
+                        format!("{first_line}{}", if ascii { "..." } else { "…" })
+                    } else {
+                        first_line.to_string()
+                    };
+                    let thought_style = Style::default()
                         .fg(theme.muted)
                         .bg(bg)
                         .add_modifier(Modifier::ITALIC);
-                    for wrapped in wrap_block_text(&block.text, width.saturating_sub(2)) {
-                        let line = Line::from(Span::styled(format!("  {wrapped}"), body_style));
-                        push_line(
-                            apply_search_highlight_line(&line, search_query, theme),
-                            None,
-                        );
+                    let mut hdr_spans = prefix_spans(true);
+                    let glyph = if thought_expanded {
+                        sym.fold_open
+                    } else {
+                        sym.fold_closed
+                    };
+                    hdr_spans.push(Span::styled(format!("{glyph} [THOUGHT]"), thought_style));
+                    if !thought_expanded && !preview.is_empty() {
+                        hdr_spans.push(Span::styled(" ", Style::default().bg(bg)));
+                        hdr_spans.push(Span::styled(
+                            truncate_display(&preview, width.saturating_sub(26), ascii),
+                            thought_style,
+                        ));
                     }
-                    push_line(Line::styled("", Style::default().bg(bg)), None);
+                    push_raw(
+                        &mut out,
+                        &mut tool_meta,
+                        &mut last_was_blank,
+                        apply_search_highlight_line(&Line::from(hdr_spans), search_query, theme),
+                        Some(thought_key.clone()),
+                    );
+                    if thought_expanded {
+                        for wrapped in clean_lines {
+                            let mut bspans = prefix_spans(false);
+                            bspans.push(Span::styled(wrapped, thought_style));
+                            push_raw(
+                                &mut out,
+                                &mut tool_meta,
+                                &mut last_was_blank,
+                                apply_search_highlight_line(
+                                    &Line::from(bspans),
+                                    search_query,
+                                    theme,
+                                ),
+                                None,
+                            );
+                        }
+                        push_blank(&mut out, &mut tool_meta, &mut last_was_blank);
+                        last_was_compact = false;
+                    } else {
+                        last_was_compact = true;
+                    }
                 }
                 AcpLiveEventKind::Tool => {
-                    let name = block.tool_name.as_deref().unwrap_or("tool");
+                    let raw_name = block.tool_name.as_deref().unwrap_or("tool");
+                    let clean_name = single_line_summary(raw_name);
                     let st = block.status.as_deref().unwrap_or("running");
                     let (st_icon, st_color) = match st {
                         "completed" | "done" | "ok" => (sym.done, theme.success),
                         "failed" | "error" => (sym.error, theme.error),
                         _ => (sym.running, theme.accent),
                     };
-                    let tool_key = block
-                        .tool_id
-                        .clone()
-                        .unwrap_or_else(|| format!("tool_{block_idx}"));
-                    let has_details = block.args.as_deref().is_some_and(|s| !s.is_empty())
-                        || block.result.as_deref().is_some_and(|s| !s.is_empty());
-                    let collapsed =
-                        self.collapse_tool_details ^ self.collapsed_tools.contains(&tool_key);
+                    let max_title_w = width
+                        .saturating_sub(if is_merged { 28 } else { 34 })
+                        .max(12);
+                    let short_name = truncate_display(&clean_name, max_title_w, ascii);
+                    let title_was_truncated = short_name != clean_name;
+                    let pretty_args = block.args.as_deref().and_then(pretty_tool_args);
+                    let pretty_res = block.result.as_deref().and_then(pretty_tool_result);
+                    let has_details =
+                        title_was_truncated || pretty_args.is_some() || pretty_res.is_some();
+
                     let fold_glyph = if has_details {
-                        if collapsed {
+                        if tool_collapsed {
                             format!("{} ", sym.fold_closed)
                         } else {
                             format!("{} ", sym.fold_open)
@@ -1281,185 +1395,340 @@ impl LiveState {
                     } else {
                         String::new()
                     };
-                    let hdr = Line::from(vec![
-                        leading_ts,
-                        Span::styled(fold_glyph, Style::default().fg(theme.muted).bg(bg)),
-                        Span::styled(
-                            "[TOOL] ",
-                            Style::default()
-                                .fg(theme.info)
-                                .bg(bg)
-                                .add_modifier(Modifier::BOLD),
-                        ),
-                        Span::styled(
-                            name.to_string(),
-                            Style::default()
-                                .fg(theme.fg)
-                                .bg(bg)
-                                .add_modifier(Modifier::BOLD),
-                        ),
-                        Span::styled("  ", Style::default().bg(bg)),
-                        Span::styled(
-                            format!("{st_icon} {st}"),
-                            Style::default().fg(st_color).bg(bg),
-                        ),
-                    ]);
-                    push_line(
-                        apply_search_highlight_line(&hdr, search_query, theme),
-                        Some(tool_key),
+                    let mut hdr_spans = prefix_spans(true);
+                    hdr_spans.push(Span::styled(
+                        fold_glyph,
+                        Style::default().fg(theme.muted).bg(bg),
+                    ));
+                    hdr_spans.push(Span::styled(
+                        "[TOOL] ",
+                        Style::default()
+                            .fg(theme.info)
+                            .bg(bg)
+                            .add_modifier(Modifier::BOLD),
+                    ));
+                    hdr_spans.push(Span::styled(
+                        short_name,
+                        Style::default()
+                            .fg(theme.fg)
+                            .bg(bg)
+                            .add_modifier(Modifier::BOLD),
+                    ));
+                    hdr_spans.push(Span::styled("  ", Style::default().bg(bg)));
+                    hdr_spans.push(Span::styled(
+                        format!("{st_icon} {st}"),
+                        Style::default()
+                            .fg(st_color)
+                            .bg(bg)
+                            .add_modifier(Modifier::BOLD),
+                    ));
+                    push_raw(
+                        &mut out,
+                        &mut tool_meta,
+                        &mut last_was_blank,
+                        apply_search_highlight_line(&Line::from(hdr_spans), search_query, theme),
+                        Some(tool_key.clone()),
                     );
-                    if !collapsed {
-                        if let Some(args) = block.args.as_deref().filter(|s| !s.is_empty()) {
-                            for wrapped in wrap_block_text(args, width.saturating_sub(4)) {
-                                let line = Line::from(Span::styled(
-                                    format!("  {wrapped}"),
+                    if !tool_collapsed {
+                        if title_was_truncated {
+                            for wrapped in trim_block_lines(wrap_block_text(
+                                &format!("cmd: {clean_name}"),
+                                body_wrap_w,
+                            )) {
+                                let mut aspans = prefix_spans(false);
+                                aspans.push(Span::styled(
+                                    wrapped,
                                     Style::default().fg(theme.muted).bg(bg),
                                 ));
-                                push_line(
-                                    apply_search_highlight_line(&line, search_query, theme),
+                                push_raw(
+                                    &mut out,
+                                    &mut tool_meta,
+                                    &mut last_was_blank,
+                                    apply_search_highlight_line(
+                                        &Line::from(aspans),
+                                        search_query,
+                                        theme,
+                                    ),
                                     None,
                                 );
                             }
                         }
-                        if let Some(res) = block.result.as_deref().filter(|s| !s.is_empty()) {
+                        if let Some(args) = pretty_args {
+                            // Avoid duplicating exact command already printed above.
+                            if !title_was_truncated || !args.starts_with("cmd: ") {
+                                for wrapped in trim_block_lines(wrap_block_text(&args, body_wrap_w))
+                                {
+                                    let mut aspans = prefix_spans(false);
+                                    aspans.push(Span::styled(
+                                        wrapped,
+                                        Style::default().fg(theme.muted).bg(bg),
+                                    ));
+                                    push_raw(
+                                        &mut out,
+                                        &mut tool_meta,
+                                        &mut last_was_blank,
+                                        apply_search_highlight_line(
+                                            &Line::from(aspans),
+                                            search_query,
+                                            theme,
+                                        ),
+                                        None,
+                                    );
+                                }
+                            }
+                        }
+                        if let Some(res) = pretty_res {
                             let summary = format!(
-                                "  {} {} ({})",
+                                "{} {} ({})",
                                 sym.arrow,
                                 st,
-                                truncate_display(res, width.saturating_sub(18), ascii)
+                                truncate_display(&res, width.saturating_sub(22), ascii)
                             );
-                            let line = Line::from(Span::styled(
-                                summary,
-                                Style::default().fg(st_color).bg(bg),
-                            ));
-                            push_line(
-                                apply_search_highlight_line(&line, search_query, theme),
+                            let mut rspans = prefix_spans(false);
+                            rspans
+                                .push(Span::styled(summary, Style::default().fg(st_color).bg(bg)));
+                            push_raw(
+                                &mut out,
+                                &mut tool_meta,
+                                &mut last_was_blank,
+                                apply_search_highlight_line(
+                                    &Line::from(rspans),
+                                    search_query,
+                                    theme,
+                                ),
                                 None,
                             );
                         }
+                        push_blank(&mut out, &mut tool_meta, &mut last_was_blank);
+                        last_was_compact = false;
+                    } else {
+                        last_was_compact = true;
                     }
-                    push_line(Line::styled("", Style::default().bg(bg)), None);
                 }
-                AcpLiveEventKind::Agent => {
-                    let hdr = Line::from(vec![
-                        leading_ts,
-                        Span::styled(
-                            "[AGENT]",
+                AcpLiveEventKind::Agent | AcpLiveEventKind::Plan => {
+                    let is_plan = block.kind == AcpLiveEventKind::Plan;
+                    let (tag_str, tag_color, body_color) = if is_plan {
+                        ("[PLAN]", theme.warning, theme.warning)
+                    } else {
+                        ("[AGENT]", theme.accent, theme.fg)
+                    };
+                    let block_key = format!("block_{block_idx}");
+                    let wrapped_all = trim_block_lines(wrap_block_text(&block.text, body_wrap_w));
+                    let needs_trunc = wrapped_all.len() > LONG_OUTPUT_PREVIEW_LINES;
+                    let expanded = !needs_trunc || self.collapsed_tools.contains(&block_key);
+
+                    let mut hdr_spans = prefix_spans(true);
+                    if needs_trunc {
+                        hdr_spans.push(Span::styled(
+                            format!(
+                                "{} ",
+                                if expanded {
+                                    sym.fold_open
+                                } else {
+                                    sym.fold_closed
+                                }
+                            ),
+                            Style::default().fg(theme.muted).bg(bg),
+                        ));
+                    }
+                    hdr_spans.push(Span::styled(
+                        tag_str,
+                        Style::default()
+                            .fg(tag_color)
+                            .bg(bg)
+                            .add_modifier(Modifier::BOLD),
+                    ));
+                    push_raw(
+                        &mut out,
+                        &mut tool_meta,
+                        &mut last_was_blank,
+                        apply_search_highlight_line(&Line::from(hdr_spans), search_query, theme),
+                        needs_trunc.then(|| block_key.clone()),
+                    );
+
+                    let visible_count = if expanded {
+                        wrapped_all.len()
+                    } else {
+                        LONG_OUTPUT_PREVIEW_LINES
+                    };
+                    let body_style = Style::default().fg(body_color).bg(bg);
+                    for wrapped in wrapped_all.iter().take(visible_count) {
+                        let mut bspans = prefix_spans(false);
+                        bspans.push(Span::styled(wrapped.clone(), body_style));
+                        push_raw(
+                            &mut out,
+                            &mut tool_meta,
+                            &mut last_was_blank,
+                            apply_search_highlight_line(&Line::from(bspans), search_query, theme),
+                            None,
+                        );
+                    }
+                    if needs_trunc && !expanded {
+                        let hidden_n = wrapped_all.len() - LONG_OUTPUT_PREVIEW_LINES;
+                        let ellipsis = if ascii { "..." } else { "…" };
+                        let mut more_spans = prefix_spans(false);
+                        more_spans.push(Span::styled(
+                            format!(
+                                "{} {ellipsis} (+{hidden_n} more lines · Enter/click to expand)",
+                                sym.fold_closed
+                            ),
                             Style::default()
                                 .fg(theme.accent)
                                 .bg(bg)
-                                .add_modifier(Modifier::BOLD),
-                        ),
-                    ]);
-                    push_line(apply_search_highlight_line(&hdr, search_query, theme), None);
-                    let body_style = Style::default().fg(theme.fg).bg(bg);
-                    for wrapped in wrap_block_text(&block.text, width.saturating_sub(2)) {
-                        let line = Line::from(Span::styled(format!("  {wrapped}"), body_style));
-                        push_line(
-                            apply_search_highlight_line(&line, search_query, theme),
-                            None,
-                        );
-                    }
-                    push_line(Line::styled("", Style::default().bg(bg)), None);
-                }
-                AcpLiveEventKind::Plan => {
-                    let hdr = Line::from(vec![
-                        leading_ts,
-                        Span::styled(
-                            "[PLAN]",
-                            Style::default()
-                                .fg(theme.warning)
-                                .bg(bg)
-                                .add_modifier(Modifier::BOLD),
-                        ),
-                    ]);
-                    push_line(apply_search_highlight_line(&hdr, search_query, theme), None);
-                    for wrapped in wrap_block_text(&block.text, width.saturating_sub(2)) {
-                        let line = Line::from(Span::styled(
-                            format!("  {wrapped}"),
-                            Style::default().fg(theme.warning).bg(bg),
+                                .add_modifier(Modifier::ITALIC),
                         ));
-                        push_line(
-                            apply_search_highlight_line(&line, search_query, theme),
-                            None,
+                        push_raw(
+                            &mut out,
+                            &mut tool_meta,
+                            &mut last_was_blank,
+                            apply_search_highlight_line(
+                                &Line::from(more_spans),
+                                search_query,
+                                theme,
+                            ),
+                            Some(block_key),
                         );
                     }
-                    push_line(Line::styled("", Style::default().bg(bg)), None);
+                    push_blank(&mut out, &mut tool_meta, &mut last_was_blank);
+                    last_was_compact = false;
                 }
                 AcpLiveEventKind::Perm => {
-                    let st = block.status.as_deref().unwrap_or("pending");
-                    let (color, suffix) = match st {
-                        "approved" => (theme.success, format!("{} approved", sym.done)),
-                        "cancelled" | "denied" => (theme.error, format!("{} cancelled", sym.error)),
-                        _ => (theme.warning, format!("{} pending", sym.blocked)),
-                    };
-                    let hdr = Line::from(vec![
-                        leading_ts,
-                        Span::styled(
+                    if is_auto_perm {
+                        // Opt B: quiet 1-line muted note for workspace_auto approvals so real
+                        // pending/human permission prompts jump off the screen.
+                        let mut spans = prefix_spans(true);
+                        spans.push(Span::styled(
+                            format!("{} auto-approved ", sym.done),
+                            Style::default().fg(theme.muted).bg(bg),
+                        ));
+                        spans.push(Span::styled(
+                            truncate_display(
+                                &single_line_summary(&block.text),
+                                width.saturating_sub(28),
+                                ascii,
+                            ),
+                            Style::default().fg(theme.muted).bg(bg),
+                        ));
+                        push_raw(
+                            &mut out,
+                            &mut tool_meta,
+                            &mut last_was_blank,
+                            apply_search_highlight_line(&Line::from(spans), search_query, theme),
+                            None,
+                        );
+                        last_was_compact = true;
+                    } else {
+                        let st = block.status.as_deref().unwrap_or("pending");
+                        let (color, suffix) = match st {
+                            "approved" => (theme.success, format!("{} approved", sym.done)),
+                            "cancelled" | "denied" => {
+                                (theme.error, format!("{} cancelled", sym.error))
+                            }
+                            _ => (theme.warning, format!("{} pending", sym.blocked)),
+                        };
+                        let mut hdr_spans = prefix_spans(true);
+                        hdr_spans.push(Span::styled(
                             "[PERM] ",
                             Style::default()
                                 .fg(color)
                                 .bg(bg)
                                 .add_modifier(Modifier::BOLD),
-                        ),
-                        Span::styled(
-                            truncate_display(&block.text, width.saturating_sub(20), ascii),
+                        ));
+                        hdr_spans.push(Span::styled(
+                            truncate_display(
+                                &single_line_summary(&block.text),
+                                width.saturating_sub(22),
+                                ascii,
+                            ),
                             Style::default()
-                                .fg(theme.fg)
+                                .fg(theme.warning)
                                 .bg(bg)
                                 .add_modifier(Modifier::BOLD),
-                        ),
-                    ]);
-                    push_line(apply_search_highlight_line(&hdr, search_query, theme), None);
-                    let has_pending_perm = st == "pending"
-                        && block.card_id.as_deref().is_some()
-                        && block.card_id.as_deref() == pending_perm.as_deref();
-                    let hint = if has_pending_perm {
-                        "  ·  a choose · y allow once · n cancel"
-                    } else {
-                        ""
-                    };
-                    let detail_text = match block.result.as_deref() {
-                        Some(res) if !res.is_empty() => format!("  {suffix} ({res}){hint}"),
-                        _ => format!("  {suffix}{hint}"),
-                    };
-                    let detail = Line::from(Span::styled(
-                        detail_text,
-                        Style::default()
-                            .fg(color)
-                            .bg(bg)
-                            .add_modifier(Modifier::BOLD),
-                    ));
-                    push_line(
-                        apply_search_highlight_line(&detail, search_query, theme),
-                        None,
-                    );
-                    push_line(Line::styled("", Style::default().bg(bg)), None);
+                        ));
+                        push_raw(
+                            &mut out,
+                            &mut tool_meta,
+                            &mut last_was_blank,
+                            apply_search_highlight_line(
+                                &Line::from(hdr_spans),
+                                search_query,
+                                theme,
+                            ),
+                            None,
+                        );
+                        let has_pending_perm = st == "pending"
+                            && block.card_id.as_deref().is_some()
+                            && block.card_id.as_deref() == pending_perm.as_deref();
+                        let hint = if has_pending_perm {
+                            "  ·  a choose · y allow once · n cancel"
+                        } else {
+                            ""
+                        };
+                        let detail_text = match block.result.as_deref() {
+                            Some(res) if !res.is_empty() => format!("{suffix} ({res}){hint}"),
+                            _ => format!("{suffix}{hint}"),
+                        };
+                        let mut dspans = prefix_spans(false);
+                        dspans.push(Span::styled(
+                            detail_text,
+                            Style::default()
+                                .fg(color)
+                                .bg(bg)
+                                .add_modifier(Modifier::BOLD),
+                        ));
+                        push_raw(
+                            &mut out,
+                            &mut tool_meta,
+                            &mut last_was_blank,
+                            apply_search_highlight_line(&Line::from(dspans), search_query, theme),
+                            None,
+                        );
+                        push_blank(&mut out, &mut tool_meta, &mut last_was_blank);
+                        last_was_compact = false;
+                    }
                 }
                 AcpLiveEventKind::End | AcpLiveEventKind::Error => {
                     let is_err = block.kind == AcpLiveEventKind::Error;
                     let color = if is_err { theme.error } else { theme.success };
                     let tag = if is_err { "[ERROR] " } else { "[END] " };
-                    let hdr = Line::from(vec![
-                        leading_ts,
-                        Span::styled(
-                            tag,
-                            Style::default()
-                                .fg(color)
-                                .bg(bg)
-                                .add_modifier(Modifier::BOLD),
+                    let mut hdr_spans = prefix_spans(true);
+                    hdr_spans.push(Span::styled(
+                        tag,
+                        Style::default()
+                            .fg(color)
+                            .bg(bg)
+                            .add_modifier(Modifier::BOLD),
+                    ));
+                    hdr_spans.push(Span::styled(
+                        truncate_display(
+                            &single_line_summary(&block.text),
+                            width.saturating_sub(22),
+                            ascii,
                         ),
-                        Span::styled(
-                            truncate_display(&block.text, width.saturating_sub(20), ascii),
-                            Style::default().fg(color).bg(bg),
-                        ),
-                    ]);
-                    push_line(apply_search_highlight_line(&hdr, search_query, theme), None);
-                    push_line(Line::styled("", Style::default().bg(bg)), None);
+                        Style::default().fg(color).bg(bg),
+                    ));
+                    push_raw(
+                        &mut out,
+                        &mut tool_meta,
+                        &mut last_was_blank,
+                        apply_search_highlight_line(&Line::from(hdr_spans), search_query, theme),
+                        None,
+                    );
+                    push_blank(&mut out, &mut tool_meta, &mut last_was_blank);
+                    last_was_compact = false;
                 }
             }
         }
-        drop(push_line);
+
+        // Trim any trailing blank separator line so scrolling to the bottom lands directly
+        // on the last line of content rather than wasted empty padding.
+        while out
+            .last()
+            .is_some_and(|l| l.spans.iter().all(|s| s.content.is_empty()))
+        {
+            out.pop();
+            tool_meta.pop();
+        }
 
         if !shown_any && hidden_thoughts > 0 {
             out.push(Line::styled(
@@ -1988,6 +2257,107 @@ fn is_nav_row_selected(live: &LiveState, target: &LiveNavTarget) -> bool {
         }
         _ => false,
     }
+}
+
+const LONG_OUTPUT_PREVIEW_LINES: usize = 3;
+
+fn single_line_summary(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn trim_block_lines(mut lines: Vec<String>) -> Vec<String> {
+    while lines.first().is_some_and(|l| l.trim().is_empty()) {
+        lines.remove(0);
+    }
+    while lines.last().is_some_and(|l| l.trim().is_empty()) {
+        lines.pop();
+    }
+    if lines.is_empty() {
+        lines.push(String::new());
+    }
+    lines
+}
+
+fn pretty_tool_args(args: &str) -> Option<String> {
+    let trimmed = args.trim();
+    if trimmed.is_empty() || trimmed == "{}" {
+        return None;
+    }
+    if trimmed.starts_with('{')
+        && let Ok(serde_json::Value::Object(map)) =
+            serde_json::from_str::<serde_json::Value>(trimmed)
+    {
+        if let Some(cmd) = map.get("CommandLine").and_then(|v| v.as_str()) {
+            let clean = single_line_summary(cmd);
+            if !clean.is_empty() {
+                return Some(format!("cmd: {clean}"));
+            }
+        }
+        if let Some(path) = map
+            .get("Path")
+            .or_else(|| map.get("path"))
+            .and_then(|v| v.as_str())
+        {
+            return Some(format!("path: {path}"));
+        }
+        if let Some(q) = map
+            .get("Query")
+            .or_else(|| map.get("query"))
+            .and_then(|v| v.as_str())
+        {
+            return Some(format!("query: {q}"));
+        }
+        let mut parts = Vec::new();
+        for (k, v) in map {
+            if matches!(
+                k.as_str(),
+                "WaitMsBeforeAsync" | "BypassSandbox" | "toolSummary"
+            ) {
+                continue;
+            }
+            let val_s = match v {
+                serde_json::Value::String(s) => single_line_summary(&s),
+                other => other.to_string(),
+            };
+            if !val_s.is_empty() {
+                parts.push(format!("{k}: {val_s}"));
+            }
+        }
+        if !parts.is_empty() {
+            return Some(parts.join(" · "));
+        }
+    }
+    Some(trimmed.to_string())
+}
+
+fn pretty_tool_result(res: &str) -> Option<String> {
+    let trimmed = res.trim();
+    if trimmed.is_empty() || trimmed == "{}" {
+        return None;
+    }
+    if trimmed.starts_with('{')
+        && let Ok(serde_json::Value::Object(map)) =
+            serde_json::from_str::<serde_json::Value>(trimmed)
+    {
+        let exit = map.get("exit_code").and_then(|v| v.as_i64());
+        let first_out = map.get("output").and_then(|v| v.as_str()).and_then(|o| {
+            o.lines()
+                .map(str::trim)
+                .find(|l| {
+                    !l.is_empty()
+                        && !l.starts_with("Command exited with code")
+                        && *l != "Command output:"
+                })
+                .map(str::to_string)
+        });
+        match (exit, first_out) {
+            (Some(code), Some(line)) => return Some(format!("exit {code} · {line}")),
+            (Some(code), None) => return Some(format!("exit {code}")),
+            (None, Some(line)) => return Some(line),
+            (None, None) => return None,
+        }
+    }
+    Some(single_line_summary(trimmed))
 }
 
 fn pad_to_width(s: &str, width: usize) -> String {

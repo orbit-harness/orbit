@@ -738,7 +738,8 @@ pub fn render(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
             visual = render_for_width(width);
         }
         let total = visual.len();
-        let start = state.files.code_scroll.min(total.saturating_sub(1));
+        let max_scroll = total.saturating_sub(inner_h);
+        let start = state.files.code_scroll.min(max_scroll);
         let end = (start + inner_h).min(total);
         let slice: Vec<Line<'static>> = if total == 0 {
             vec![Line::styled(
@@ -868,12 +869,13 @@ pub fn render(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
         first_indices = f;
     }
     let total_visual = visual_lines.len();
+    let max_visual = total_visual.saturating_sub(inner_h);
     let logical_start = state.files.code_scroll.min(total_logical.saturating_sub(1));
     let start_visual = first_indices
         .get(logical_start)
         .copied()
         .unwrap_or(0)
-        .min(total_visual.saturating_sub(1));
+        .min(max_visual);
     let end_visual = (start_visual + inner_h).min(total_visual);
     let rendered: Vec<Line<'static>> = visual_lines[start_visual..end_visual].to_vec();
 
@@ -884,7 +886,9 @@ pub fn render(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
     if let Some(sa) = search_area {
         crate::views::render_search_bar(state, frame, sa, crate::app::SearchPane::Files);
     }
-    if let Some(hit) = crate::layout::ScrollbarHit::from_inner(content_area) {
+    if total_visual > inner_h
+        && let Some(hit) = crate::layout::ScrollbarHit::from_inner(content_area)
+    {
         render_scrollbar_track(
             frame,
             hit.track,
@@ -895,4 +899,61 @@ pub fn render(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
             code_focused,
         );
     }
+}
+
+/// Compute the exact rendered visual line count for the `Files` code/markdown viewer
+/// so scrollbar hit-testing and drag offsets match the rendered viewport 1:1.
+pub fn code_viewer_total_lines(
+    state: &AppState,
+    code_area: Rect,
+    bordered: bool,
+) -> (usize, usize) {
+    let inner = crate::layout::pane_inner_rect(code_area, bordered);
+    let search_active =
+        state.search.open && state.search.pane == Some(crate::app::SearchPane::Files);
+    let content_h = if search_active && inner.height > 1 {
+        inner.height - 1
+    } else {
+        inner.height
+    } as usize;
+    let is_notice = state.files.open_content.starts_with("Binary file (")
+        || state.files.open_content.starts_with("Large file (");
+    let width = inner.width.saturating_sub(1).max(1) as usize;
+    if state.files.is_rendered_markdown() && !is_notice {
+        let text = crate::markdown::render_markdown_cached(
+            &state.files.open_content,
+            width,
+            state.wrap_lines,
+            &state.theme,
+            state.ascii,
+            highlight::is_ready(),
+        );
+        let total = if state.wrap_lines {
+            text.lines
+                .iter()
+                .map(|l| crate::views::wrap_styled_spans(&l.spans, width).len())
+                .sum()
+        } else {
+            text.lines.len()
+        };
+        return (total, content_h);
+    }
+    let logical: Vec<&str> = state.files.open_content.lines().collect();
+    if logical.is_empty() {
+        return (0, content_h);
+    }
+    if !state.wrap_lines {
+        return (logical.len(), content_h);
+    }
+    let digits = logical.len().to_string().len().max(3);
+    let gutter_w = digits + 3;
+    let content_w = width.saturating_sub(gutter_w).max(1);
+    let total: usize = logical
+        .iter()
+        .map(|l| {
+            let w = unicode_width::UnicodeWidthStr::width(*l);
+            if w == 0 { 1 } else { w.div_ceil(content_w) }
+        })
+        .sum();
+    (total, content_h)
 }

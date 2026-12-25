@@ -648,8 +648,10 @@ pub fn render_scrollbar_track(
         .end_symbol(None)
         .track_style(Style::default().fg(theme.border))
         .thumb_style(Style::default().fg(if focused { theme.accent } else { theme.muted }));
-    let mut scroll_state = ScrollbarState::new(total)
-        .position(offset.min(total.saturating_sub(1)))
+    let max_offset = total.saturating_sub(viewport);
+    let clamped_offset = offset.min(max_offset);
+    let mut scroll_state = ScrollbarState::new(max_offset.saturating_add(1))
+        .position(clamped_offset)
         .viewport_content_length(viewport);
     frame.render_stateful_widget(scrollbar, track, &mut scroll_state);
 }

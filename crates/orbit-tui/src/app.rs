@@ -1446,6 +1446,12 @@ impl AppState {
         self.live.rendered_lines = total;
         self.live.viewport_height = vp.max(1);
         self.live.max_scroll = max_scroll;
+        if max_scroll == 0 {
+            self.live.scroll = 0;
+            self.live.follow = true;
+            self.live.new_while_paused = 0;
+            return;
+        }
         if delta < 0 {
             self.live.follow = false;
             self.live.scroll = self.live.scroll.saturating_sub(delta.unsigned_abs());
@@ -2584,7 +2590,9 @@ impl AppState {
     }
 
     pub fn board_total_lines(&self, width: u16) -> usize {
-        self.render_document(width).lines.len()
+        self.render_document(width.saturating_sub(1).max(1))
+            .lines
+            .len()
     }
 
     fn scrollbar_pane_at(&self, ui: &UiLayout, col: u16, row: u16) -> Option<ScrollbarPane> {
@@ -2603,10 +2611,14 @@ impl AppState {
                 return Some(ScrollbarPane::FilesTree);
             }
             if let Some(hit) = ui.files_code_scrollbar
+                && let Some(code_area) = ui.files_code_area
                 && hit.contains(col, row)
-                && self.files.open_content.lines().count() > hit.track.height as usize
             {
-                return Some(ScrollbarPane::FilesCode);
+                let (total, vp) =
+                    crate::views::files::code_viewer_total_lines(self, code_area, ui.bordered);
+                if total > vp {
+                    return Some(ScrollbarPane::FilesCode);
+                }
             }
         }
         if self.active_mode == ViewMode::Diff {
@@ -2664,13 +2676,16 @@ impl AppState {
                 }
             }
             ScrollbarPane::FilesCode => {
-                if let Some(hit) = ui.files_code_scrollbar {
-                    let total = self.files.open_content.lines().count();
-                    let viewport = hit.track.height as usize;
+                if let Some(hit) = ui.files_code_scrollbar
+                    && let Some(code_area) = ui.files_code_area
+                {
+                    let (total, viewport) =
+                        crate::views::files::code_viewer_total_lines(self, code_area, ui.bordered);
                     let offset = scrollbar_click_to_offset(row, hit.track, total, viewport);
                     self.files.code_scroll = offset;
-                    if total > 0 {
-                        self.files.code_cursor = offset.min(total - 1);
+                    let logical = self.files.open_content.lines().count();
+                    if logical > 0 {
+                        self.files.code_cursor = offset.min(logical - 1);
                     }
                 }
             }
@@ -2702,9 +2717,18 @@ impl AppState {
             ScrollbarPane::LiveTranscript => {
                 if let Some(hit) = ui.live_transcript_scrollbar {
                     let (total, vp) = self.live_transcript_metrics(ui);
-                    let offset = scrollbar_click_to_offset(row, hit.track, total, vp);
-                    self.live.scroll = offset;
-                    self.live.follow = offset >= total.saturating_sub(vp);
+                    if total <= vp {
+                        self.live.scroll = 0;
+                        self.live.follow = true;
+                        self.live.new_while_paused = 0;
+                    } else {
+                        let offset = scrollbar_click_to_offset(row, hit.track, total, vp);
+                        self.live.scroll = offset;
+                        self.live.follow = offset >= total.saturating_sub(vp);
+                        if self.live.follow {
+                            self.live.new_while_paused = 0;
+                        }
+                    }
                 }
             }
             ScrollbarPane::Logs => {

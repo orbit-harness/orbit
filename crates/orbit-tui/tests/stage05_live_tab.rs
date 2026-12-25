@@ -69,11 +69,15 @@ fn click(col: u16, row: u16) -> AppEvent {
     })
 }
 
-fn render_text(state: &AppState, w: u16, h: u16) -> String {
+fn render_buf(state: &AppState, w: u16, h: u16) -> ratatui::buffer::Buffer {
     let backend = TestBackend::new(w, h);
     let mut term = Terminal::new(backend).unwrap();
     term.draw(|f| views::render(state, f)).unwrap();
-    let buf = term.backend().buffer().clone();
+    term.backend().buffer().clone()
+}
+
+fn render_text(state: &AppState, w: u16, h: u16) -> String {
+    let buf = render_buf(state, w, h);
     let mut out = String::new();
     for y in 0..h {
         for x in 0..w {
@@ -333,7 +337,14 @@ fn live_tab_top_bar_indicator_roles_sidebar_and_coalesced_transcript() {
     );
     assert!(live_screen.contains("[TOOL] read_file"), "{live_screen}");
     assert!(live_screen.contains("completed"), "{live_screen}");
-    assert!(live_screen.contains("2.1KB"), "{live_screen}");
+    assert!(
+        !live_screen.contains("2.1KB"),
+        "tools start collapsed by default: {live_screen}"
+    );
+    app.reduce(key(KeyCode::Char('t')));
+    let expanded_live = render_text(&app, 120, 34);
+    assert!(expanded_live.contains("2.1KB"), "{expanded_live}");
+    app.reduce(key(KeyCode::Char('t')));
     assert!(live_screen.contains("[AGENT]"), "{live_screen}");
     assert!(
         live_screen.contains("Phase B looks complete. Preparing handoff..."),
@@ -480,26 +491,18 @@ fn live_tool_details_fold_toggle_enter_space_and_header_click() {
         (120, 36),
     );
     app.reduce(key(KeyCode::Char('2')));
+    // Tools start collapsed by default (clean 1-line headers: name + status).
+    assert!(app.live.collapse_tool_details);
     let screen = render_text(&app, 120, 36);
     assert!(screen.contains("[TOOL] read_file"), "{screen}");
     assert!(
-        screen.contains("path: .orbit/tasks/fold_demo/state.md"),
-        "{screen}"
+        !screen.contains("path: .orbit/tasks/fold_demo/state.md"),
+        "tools should be collapsed by default: {screen}"
     );
-    assert!(screen.contains("2.1KB"), "{screen}");
     assert!(screen.contains("[TOOL] run_cmd"), "{screen}");
-    assert!(screen.contains("cmd: cargo test --offline"), "{screen}");
+    assert!(!screen.contains("cmd: cargo test --offline"), "{screen}");
 
-    // `t` folds all tool arguments/results.
-    app.reduce(key(KeyCode::Char('t')));
-    assert!(app.live.collapse_tool_details);
-    let folded = render_text(&app, 120, 36);
-    assert!(folded.contains("[TOOL] read_file"), "{folded}");
-    assert!(
-        !folded.contains("path: .orbit/tasks/fold_demo/state.md"),
-        "{folded}"
-    );
-    assert!(!folded.contains("cmd: cargo test --offline"), "{folded}");
+    // `t` expands all tool arguments/results, and pressing `t` again re-collapses them.
     app.reduce(key(KeyCode::Char('t')));
     assert!(!app.live.collapse_tool_details);
     let expanded = render_text(&app, 120, 36);
@@ -507,28 +510,37 @@ fn live_tool_details_fold_toggle_enter_space_and_header_click() {
         expanded.contains("path: .orbit/tasks/fold_demo/state.md"),
         "{expanded}"
     );
+    assert!(expanded.contains("2.1KB"), "{expanded}");
+    assert!(expanded.contains("cmd: cargo test --offline"), "{expanded}");
+    app.reduce(key(KeyCode::Char('t')));
+    assert!(app.live.collapse_tool_details);
+    let refolded = render_text(&app, 120, 36);
+    assert!(
+        !refolded.contains("path: .orbit/tasks/fold_demo/state.md"),
+        "{refolded}"
+    );
 
-    // Enter/Space toggles the nearest individual tool block at the transcript cursor.
+    // Enter/Space toggles the nearest individual tool block at the transcript cursor (expanding it).
     app.reduce(key(KeyCode::Enter));
     assert!(
         app.live.collapsed_tools.contains("tc_read"),
         "{:?}",
         app.live.collapsed_tools
     );
-    let no_read_args = render_text(&app, 120, 36);
+    let only_read_expanded = render_text(&app, 120, 36);
     assert!(
-        !no_read_args.contains("path: .orbit/tasks/fold_demo/state.md"),
-        "{no_read_args}"
+        only_read_expanded.contains("path: .orbit/tasks/fold_demo/state.md"),
+        "{only_read_expanded}"
     );
     assert!(
-        no_read_args.contains("cmd: cargo test --offline"),
-        "{no_read_args}"
+        !only_read_expanded.contains("cmd: cargo test --offline"),
+        "{only_read_expanded}"
     );
     app.reduce(key(KeyCode::Char(' ')));
     assert!(!app.live.collapsed_tools.contains("tc_read"));
-    assert!(render_text(&app, 120, 36).contains("path: .orbit/tasks/fold_demo/state.md"));
+    assert!(!render_text(&app, 120, 36).contains("path: .orbit/tasks/fold_demo/state.md"));
 
-    // Clicking a `[TOOL]` header line toggles that exact tool block.
+    // Clicking a `[TOOL]` header line toggles that exact tool block (expanding then re-collapsing).
     let before = render_text(&app, 120, 36);
     let row = before
         .lines()
@@ -538,24 +550,24 @@ fn live_tool_details_fold_toggle_enter_space_and_header_click() {
     let tr_area = ui.live_transcript_area.expect("transcript area");
     app.reduce(click(tr_area.x + 5, row));
     assert!(app.live.collapsed_tools.contains("tc_shell"));
-    let no_shell_args = render_text(&app, 120, 36);
+    let shell_expanded = render_text(&app, 120, 36);
     assert!(
-        !no_shell_args.contains("cmd: cargo test --offline"),
-        "{no_shell_args}"
+        shell_expanded.contains("cmd: cargo test --offline"),
+        "{shell_expanded}"
     );
     assert!(
-        no_shell_args.contains("path: .orbit/tasks/fold_demo/state.md"),
-        "{no_shell_args}"
+        !shell_expanded.contains("path: .orbit/tasks/fold_demo/state.md"),
+        "{shell_expanded}"
     );
     let ui = compute_layout(&app, Rect::new(0, 0, 120, 36));
     let tr_area = ui.live_transcript_area.expect("transcript area");
     let row = render_text(&app, 120, 36)
         .lines()
         .position(|line| line.contains("[TOOL] run_cmd"))
-        .expect("run_cmd header row after collapse") as u16;
+        .expect("run_cmd header row after expand") as u16;
     app.reduce(click(tr_area.x + 5, row));
     assert!(!app.live.collapsed_tools.contains("tc_shell"));
-    assert!(render_text(&app, 120, 36).contains("cmd: cargo test --offline"));
+    assert!(!render_text(&app, 120, 36).contains("cmd: cargo test --offline"));
 }
 
 fn seed_permission_live(
@@ -1086,14 +1098,14 @@ fn live_v2_unseen_badge_end_resume_and_history_cap_truncation() {
     .unwrap();
 
     let now = now_epoch_ms();
-    // Write 30 distinct agent blocks (> 50 lines) to exercise the 50-line cap.
-    for i in 0..30u64 {
+    // Write 65 compact 1-line tools (> 50-line cap even with tools collapsed by default!).
+    for i in 0..65u64 {
         let mut t = mk_ev(
             "planner",
             "antigravity",
             "wk_cap",
             &format!("14:32:{:02}", i % 60),
-            now.saturating_sub((40 - i) * 1000),
+            now.saturating_sub((70 - i) * 1000),
             AcpLiveEventKind::Tool,
         );
         t.session_id = Some("planner/agy-acp".into());
@@ -1155,5 +1167,225 @@ fn live_v2_unseen_badge_end_resume_and_history_cap_truncation() {
     assert!(
         bottom_screen.contains("NEW_EVENT_WHILE_PAUSED"),
         "{bottom_screen}"
+    );
+}
+
+#[test]
+fn scrollbar_thumb_reaches_bottom_disabled_when_short_and_recalculates_on_expand() {
+    let repo = TempRepo::new("sb_bounds");
+    let mut rw = JsonlDirStorage::open(&repo.dir, OpenMode::ReadWrite).unwrap();
+    let mut req = CreateTaskRequest::simple("sb_task", "Scrollbar bounds test", "planner/p1");
+    req.workspace = repo.dir.display().to_string();
+    rw.create_task(req).unwrap();
+    drop(rw);
+    let now = now_epoch_ms();
+    let mut short_ev = mk_ev(
+        "planner",
+        "antigravity",
+        "wk_sb",
+        "14:30:00",
+        now.saturating_sub(30_000),
+        AcpLiveEventKind::Agent,
+    );
+    short_ev.text = Some("SHORT_ONE_LINE".into());
+    append_acp_live_event(&repo.dir, "sb_task", &short_ev);
+
+    let status = read_global_status(&repo.dir, true, false).unwrap();
+    let mut app = AppState::new(
+        repo.dir.clone(),
+        status,
+        Some("sb_task".into()),
+        false,
+        false,
+        (110, 24),
+    );
+    app.reduce(key(KeyCode::Char('2')));
+    assert_eq!(app.live.max_scroll, 0);
+    let ui_short = compute_layout(&app, Rect::new(0, 0, 110, 24));
+    let sb = ui_short.live_transcript_scrollbar.expect("sb hit");
+    // Short content: no scrollbar thumb drawn, scrolling stays disabled at 0.
+    let short_buf = render_buf(&app, 110, 24);
+    for y in sb.track.y..sb.track.bottom() {
+        assert_ne!(short_buf[(sb.track.x, y)].symbol(), "█");
+    }
+    app.reduce(click(sb.track.x, sb.track.bottom() - 1));
+    assert_eq!(app.live.scroll, 0);
+
+    // Append 35 tool events so content clearly exceeds viewport (15 rows).
+    for i in 0..35u64 {
+        let mut t = mk_ev(
+            "planner",
+            "antigravity",
+            "wk_sb",
+            &format!("14:31:{:02}", i % 60),
+            now.saturating_sub((28 - i.min(27)) * 1000),
+            AcpLiveEventKind::Tool,
+        );
+        t.tool_id = Some(format!("sb_tc_{i}"));
+        t.tool_name = Some(format!("tool_item_{i:02}"));
+        t.status = Some("completed".into());
+        t.args = Some(format!("arg_detail_{i:02}"));
+        append_acp_live_event(&repo.dir, "sb_task", &t);
+    }
+    let mut end = mk_ev(
+        "planner",
+        "antigravity",
+        "wk_sb",
+        "14:32:00",
+        now,
+        AcpLiveEventKind::End,
+    );
+    end.text = Some("FINAL_LAST_LINE_MARKER".into());
+    append_acp_live_event(&repo.dir, "sb_task", &end);
+    app.reduce(orbit_tui::app::AppEvent::TickLog);
+
+    assert!(app.live.max_scroll > 0);
+    // At bottom (`follow == true`), the LAST content line is visible AND scrollbar thumb reaches the bottom cell!
+    let bot_buf = render_buf(&app, 110, 24);
+    let bot_txt = render_text(&app, 110, 24);
+    assert!(bot_txt.contains("FINAL_LAST_LINE_MARKER"), "{bot_txt}");
+    assert_eq!(
+        bot_buf[(sb.track.x, sb.track.bottom() - 1)].symbol(),
+        "█",
+        "scrollbar thumb must reach the bottom row when scrolled to max_scroll:\n{bot_txt}"
+    );
+
+    // Click top of scrollbar -> offset 0 and thumb reaches top cell!
+    app.reduce(click(sb.track.x, sb.track.y));
+    assert_eq!(app.live.scroll, 0);
+    let top_buf = render_buf(&app, 110, 24);
+    assert_eq!(
+        top_buf[(sb.track.x, sb.track.y)].symbol(),
+        "█",
+        "scrollbar thumb must reach top row at offset 0"
+    );
+
+    // Click bottom of scrollbar -> jumps straight to max_scroll and shows final line!
+    app.reduce(click(sb.track.x, sb.track.bottom() - 1));
+    assert_eq!(app.live.scroll, app.live.max_scroll);
+    assert!(render_text(&app, 110, 24).contains("FINAL_LAST_LINE_MARKER"));
+
+    // Expanding all tools via `t` immediately recalculates a larger max_scroll!
+    let prev_max = app.live.max_scroll;
+    app.reduce(key(KeyCode::Char('t')));
+    assert!(
+        app.live.max_scroll > prev_max,
+        "expanding tools must increase max_scroll ({} vs {prev_max})",
+        app.live.max_scroll
+    );
+}
+
+#[test]
+fn live_merged_visual_hierarchy_long_output_truncation_and_pretty_json_tools() {
+    let repo = TempRepo::new("hierarchy");
+    let mut rw = JsonlDirStorage::open(&repo.dir, OpenMode::ReadWrite).unwrap();
+    let mut req = CreateTaskRequest::simple("hier_task", "Hierarchy polish test", "planner/p1");
+    req.workspace = repo.dir.display().to_string();
+    rw.create_task(req).unwrap();
+    drop(rw);
+    let now = now_epoch_ms();
+
+    let mut th = mk_ev(
+        "planner",
+        "antigravity",
+        "wk_h",
+        "14:30:01",
+        now.saturating_sub(5000),
+        AcpLiveEventKind::Thought,
+    );
+    th.text = Some("Thought line 1\nThought line 2\n\n".into());
+    append_acp_live_event(&repo.dir, "hier_task", &th);
+
+    let mut auto_perm = mk_ev(
+        "planner",
+        "antigravity",
+        "wk_h",
+        "14:30:02",
+        now.saturating_sub(4000),
+        AcpLiveEventKind::Perm,
+    );
+    auto_perm.text = Some("File README.md".into());
+    auto_perm.status = Some("approved".into());
+    auto_perm.result = Some("workspace_auto -> allow".into());
+    append_acp_live_event(&repo.dir, "hier_task", &auto_perm);
+
+    let mut long_tool = mk_ev(
+        "planner",
+        "antigravity",
+        "wk_h",
+        "14:30:03",
+        now.saturating_sub(3000),
+        AcpLiveEventKind::Tool,
+    );
+    long_tool.tool_id = Some("tc_json".into());
+    long_tool.tool_name = Some("git status && echo VERY_LONG_COMMAND_TAIL_XYZ".into());
+    long_tool.status = Some("completed".into());
+    long_tool.args =
+        Some(r#"{"CommandLine":"git status --short","WaitMsBeforeAsync":5000}"#.into());
+    long_tool.result = Some(
+        r#"{"exit_code":0,"output":"Command exited with code 0.\n\nCommand output:\nM src/lib.rs\n"}"#
+            .into(),
+    );
+    append_acp_live_event(&repo.dir, "hier_task", &long_tool);
+
+    let mut long_agent = mk_ev(
+        "executor",
+        "pi",
+        "wk_h2",
+        "14:30:04",
+        now.saturating_sub(2000),
+        AcpLiveEventKind::Agent,
+    );
+    long_agent.text = Some("Line 1\nLine 2\nLine 3\nLine 4 hidden\nLine 5 hidden\n\n".into());
+    append_acp_live_event(&repo.dir, "hier_task", &long_agent);
+
+    let status = read_global_status(&repo.dir, true, false).unwrap();
+    let mut app = AppState::new(
+        repo.dir.clone(),
+        status,
+        Some("hier_task".into()),
+        false,
+        false,
+        (120, 36),
+    );
+    app.reduce(key(KeyCode::Char('2')));
+    app.reduce(key(KeyCode::Char('m')));
+    let merged = render_text(&app, 120, 36);
+    // Colored role left bar `▎`, quiet workspace_auto perm, collapsed thought preview,
+    // and >3-line agent output truncated with expandable prompt!
+    assert!(merged.contains("▎ "), "{merged}");
+    assert!(merged.contains("auto-approved File README.md"), "{merged}");
+    assert!(merged.contains("▸ [THOUGHT] Thought line 1"), "{merged}");
+    assert!(!merged.contains("Thought line 2"), "{merged}");
+    assert!(merged.contains("Line 3"), "{merged}");
+    assert!(!merged.contains("Line 4 hidden"), "{merged}");
+    assert!(merged.contains("+2 more lines"), "{merged}");
+
+    // Click the `+2 more lines` row -> expands full agent output!
+    let more_row = merged
+        .lines()
+        .position(|l| l.contains("+2 more lines"))
+        .expect("expand row") as u16;
+    let ui = compute_layout(&app, Rect::new(0, 0, 120, 36));
+    let tr = ui.live_transcript_area.expect("tr");
+    app.reduce(click(tr.x + 6, more_row));
+    let expanded_agent = render_text(&app, 120, 36);
+    assert!(expanded_agent.contains("Line 4 hidden"), "{expanded_agent}");
+    assert!(expanded_agent.contains("Line 5 hidden"), "{expanded_agent}");
+
+    // Press `t` -> expands tool with pretty-extracted `cmd:` and `exit 0 · M src/lib.rs` (no raw JSON!).
+    app.reduce(key(KeyCode::Char('t')));
+    let expanded_tool = render_text(&app, 120, 36);
+    assert!(
+        expanded_tool.contains("cmd: git status --short"),
+        "{expanded_tool}"
+    );
+    assert!(
+        expanded_tool.contains("exit 0 · M src/lib.rs"),
+        "{expanded_tool}"
+    );
+    assert!(
+        !expanded_tool.contains("WaitMsBeforeAsync"),
+        "{expanded_tool}"
     );
 }

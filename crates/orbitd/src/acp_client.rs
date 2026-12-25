@@ -1,7 +1,7 @@
 //! Reusable ACP v1 (Agent Client Protocol) JSON-RPC stdio client helpers
 //! shared by `AcpTransport` (`orbitd`) and `orbit acp` CLI subcommands.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use orbit_core::OrbitError;
@@ -250,6 +250,71 @@ pub fn extract_permission_options(params: &Value) -> Vec<AcpPermissionOption> {
 /// Conservative workspace safety check for opt-in `workspace_auto` permission mode.
 /// Approves ONLY clearly read/edit/test actions scoped inside `root`, and rejects
 /// destructive shell commands, network exfiltration, privilege escalation, or outside paths.
+/// Resolve the canonical Git common directory for `path` without spawning subprocesses,
+/// so linked Git worktrees sharing the same repo are recognized as sibling workspaces.
+fn resolve_git_common_dir(path: &Path) -> Option<PathBuf> {
+    let mut cur = if path.is_file() {
+        path.parent()?.to_path_buf()
+    } else if path.exists() {
+        path.to_path_buf()
+    } else {
+        // Walk up to the nearest existing ancestor for paths not yet created.
+        let mut anc = path.to_path_buf();
+        while !anc.exists() {
+            if !anc.pop() {
+                return None;
+            }
+        }
+        anc
+    };
+    loop {
+        let dot_git = cur.join(".git");
+        if dot_git.is_dir() {
+            return std::fs::canonicalize(&dot_git).ok().or(Some(dot_git));
+        }
+        if dot_git.is_file()
+            && let Ok(content) = std::fs::read_to_string(&dot_git)
+            && let Some(raw) = content
+                .lines()
+                .find_map(|l| l.trim().strip_prefix("gitdir:"))
+        {
+            let git_dir_raw = PathBuf::from(raw.trim());
+            let git_dir = if git_dir_raw.is_absolute() {
+                git_dir_raw
+            } else {
+                cur.join(git_dir_raw)
+            };
+            let commondir_file = git_dir.join("commondir");
+            if let Ok(rel) = std::fs::read_to_string(&commondir_file) {
+                let common = git_dir.join(rel.trim());
+                return std::fs::canonicalize(&common).ok().or(Some(common));
+            }
+            return std::fs::canonicalize(&git_dir).ok().or(Some(git_dir));
+        }
+        if !cur.pop() {
+            return None;
+        }
+    }
+}
+
+fn path_in_workspace_or_worktree(path: &Path, root: &Path, root_common: Option<&Path>) -> bool {
+    let canon_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let canon_path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    if canon_path.starts_with(&canon_root) || path.starts_with(root) {
+        return true;
+    }
+    if let Some(rc) = root_common
+        && let Some(pc) = resolve_git_common_dir(path)
+        && pc == rc
+    {
+        return true;
+    }
+    false
+}
+
+/// Evaluate whether an ACP `session/request_permission` payload is safe to auto-approve
+/// under `AcpPermissionPolicy::WorkspaceAuto` (allows workspace & sibling linked-worktree
+/// read/edit/inspect/test/orbit actions while gating destructive, network, push, or external ops).
 pub fn is_workspace_safe_permission(params: &Value, root: &Path) -> bool {
     let tool = params.get("toolCall").unwrap_or(params);
     let kind = tool
@@ -290,16 +355,20 @@ pub fn is_workspace_safe_permission(params: &Value, root: &Path) -> bool {
         return false;
     }
 
-    // If explicit file locations are supplied, every location must stay inside `root`.
+    let root_common = resolve_git_common_dir(root);
+
+    // If explicit file locations are supplied, every location must stay inside `root`
+    // or a sibling linked Git worktree sharing the same Git common directory.
     if let Some(locs) = tool.get("locations").and_then(Value::as_array) {
-        let root_str = root.to_string_lossy();
         for loc in locs {
             if let Some(p) = loc.get("path").and_then(Value::as_str) {
-                let path = Path::new(p);
-                if path.is_absolute() && !p.starts_with(root_str.as_ref()) {
+                if p.contains("..") {
                     return false;
                 }
-                if p.contains("..") {
+                let path = Path::new(p);
+                if path.is_absolute()
+                    && !path_in_workspace_or_worktree(path, root, root_common.as_deref())
+                {
                     return false;
                 }
             }
@@ -312,9 +381,20 @@ pub fn is_workspace_safe_permission(params: &Value, root: &Path) -> bool {
     ) || title.starts_with("read ")
         || title.starts_with("edit ")
         || title.starts_with("write ")
+        || title.starts_with("file ")
         || title.starts_with("cargo ")
         || title.starts_with("pytest")
         || title.starts_with("python3 -m unittest")
+        || title.starts_with("git status")
+        || title.starts_with("git diff")
+        || title.starts_with("git log")
+        || title.starts_with("git rev-parse")
+        || title.starts_with("git branch")
+        || title.starts_with("git show")
+        || title.starts_with("ls ")
+        || title.starts_with("rg ")
+        || title.starts_with("orbit ")
+        || title.contains("/orbit ")
 }
 
 /// Format a streaming ACP `session/update` notification into a single readable log line
@@ -1182,4 +1262,88 @@ pub async fn probe_acp_models(
         thinking_levels,
         session_id,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workspace_auto_allows_sibling_linked_worktree_and_safe_git_while_blocking_push() {
+        let base = std::env::temp_dir().join(format!(
+            "orbit-wt-perm-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let main_repo = base.join("main_repo");
+        let worktree = base.join("exec_wt");
+        let external = base.join("outside_repo");
+        let main_git = main_repo.join(".git");
+        let wt_gitdir = main_git.join("worktrees").join("exec_wt");
+        std::fs::create_dir_all(&wt_gitdir).unwrap();
+        std::fs::create_dir_all(&worktree).unwrap();
+        std::fs::create_dir_all(&external).unwrap();
+        std::fs::write(wt_gitdir.join("commondir"), "../..\n").unwrap();
+        std::fs::write(
+            worktree.join(".git"),
+            format!("gitdir: {}\n", wt_gitdir.display()),
+        )
+        .unwrap();
+
+        let wt_file = worktree.join("src_file.rs");
+        std::fs::write(&wt_file, "fn ok() {}\n").unwrap();
+        let ext_file = external.join("secret.txt");
+        std::fs::write(&ext_file, "nope\n").unwrap();
+
+        // Sibling linked worktree file edit -> safe!
+        let wt_edit = json!({
+            "toolCall": {
+                "kind": "edit",
+                "title": "edit src_file.rs",
+                "locations": [{"path": wt_file.display().to_string()}]
+            }
+        });
+        assert!(is_workspace_safe_permission(&wt_edit, &main_repo));
+
+        // Safe read-only git inspect & orbit commands -> safe!
+        let git_rev = json!({
+            "toolCall": {
+                "kind": "execute",
+                "title": format!("git rev-parse main origin/main && git -C {} rev-parse HEAD", worktree.display())
+            }
+        });
+        assert!(is_workspace_safe_permission(&git_rev, &main_repo));
+
+        let orbit_handoff = json!({
+            "toolCall": {
+                "kind": "execute",
+                "title": "/Users/test/.local/bin/orbit handoff --task orbit_opt --state review"
+            }
+        });
+        assert!(is_workspace_safe_permission(&orbit_handoff, &main_repo));
+
+        // External file outside repo + worktrees -> blocked!
+        let ext_edit = json!({
+            "toolCall": {
+                "kind": "edit",
+                "title": "edit secret.txt",
+                "locations": [{"path": ext_file.display().to_string()}]
+            }
+        });
+        assert!(!is_workspace_safe_permission(&ext_edit, &main_repo));
+
+        // git push -> always blocked for human approval!
+        let push_cmd = json!({
+            "toolCall": {
+                "kind": "execute",
+                "title": "git push origin main"
+            }
+        });
+        assert!(!is_workspace_safe_permission(&push_cmd, &main_repo));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }
