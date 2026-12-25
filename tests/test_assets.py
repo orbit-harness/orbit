@@ -255,7 +255,7 @@ class AssetTests(unittest.TestCase):
         self.assertIn("### Update an installation", readme)
         self.assertIn("### Uninstall", readme)
         self.assertIn("orbit/PROTOCOL.md", readme)
-        self.assertIn("orbit/INSTALL.md", readme)
+        self.assertIn("https://orbit-harness.github.io/orbit/", readme)
         self.assertIn("experiments/context-footprint/README.md", readme)
         self.assertEqual(readme.count("is missing or ambiguous"), 3, "setup/update/uninstall prompts must ask first")
 
@@ -548,10 +548,10 @@ class AssetTests(unittest.TestCase):
 
     def test_quickstart_guides_cover_core_workflows(self):
         readme = (ROOT / "README.md").read_text()
-        self.assertIn("QUICKSTART.md", readme)
+        self.assertIn("https://orbit-harness.github.io/orbit/", readme)
         self.assertIn("Model-tiered Cowork", readme)
         zh_readme = (ROOT / "README.zh-CN.md").read_text()
-        self.assertIn("QUICKSTART.zh-CN.md", zh_readme)
+        self.assertIn("https://orbit-harness.github.io/orbit/zh/", zh_readme)
         self.assertIn("分档模型协同", zh_readme)
 
         qs_en = (ROOT / "QUICKSTART.md").read_text()

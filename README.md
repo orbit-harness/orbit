@@ -1,75 +1,71 @@
-# Orbit
+<div align="center">
 
-[English](README.md) | [简体中文](README.zh-CN.md) | [Docs](https://orbit-harness.github.io/orbit/) | [Quick Start](QUICKSTART.md) | [Install](INSTALL.md) | [TUI Guide](docs/guides/tui.md) | [ACP Always-On](docs/guides/acp-always-on.md) | [Skills](skills/README.md) | [Examples](examples/README.md) | [Changelog](CHANGELOG.md) | [Contributing](CONTRIBUTING.md) | [Security](SECURITY.md)
+# Orbit
 
 **Keep agents in orbit around a single shared board.**
 
-A lightweight, local-first multi-agent and human-in-the-loop workflow for coding tasks across
-**Antigravity, Pi, Codex CLI, Claude Code, and 10+ ACP v1 harnesses**. Built around **layered
-rules for layered models**—pairing high-reasoning Planners with faster, lower-cost Executors
-over minimal, on-demand Markdown context—Orbit ships as a single-binary Rust CLI (`orbit`,
-with native 4-tab `orbit tui` and optional ACP-first `orbitd`) plus modular skills and an
-optional zero-dependency Python fallback (`coord.py`).
+A lightweight, local-first multi-agent and human-in-the-loop workflow across **Antigravity, Pi, Codex CLI, Claude Code, and 10+ ACP v1 harnesses**.
 
-![Orbit architecture overview](assets/orbit-arch.jpg)
+[![Docs](https://img.shields.io/badge/Docs-orbit--harness.github.io-0ea5e9?style=flat-square&logo=materialformkdocs&logoColor=white)](https://orbit-harness.github.io/orbit/)
+[![中文文档](https://img.shields.io/badge/%E4%B8%AD%E6%96%87%E6%96%87%E6%A1%A3-orbit--harness.github.io%2Fzh-0284c7?style=flat-square)](https://orbit-harness.github.io/orbit/zh/)
+[![Release](https://img.shields.io/github/v/release/orbit-harness/orbit?style=flat-square&color=10b981)](https://github.com/orbit-harness/orbit/releases)
+[![CI](https://img.shields.io/github/actions/workflow/status/orbit-harness/orbit/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/orbit-harness/orbit/actions/workflows/ci.yml)
+[![ACP v1](https://img.shields.io/badge/ACP-v1%20%C2%B7%2014%20Harnesses-6366f1?style=flat-square)](https://orbit-harness.github.io/orbit/guides/acp-always-on/)
+[![License](https://img.shields.io/github/license/orbit-harness/orbit?style=flat-square)](LICENSE)
+
+[English](README.md) · [简体中文](README.zh-CN.md) · [**Read the Docs**](https://orbit-harness.github.io/orbit/) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
+
+</div>
+
+![Orbit TUI Board annotated with Task, State, Role, and Next](docs/assets/tui-board-annotated.svg)
+
+## Try Orbit in 5 steps
+
+Works in any Git repository **or** plain empty folder. Full walkthrough, TUI guide, ACP setup, skills, and config docs live at **[orbit-harness.github.io/orbit](https://orbit-harness.github.io/orbit/)**.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.1
+orbit install --global                                      # guided EN/ZH setup (or: --yes --profile full)
+cd /path/to/your-repo && orbit init                         # 1-second init (Git repo, worktree, or plain folder)
+orbit init-task --task hello --goal "one-line change" --by planner --mode solo
+orbit tui                                                   # see `hello` live on Board (Neovim migration: orbit-ui --uninstall)
+```
+
+> **Trust boundary:** `orbit init` never enables auto-execution. `always-on` ACP wake and `.orbit/hooks/*` require explicit `orbit trust add` (an **input-loading consent gate, not an OS kernel sandbox**; see [SECURITY.md](SECURITY.md)).
 
 ## Positioning: Orbit vs. Native Subagents
 
 **Vendors make agents smarter inside one stack. Orbit makes different agents and humans collaborate on one shared, auditable task board.**
 
-Coding agents already ship subagents, goals, and swarms—but those loops usually live inside a single product and a single opaque thread. Orbit is a thin, file-based coworker layer: a shared task board, user-bound role sessions, model-tiered skeptical verification, explicit handoffs, and human decision points that work across Antigravity, Pi, Codex, Claude Code, and any ACP v1 tool you adopt. It keeps collaboration legible, portable, and cheap on context when more than one agent—or a human—has to own the same work.
-
 ### When to prefer Native Subagents vs. Orbit
 
 | Situation | Prefer |
 |---|---|
-| One agent in one product; fast internal decomposition; no cross-vendor handoff needed; "who decided what" matters less than shipping | **Native subagents / goals / swarms** |
-| Multiple agents, harnesses, or a human must share one auditable task truth, explicit handoffs, human gates, and low-context role isolation | **Orbit** (`orbit` CLI + `.orbit/` shared board) |
-
-## Quick install (v0.3.1)
-
-Install the single-binary `orbit` CLI (bundles native `orbit tui`, optional `orbitd`, embedded skills/templates, and `SHA256SUMS` verification):
-
-```bash
-# macOS / Linux (SHA256SUMS-verified; omit --version for auto-latest):
-curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.1
-# Windows PowerShell: irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
-# Homebrew / cargo-binstall / minimal headless build:
-brew install orbit-harness/tap/orbit
-cargo binstall orbit-cli                                 # or: cargo install --path crates/orbit-cli --no-default-features
-
-# Interactive EN/ZH module picker (Language -> Profile/Skills -> Harnesses -> UI):
-orbit install --global                                   # non-interactive: orbit install --global --yes --profile full
-orbit init                                               # 1-second repo setup (add --vendor for standalone coord.py)
-orbit tui                                                # native 4-tab cockpit (migrating from Neovim: orbit-ui --uninstall)
-```
-
-> **Trust boundary:** `orbit init` never enables auto-execution. `always-on` ACP wake and `.orbit/hooks/*` require explicit `~/.config/orbit/trust.json` opt-in (`orbit trust add`), which is an **input-loading consent gate, not an OS kernel sandbox** ([SECURITY.md](SECURITY.md) / `orbit guide trust`).
-
-## Modular architecture — pick only what you need
-
-Orbit is split into decoupled components connected by a thin, versioned contract ([orbit/PROTOCOL.md](orbit/PROTOCOL.md)):
-
-| Module | Role | What's inside | Docs |
-|---|---|---|---|
-| **`orbit` CLI + [`orbit/`](orbit/README.md)** *(Core)* | Shared-board kernel & CLI | `≤110`-word router (`AGENTS.md`), `WORKFLOW.md`, templates, Rust `orbit` + `orbitd` (optional ACP wake), vendored stdlib `coord.py`, and harness `adapters/` | [orbit/README.md](orbit/README.md) · [orbit/INSTALL.md](orbit/INSTALL.md) |
-| **[`skills/`](skills/README.md)** *(Opt-in plug-ins)* | 7 explicit skills | **Core lifecycle:** `bind-role`, `fork-task`, `task-cleaner`, `update-orbit`<br>**Standalone / enhanced:** `learn-from-target`, `dream-reflect`, `report-issue` | [skills/README.md](skills/README.md) · [Skills Guide](docs/guides/skills.md) |
-| **Native `orbit tui` & [`ui/`](ui/README.md)** *(Cockpit)* | Human control plane | Bundled Ratatui TUI (`Board`, `Live` ACP stream, `Files`, 6-layer `Diff`, themes, mouse, `--ascii`, EN/ZH); legacy Neovim [`ui/orbit-ui/`](ui/orbit-ui/README.md) deprecated in v0.3 → removed in v0.4 | [ui/README.md](ui/README.md) · [TUI Guide](docs/guides/tui.md) |
-
-**Common install profiles:** `Full` *(recommended — CLI + native `orbit tui` + all 7 skills)* · `Core` *(CLI + core lifecycle skills)* · `Minimal` *(CLI + router only)* · `Custom` *(multi-choice skill picker in `orbit install --global`)*.
+| One agent in one product; fast internal decomposition; no cross-vendor handoff needed | **Native subagents / goals / swarms** |
+| Multiple agents, harnesses, or a human sharing one auditable task truth, explicit handoffs, human gates, and low-context role isolation | **Orbit** (`orbit` CLI + `.orbit/` shared board) |
 
 ## Features
 
-- **Native 4-tab Terminal Cockpit (`orbit tui`):** `1 Board` (live task/stage/seat state + Decision Cards), `2 Live` (real-time ACP transcript, `Single`/`Merged` views, `v` thought rail, inline `[PERM]` `a/y/n`), `3 Files` (folded Git-badged tree + rendered Markdown), and `4 Diff` (Side-by-Side + 6-layer diff bar) with `terminal`/`gray`/`dark`/`light` themes, mouse, `--ascii`, and EN/ZH UI.
-- **ACP-first Always-On Cowork (`orbit acp` + `orbitd`):** Bind human-controlled sessions across 14 ACP v1 harnesses (`antigravity`, `claude-code`, `codex`, `gemini`, `opencode`, `copilot`, `cursor`, `goose`, `kimi-code`, `pi`, etc.), discover models/thinking via `orbit acp models`, and run `workspace_auto` or `supervised` wake loops with `max_hops` circuit breakers.
-- **Model-tiered Cowork (default) & Solo modes:** Pair a high-reasoning **Planner** (scope, design, core code, independent diff & raw-output audit) with faster **Executors** (bounded slices, test loops) + optional **Reviewer**—or use **Solo** mode for single-session tasks.
-- **Task-centric, local-first storage:** Each task lives in `.orbit/tasks/<id>/` (`state.md`, `README.md`, `stages/`, `assets/`, `runs/`); exclusive GPU/port/workspace claims live in `.orbit/shared/` with advisory locks, CAS checks, and seamless cross-harness `/task <id> <role|solo>` resume.
+- **One `task` as the working unit (Model-tiered Cowork & Solo):** Every task lives in `.orbit/tasks/<id>/` (`state.md`, `README.md`, `stages/`, `assets/`, `runs/`). Run one agent (`solo`) or pair a high-reasoning **Planner** with faster **Executors** (`cowork`) across harnesses with zero sibling-task leakage.
+- **Native 4-tab Terminal Cockpit (`orbit tui`):** `1 Board` (tasks, stage progress, live Role Seat Roster, Decision Cards), `2 Live` (real-time ACP transcript, `Single`/`Merged`, `v` thought rail, inline `[PERM]` `a/y/n`), `3 Files` (folded Git tree + rendered Markdown), and `4 Diff` (Side-by-Side + 6-layer bar), with `terminal`/`gray`/`dark`/`light` themes, mouse, `--ascii`, and EN/ZH UI.
+- **ACP-first Always-On (`orbit acp` + `orbitd`):** Bind human-controlled sessions across 14 ACP v1 harnesses (no `tmux` required), discover models/thinking with `orbit acp models`, and choose `supervised` or `workspace_auto` permissions with `max_hops` circuit breakers.
+- **7 Opt-in Explicit Skills:** `bind-role`, `fork-task`, `task-cleaner`, `update-orbit`, `learn-from-target`, `dream-reflect`, and `report-issue` — never invoked implicitly.
+
+## Modular architecture — pick only what you need
+
+| Module | What's inside |
+|---|---|
+| **`orbit` CLI + `orbit/`** *(Core)* | `≤110`-word router (`AGENTS.md`), `WORKFLOW.md`, templates, Rust `orbit` + `orbitd`, optional vendored `coord.py`, and harness adapters ([orbit/PROTOCOL.md](orbit/PROTOCOL.md)) |
+| **`skills/`** *(Opt-in plug-ins)* | 7 explicit skills (`bind-role`, `fork-task`, `task-cleaner`, `update-orbit`, `learn-from-target`, `dream-reflect`, `report-issue`) |
+| **Native `orbit tui`** *(Cockpit)* | Bundled Ratatui 4-tab cockpit (legacy Neovim `ui/orbit-ui/` deprecated in v0.3 → removed in v0.4) |
+
+![Orbit architecture overview](assets/orbit-arch.jpg)
 
 ## Design philosophy
 
 - **Low contextual aggressiveness:** Keep a tiny always-on router (`≤110` words) and load only `ORBIT.md`, `tasks/<id>/state.md`, and the active stage on entry; pull `runs/`, prior stages, `history.md`, or `shared/` strictly on demand.
 - **Human-in-the-loop at real gates:** Ask on ambiguity, scope/risk changes, ownership conflicts, destructive cleanup, acceptance, and push—never before routine steps.
-- **Explicit evolution:** Observed friction → proposed change → human approval → merge → validation. Never mutate rules silently.
+- **Explicit evolution:** Observed friction → proposed change → human approval → merge → validation.
 
 ## Low-cost context footprint & selective isolation
 
@@ -77,27 +73,13 @@ Verified mechanically in [experiments/context-footprint](experiments/context-foo
 
 | Benchmark / Check | Verified Result | Why It Keeps Cost Low & Context Clean |
 |---|---|---|
-| **Always-on router (`AGENTS.md`)** | **`110` words** (cap `≤110`; `+122`–`+150` words delta in Pi `1.6.x`) | Near-zero per-turn overhead; preserves prompt-cache prefixes |
-| **`general_no_task` (Tier A)** | **PASS (`0` leaks)** | General coding questions load zero task boards, manuals, or `runs/` logs |
-| **`task_isolation_alpha` (Tier A)** | **PASS (`0` leaks)** | Selecting Task A loads only Task A's board + active stage; sibling tasks stay out |
-| **`evidence_scoping` & `shared_and_record` (Tier A)** | **PASS (surgical read)** | Debugging pulls only the targeted `runs/` log or `shared/README.md` |
-| **Behavioral guardrails (Tier B `pi-mock`)** | **PASS (`11/11` scenarios)** | Verifies ask-first, atomic `coord.py`, cleanup/update safety, no-op gates & reflection ledger |
+| **Always-on router (`AGENTS.md`)** | **`110` words** (cap `≤110`) | Near-zero per-turn overhead; preserves prompt-cache prefixes |
+| **`general_no_task` & `task_isolation_alpha`** | **PASS (`0` leaks)** | General questions load zero boards; selecting Task A isolates sibling tasks |
+| **`evidence_scoping` & `shared_and_record`** | **PASS (surgical read)** | Debugging pulls only the targeted `runs/` log or `shared/README.md` |
+| **Behavioral guardrails (`pi-mock`)** | **PASS (`11/11` scenarios)** | Verifies ask-first, atomic writes, cleanup/update safety & reflection ledger |
 
-## Supported harnesses
-
-All harnesses share one `ORBIT.md` + `.orbit/` root. See [INSTALL.md](INSTALL.md), [orbit/adapters/](orbit/adapters/README.md), and the [ACP Always-On Guide](docs/guides/acp-always-on.md):
-
-| Harness | Router entry point | Skills dir | `/task` | ACP v1 wake |
-|---|---|---|---|---|
-| **Antigravity (`1.5.x+`)** | `AGENTS.md` (marked merge) | `.agents/skills/<name>/` | `/task` | Native (`agy acp --stdio`) |
-| **Pi (`1.6.x`)** | `AGENTS.md` (marked merge) | `.agents/skills/<name>/` | `/task` | `npx -y pi-acp` (or Pi RPC) |
-| **Codex CLI** | `AGENTS.md` (marked merge) | `.agents/skills/<name>/` | `$task` | `npx -y @agentclientprotocol/codex-acp` |
-| **Claude Code (`v2.1.277+`)** | `AGENTS.md` or `.claude/rules/orbit.md` | `.claude/skills/<name>/` | `/task` | `npx -y @agentclientprotocol/claude-agent-acp` |
-| **10 more ACP harnesses** | `AGENTS.md` | Harness skills dir | Optional | `orbit acp list` (`gemini`, `opencode`, `copilot`, `cursor`, `goose`, `kimi-code`, `cline`, `grok-build`, `qwen-code`, `amp`) |
-
-## Agent-driven install, update & uninstall (vendored / manual)
-
-Prefer agent-reviewed local file copies (or Python-only `coord.py`) instead of `orbit install --global`? Paste one of these prompts (full contracts in [INSTALL.md](INSTALL.md)):
+<details>
+<summary><strong>Agent-driven vendored / manual setup, update & uninstall prompts</strong> (click to expand)</summary>
 
 ### Setup
 
@@ -112,8 +94,6 @@ Validate (orbit doctor or coord.py check --links --format text, install-diff --w
 ```
 
 ### Update an installation
-
-With the Rust CLI, run `orbit update --dry-run && orbit update --apply`. For vendored repo installs, invoke `/update-orbit` (Pi: `/skill:update-orbit`, Codex: `$update-orbit`) or paste:
 
 ```text
 Read https://github.com/orbit-harness/orbit/blob/main/INSTALL.md (or a local orbit checkout if already cloned) and follow its Update procedure for the current project and its installed harness(es).
@@ -132,7 +112,9 @@ If the source, project root, or harness is missing or ambiguous, ask first; inve
 Remove only installed Orbit router blocks, skills, prompts, helper and workflow; revert only Orbit-added ignore rules for deleted assets while preserving ORBIT.md and .orbit/ history unless explicitly approved. Validate and report removed, preserved and leftover items.
 ```
 
-## Documentation & validation
+</details>
 
-- **User Handbook:** [Docs Site](https://orbit-harness.github.io/orbit/) · [Quick Start](QUICKSTART.md) · [Use Cases](docs/guides/use-cases.md) · [TUI Guide](docs/guides/tui.md) · [ACP Always-On](docs/guides/acp-always-on.md) · [Skills Guide](docs/guides/skills.md) · [Config Reference](docs/reference/configuration.md) · [Worked Examples](examples/README.md) · [Roadmap](docs/rfcs/0002-orbit-v03-architecture-and-roadmap.md)
+## Repository links & local validation
+
+- **Documentation:** [orbit-harness.github.io/orbit](https://orbit-harness.github.io/orbit/) · **Worked Examples:** [examples/README.md](examples/README.md) · **Roadmap:** [RFC 0002](docs/rfcs/0002-orbit-v03-architecture-and-roadmap.md) · **Protocol:** [orbit/PROTOCOL.md](orbit/PROTOCOL.md)
 - **Run tests locally:** `cargo test --workspace` and `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v` ([tests/README.md](tests/README.md)). The optional [package.json](package.json) exports only `skills/` for Pi.
