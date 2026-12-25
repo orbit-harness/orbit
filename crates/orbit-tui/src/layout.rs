@@ -177,6 +177,7 @@ pub struct UiLayout {
     pub files_tree_scrollbar: Option<ScrollbarHit>,
     pub files_code_scrollbar: Option<ScrollbarHit>,
     pub diff_files_area: Option<Rect>,
+    pub diff_files_scrollbar: Option<ScrollbarHit>,
     pub diff_area: Option<Rect>,
     pub diff_scrollbar: Option<ScrollbarHit>,
     pub logs_area: Option<Rect>,
@@ -351,10 +352,7 @@ pub fn compute_layout(state: &AppState, area: Rect) -> UiLayout {
     match state.active_mode {
         ViewMode::Board => compute_board_sublayout(state, &mut ui),
         ViewMode::Files => compute_files_sublayout(state, &mut ui),
-        ViewMode::Diff => {
-            ui.diff_area = Some(ui.main_area);
-            ui.diff_scrollbar = ScrollbarHit::from_inner(ui.main_inner);
-        }
+        ViewMode::Diff => compute_diff_sublayout(state, &mut ui),
     }
 
     // Populate clickable status bar chips (`m mouse` & `T theme`) on right side
@@ -492,6 +490,54 @@ fn compute_board_sublayout(state: &AppState, ui: &mut UiLayout) {
 
     ui.board_body = chunks[idx];
     ui.board_scrollbar = ScrollbarHit::from_inner(ui.board_body);
+}
+
+pub fn diff_sidebar_default_width(area_width: u16) -> u16 {
+    ((area_width as usize * 24) / 100).clamp(20, 32) as u16
+}
+
+fn compute_diff_sublayout(state: &AppState, ui: &mut UiLayout) {
+    let area = ui.main_area;
+    let bordered = ui.bordered;
+    let gutter: u16 = if bordered { 0 } else { 1 };
+    let show_sidebar = state.diff.sidebar_visible && area.width >= 56;
+    if show_sidebar {
+        let default_w = diff_sidebar_default_width(area.width);
+        let sidebar_w =
+            state
+                .rail_divider
+                .effective(area.width.saturating_sub(gutter), default_w, RAIL_LIMITS);
+        if gutter > 0 {
+            let split = Layout::default()
+                .direction(Direction::Horizontal)
+                .constraints([
+                    Constraint::Length(sidebar_w),
+                    Constraint::Length(gutter),
+                    Constraint::Min(28),
+                ])
+                .split(area);
+            ui.diff_files_area = Some(split[0]);
+            ui.rail_divider_x = Some(split[1].x);
+            ui.diff_area = Some(split[2]);
+            ui.diff_files_scrollbar = ScrollbarHit::from_inner(pane_inner_rect(split[0], bordered));
+            ui.diff_scrollbar = ScrollbarHit::from_inner(pane_inner_rect(split[2], bordered));
+        } else {
+            let split = Layout::default()
+                .direction(Direction::Horizontal)
+                .constraints([Constraint::Length(sidebar_w), Constraint::Min(28)])
+                .split(area);
+            ui.diff_files_area = Some(split[0]);
+            ui.rail_divider_x = Some(split[0].right().saturating_sub(1));
+            ui.diff_area = Some(split[1]);
+            ui.diff_files_scrollbar = ScrollbarHit::from_inner(pane_inner_rect(split[0], bordered));
+            ui.diff_scrollbar = ScrollbarHit::from_inner(pane_inner_rect(split[1], bordered));
+        }
+    } else {
+        ui.diff_files_area = None;
+        ui.diff_area = Some(area);
+        ui.diff_files_scrollbar = None;
+        ui.diff_scrollbar = ScrollbarHit::from_inner(pane_inner_rect(area, bordered));
+    }
 }
 
 fn compute_files_sublayout(state: &AppState, ui: &mut UiLayout) {

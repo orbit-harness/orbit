@@ -8,12 +8,15 @@ use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Paragraph, Wrap};
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::{AppState, FocusPane, ViewMode};
+use crate::app::{AppState, FocusPane, SearchPane, ViewMode};
 use crate::layout::UiLayout;
 use crate::symbols::SymbolSet;
 use crate::theme::Theme;
 use crate::v5_adapter::RoleActivity;
-use crate::views::{render_pane_frame, render_scrollbar_track, section_header_line};
+use crate::views::{
+    apply_search_highlight_line, render_pane_frame, render_scrollbar_track, render_search_bar,
+    section_header_line,
+};
 
 pub fn render(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
     match state.active_mode {
@@ -24,7 +27,7 @@ pub fn render(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
             crate::views::files::render(state, frame, ui);
         }
         ViewMode::Diff => {
-            crate::views::diff::render(state, frame, ui.main_area);
+            crate::views::diff::render_layout(state, frame, ui);
         }
     }
 }
@@ -462,9 +465,23 @@ fn render_document_body(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
         return;
     }
     let theme = &state.theme;
-    let rendered = state.render_document(area.width);
+    let search_active = state.search.open && state.search.pane == Some(SearchPane::Board);
+    let (content_area, search_area) = if search_active && area.height > 1 {
+        (
+            Rect::new(area.x, area.y, area.width, area.height - 1),
+            Some(Rect::new(area.x, area.bottom() - 1, area.width, 1)),
+        )
+    } else {
+        (area, None)
+    };
+    let mut rendered = state.render_document(content_area.width);
+    if let Some(q) = state.search_query_for(SearchPane::Board) {
+        for line in &mut rendered.lines {
+            *line = apply_search_highlight_line(line, Some(q), theme);
+        }
+    }
     let total_lines = rendered.lines.len();
-    let max_scroll = total_lines.saturating_sub(area.height as usize);
+    let max_scroll = total_lines.saturating_sub(content_area.height as usize);
     let scroll_y = (state.main_scroll as usize).min(max_scroll) as u16;
 
     let mut para = Paragraph::new(rendered)
@@ -473,15 +490,18 @@ fn render_document_body(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
     if state.wrap_lines {
         para = para.wrap(Wrap { trim: false });
     }
-    frame.render_widget(para, area);
+    frame.render_widget(para, content_area);
+    if let Some(sa) = search_area {
+        render_search_bar(state, frame, sa, SearchPane::Board);
+    }
 
-    if let Some(hit) = ui.board_scrollbar {
+    if let Some(hit) = crate::layout::ScrollbarHit::from_inner(content_area) {
         render_scrollbar_track(
             frame,
             hit.track,
             state,
             total_lines,
-            area.height as usize,
+            content_area.height as usize,
             scroll_y as usize,
             state.focus == FocusPane::Main,
         );

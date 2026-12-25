@@ -30,7 +30,7 @@ use crate::v5_adapter::{
     compute_watch_signature, is_v5_repo, load_live_runtime, load_repo_trusted, load_task_sessions,
     load_v5_task_detail,
 };
-use crate::views::diff::{DiffState, workspace_path_for};
+use crate::views::diff::{DiffScope, DiffState, workspace_path_for};
 use crate::views::files::{FilesState, GrepHit, fuzzy_filter_files, grep_workspace};
 
 pub const MAX_MSG_CHARS: usize = 1024;
@@ -60,7 +60,26 @@ pub enum ScrollbarPane {
     FilesTree,
     FilesCode,
     Diff,
+    DiffFiles,
     Logs,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchPane {
+    Board,
+    Files,
+    Diff,
+    Logs,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PaneSearch {
+    pub open: bool,
+    pub pane: Option<SearchPane>,
+    pub query: String,
+    pub confirmed: bool,
+    pub matches: Vec<usize>,
+    pub match_idx: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -447,6 +466,7 @@ pub struct AppState {
     pub logs: LogTailState,
     pub files: FilesState,
     pub diff: DiffState,
+    pub search: PaneSearch,
     pub pending_bracket: Option<char>,
     pub modal: Option<ModalState>,
     pub readonly: bool,
@@ -514,6 +534,7 @@ impl AppState {
             logs: LogTailState::default(),
             files: FilesState::default(),
             diff: DiffState::default(),
+            search: PaneSearch::default(),
             pending_bracket: None,
             modal: None,
             readonly,
@@ -530,6 +551,7 @@ impl AppState {
             toast: None,
             should_quit: false,
         };
+        app.diff.sync_auto_layout(terminal_size.0);
         app.seed_tabs_and_selection(initial_task);
         app.reload_active_doc();
         app.sync_rail_cursor_to_selected();
@@ -625,6 +647,187 @@ impl AppState {
             self.ascii,
             crate::highlight::is_ready(),
         )
+    }
+
+    pub fn search_query_for(&self, pane: SearchPane) -> Option<&str> {
+        if self.search.open
+            && self.search.pane == Some(pane)
+            && !self.search.query.trim().is_empty()
+        {
+            Some(self.search.query.as_str())
+        } else {
+            None
+        }
+    }
+
+    pub fn clear_search(&mut self) {
+        self.search = PaneSearch::default();
+    }
+
+    fn open_search_for_context(&mut self) {
+        let pane = if self.focus == FocusPane::Logs {
+            SearchPane::Logs
+        } else {
+            match self.active_mode {
+                ViewMode::Board => SearchPane::Board,
+                ViewMode::Files => SearchPane::Files,
+                ViewMode::Diff => SearchPane::Diff,
+            }
+        };
+        self.search = PaneSearch {
+            open: true,
+            pane: Some(pane),
+            query: String::new(),
+            confirmed: false,
+            matches: Vec::new(),
+            match_idx: 0,
+        };
+        if pane == SearchPane::Logs {
+            self.focus = FocusPane::Logs;
+        } else {
+            self.focus = FocusPane::Main;
+        }
+    }
+
+    fn collect_search_lines(&self, pane: SearchPane, query: &str) -> Vec<usize> {
+        let q = query.trim();
+        if q.is_empty() {
+            return Vec::new();
+        }
+        let q_lower = q.to_ascii_lowercase();
+        let contains = |text: &str| text.to_ascii_lowercase().contains(&q_lower);
+        match pane {
+            SearchPane::Board => {
+                let ui = compute_layout(
+                    self,
+                    Rect::new(0, 0, self.terminal_size.0, self.terminal_size.1),
+                );
+                let rendered = self.render_document(ui.board_body.width);
+                rendered
+                    .lines
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(idx, line)| {
+                        let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+                        contains(&text).then_some(idx)
+                    })
+                    .collect()
+            }
+            SearchPane::Files => self
+                .files
+                .open_content
+                .lines()
+                .enumerate()
+                .filter_map(|(idx, line)| contains(line).then_some(idx))
+                .collect(),
+            SearchPane::Diff => self
+                .diff
+                .rows
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, row)| {
+                    (contains(&row.old_text) || contains(&row.new_text)).then_some(idx)
+                })
+                .collect(),
+            SearchPane::Logs => self
+                .logs
+                .lines
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, line)| contains(line).then_some(idx))
+                .collect(),
+        }
+    }
+
+    fn confirm_search(&mut self) {
+        let Some(pane) = self.search.pane else {
+            self.clear_search();
+            return;
+        };
+        let query = self.search.query.clone();
+        let matches = self.collect_search_lines(pane, &query);
+        self.search.matches = matches;
+        self.search.confirmed = true;
+        self.search.match_idx = 0;
+        if let Some(&line) = self.search.matches.first() {
+            self.jump_to_search_line(pane, line);
+        } else if !query.trim().is_empty() {
+            self.set_toast(ToastLevel::Info, format!("No matches for '{query}'"));
+        }
+    }
+
+    fn step_search(&mut self, direction: isize) {
+        let Some(pane) = self.search.pane else {
+            return;
+        };
+        if self.search.matches.is_empty() {
+            let query = self.search.query.clone();
+            self.search.matches = self.collect_search_lines(pane, &query);
+            if self.search.matches.is_empty() {
+                self.set_toast(ToastLevel::Info, "No search matches");
+                return;
+            }
+        }
+        let n = self.search.matches.len();
+        let next = if direction >= 0 {
+            (self.search.match_idx + 1) % n
+        } else {
+            (self.search.match_idx + n - 1) % n
+        };
+        self.search.match_idx = next;
+        let line = self.search.matches[next];
+        self.jump_to_search_line(pane, line);
+    }
+
+    fn jump_to_search_line(&mut self, pane: SearchPane, line_idx: usize) {
+        match pane {
+            SearchPane::Board => {
+                let ui = compute_layout(
+                    self,
+                    Rect::new(0, 0, self.terminal_size.0, self.terminal_size.1),
+                );
+                let total = self.board_total_lines(ui.board_body.width);
+                let viewport = ui.board_body.height.saturating_sub(1) as usize;
+                let max_scroll = total.saturating_sub(viewport);
+                let target = line_idx.saturating_sub(2).min(max_scroll);
+                self.main_scroll = target.min(u16::MAX as usize) as u16;
+            }
+            SearchPane::Files => {
+                let total = self.files.open_content.lines().count();
+                if total > 0 {
+                    self.files.focus_code = true;
+                    self.files.code_cursor = line_idx.min(total - 1);
+                    self.files.code_scroll = line_idx.saturating_sub(5);
+                }
+            }
+            SearchPane::Diff => {
+                if line_idx < self.diff.rows.len() {
+                    self.diff.focus_sidebar = false;
+                    self.diff.cursor = line_idx;
+                    self.diff.scroll = line_idx.saturating_sub(2);
+                }
+            }
+            SearchPane::Logs => {
+                if line_idx < self.logs.lines.len() {
+                    self.logs.follow = false;
+                    self.logs.scroll = line_idx;
+                }
+            }
+        }
+    }
+
+    fn open_diff_current_in_files(&mut self) {
+        let Some((path, line)) = self.diff.current_file_and_line() else {
+            self.set_toast(ToastLevel::Info, "No diff file selected");
+            return;
+        };
+        self.ensure_files_loaded();
+        self.active_mode = ViewMode::Files;
+        self.focus = FocusPane::Main;
+        self.clear_search();
+        self.files.open_file(&path, line);
+        self.files.focus_code = true;
+        self.set_toast(ToastLevel::Info, format!("Opened {path} in Files"));
     }
 
     pub fn set_graphics_protocol(&mut self, proto: GraphicsProtocol) {
@@ -953,12 +1156,24 @@ impl AppState {
         let ws = self.active_workspace_dir();
         if self.files.workspace_dir != ws || self.files.entries.is_empty() {
             self.files.load_workspace(ws);
+        } else {
+            self.files.git_status = crate::views::files::load_git_status(&ws);
         }
     }
 
     pub fn reload_diff(&mut self) {
+        self.diff.sync_auto_layout(self.terminal_size.0);
         let ws = self.active_workspace_dir();
         self.diff.load(ws);
+    }
+
+    pub fn enter_diff_mode(&mut self) {
+        self.active_mode = ViewMode::Diff;
+        self.focus = FocusPane::Main;
+        self.clear_search();
+        self.diff.sync_auto_layout(self.terminal_size.0);
+        let ws = self.active_workspace_dir();
+        self.diff.load_smart(ws);
     }
 
     pub fn select_task(&mut self, tid: String) {
@@ -969,11 +1184,14 @@ impl AppState {
         self.active_doc = BoardDocKind::State;
         self.main_scroll = 0;
         self.main_h_scroll = 0;
+        self.clear_search();
         self.reload_active_doc();
         if self.active_mode == ViewMode::Files {
             self.ensure_files_loaded();
         } else if self.active_mode == ViewMode::Diff {
-            self.reload_diff();
+            self.diff.sync_auto_layout(self.terminal_size.0);
+            let ws = self.active_workspace_dir();
+            self.diff.load_smart(ws);
         }
         if self.logs.visible {
             self.refresh_log_target();
@@ -1213,6 +1431,9 @@ impl AppState {
                 self.terminal_size = (cols, rows);
                 if self.rail_user_override.is_none() {
                     self.rail_visible = cols >= 72;
+                }
+                if self.diff.side_by_side_auto {
+                    self.diff.sync_auto_layout(cols);
                 }
                 self.dirty = true;
                 Vec::new()
@@ -1607,7 +1828,15 @@ impl AppState {
                         self.scroll_files_code_by(delta);
                     }
                 }
-                ViewMode::Diff => self.scroll_diff_by(delta),
+                ViewMode::Diff => {
+                    if let Some(panel) = ui.diff_files_area
+                        && rect_contains(panel, col, row)
+                    {
+                        self.diff.move_panel_cursor(delta);
+                    } else {
+                        self.scroll_diff_by(delta);
+                    }
+                }
             }
         }
         Vec::new()
@@ -1761,10 +1990,28 @@ impl AppState {
                 }
             }
             ViewMode::Diff => {
+                if let Some(panel_area) = ui.diff_files_area
+                    && rect_contains(panel_area, col, row)
+                {
+                    self.focus = FocusPane::Main;
+                    self.diff.focus_sidebar = true;
+                    let inner = pane_inner_rect(panel_area, ui.bordered);
+                    if rect_contains(inner, col, row) {
+                        let inner_h = inner.height as usize;
+                        let start = self.diff.effective_panel_scroll(inner_h);
+                        let idx = start + (row - inner.y) as usize;
+                        if idx < self.diff.panel.len() {
+                            self.diff.panel_cursor = idx;
+                            self.diff.activate_panel_selection();
+                        }
+                    }
+                    return Vec::new();
+                }
                 if let Some(diff_area) = ui.diff_area
                     && rect_contains(diff_area, col, row)
                 {
                     self.focus = FocusPane::Main;
+                    self.diff.focus_sidebar = false;
                     let inner = pane_inner_rect(diff_area, ui.bordered);
                     if rect_contains(inner, col, row) && !self.diff.rows.is_empty() {
                         let idx = self.diff.scroll + (row - inner.y) as usize;
@@ -1784,15 +2031,31 @@ impl AppState {
 
     fn handle_left_drag(&mut self, m: MouseEvent, ui: &UiLayout) {
         if self.rail_divider.dragging() {
-            let available = ui.area.width;
-            let default_rail = self.rail_width();
-            self.rail_divider.drag_to(
-                m.column.saturating_add(1),
-                0,
-                available,
-                default_rail,
-                RAIL_LIMITS,
-            );
+            let gutter: u16 = if ui.bordered { 0 } else { 1 };
+            let (available, default_a, origin) = match self.active_mode {
+                ViewMode::Board => (
+                    ui.area.width.saturating_sub(gutter),
+                    self.rail_width(),
+                    ui.area.x,
+                ),
+                ViewMode::Files => (
+                    ui.main_area.width.saturating_sub(gutter),
+                    ((ui.main_area.width as usize * 28) / 100).clamp(22, 38) as u16,
+                    ui.main_area.x,
+                ),
+                ViewMode::Diff => (
+                    ui.main_area.width.saturating_sub(gutter),
+                    crate::layout::diff_sidebar_default_width(ui.main_area.width),
+                    ui.main_area.x,
+                ),
+            };
+            let coord = if ui.bordered {
+                m.column.saturating_add(1)
+            } else {
+                m.column
+            };
+            self.rail_divider
+                .drag_to(coord, origin, available, default_a, RAIL_LIMITS);
             return;
         }
         if self.logs_divider.dragging() {
@@ -1813,16 +2076,19 @@ impl AppState {
     }
 
     fn switch_view_mode(&mut self, mode: ViewMode) {
-        self.active_mode = mode;
+        self.clear_search();
         match mode {
-            ViewMode::Board => self.focus = FocusPane::Main,
+            ViewMode::Board => {
+                self.active_mode = mode;
+                self.focus = FocusPane::Main;
+            }
             ViewMode::Files => {
+                self.active_mode = mode;
                 self.ensure_files_loaded();
                 self.focus = FocusPane::Main;
             }
             ViewMode::Diff => {
-                self.reload_diff();
-                self.focus = FocusPane::Main;
+                self.enter_diff_mode();
             }
         }
     }
@@ -1888,12 +2154,19 @@ impl AppState {
                 return Some(ScrollbarPane::FilesCode);
             }
         }
-        if self.active_mode == ViewMode::Diff
-            && let Some(hit) = ui.diff_scrollbar
-            && hit.contains(col, row)
-            && self.diff.rows.len() > hit.track.height as usize
-        {
-            return Some(ScrollbarPane::Diff);
+        if self.active_mode == ViewMode::Diff {
+            if let Some(hit) = ui.diff_files_scrollbar
+                && hit.contains(col, row)
+                && self.diff.panel.len() > hit.track.height as usize
+            {
+                return Some(ScrollbarPane::DiffFiles);
+            }
+            if let Some(hit) = ui.diff_scrollbar
+                && hit.contains(col, row)
+                && self.diff.rows.len() > hit.track.height as usize
+            {
+                return Some(ScrollbarPane::Diff);
+            }
         }
         if let Some(hit) = ui.logs_scrollbar
             && hit.contains(col, row)
@@ -1934,6 +2207,17 @@ impl AppState {
                     self.files.code_scroll = offset;
                     if total > 0 {
                         self.files.code_cursor = offset.min(total - 1);
+                    }
+                }
+            }
+            ScrollbarPane::DiffFiles => {
+                if let Some(hit) = ui.diff_files_scrollbar {
+                    let total = self.diff.panel.len();
+                    let viewport = hit.track.height as usize;
+                    let offset = scrollbar_click_to_offset(row, hit.track, total, viewport);
+                    self.diff.panel_scroll = offset;
+                    if total > 0 {
+                        self.diff.panel_cursor = offset.min(total - 1);
                     }
                 }
             }
@@ -2251,6 +2535,50 @@ impl AppState {
             }
         }
 
+        if self.search.open {
+            if !self.search.confirmed {
+                match key.code {
+                    KeyCode::Esc => {
+                        self.clear_search();
+                    }
+                    KeyCode::Enter => {
+                        self.confirm_search();
+                    }
+                    KeyCode::Backspace => {
+                        self.search.query.pop();
+                    }
+                    KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        self.search.query.push(c);
+                    }
+                    _ => {}
+                }
+                return Vec::new();
+            } else {
+                match key.code {
+                    KeyCode::Esc => {
+                        self.clear_search();
+                        return Vec::new();
+                    }
+                    KeyCode::Char('n') => {
+                        self.step_search(1);
+                        return Vec::new();
+                    }
+                    KeyCode::Char('N') => {
+                        self.step_search(-1);
+                        return Vec::new();
+                    }
+                    KeyCode::Char('/') => {
+                        self.search.confirmed = false;
+                        self.search.query.clear();
+                        self.search.matches.clear();
+                        self.search.match_idx = 0;
+                        return Vec::new();
+                    }
+                    _ => {}
+                }
+            }
+        }
+
         match key.code {
             KeyCode::Char('Q') | KeyCode::Char('q') => {
                 self.should_quit = true;
@@ -2272,24 +2600,25 @@ impl AppState {
                 Vec::new()
             }
             KeyCode::Char('1') => {
+                self.clear_search();
                 self.active_mode = ViewMode::Board;
                 Vec::new()
             }
             KeyCode::Char('2') => {
-                self.active_mode = ViewMode::Files;
-                self.ensure_files_loaded();
-                self.focus = FocusPane::Main;
+                self.switch_view_mode(ViewMode::Files);
                 Vec::new()
             }
             KeyCode::Char('3') => {
-                self.active_mode = ViewMode::Diff;
-                self.reload_diff();
-                self.focus = FocusPane::Main;
+                self.enter_diff_mode();
                 Vec::new()
             }
             KeyCode::Tab => {
                 if self.active_mode == ViewMode::Files && self.focus == FocusPane::Main {
                     self.files.focus_code = !self.files.focus_code;
+                    return Vec::new();
+                }
+                if self.active_mode == ViewMode::Diff && self.diff.sidebar_visible {
+                    self.diff.focus_sidebar = !self.diff.focus_sidebar;
                     return Vec::new();
                 }
                 let has_board_rail = self.active_mode == ViewMode::Board && self.rail_visible;
@@ -2327,10 +2656,25 @@ impl AppState {
                 Vec::new()
             }
             KeyCode::Char('b') => {
-                self.rail_visible = !self.rail_visible;
-                self.rail_user_override = Some(self.rail_visible);
-                if !self.rail_visible && self.focus == FocusPane::Rail {
-                    self.focus = FocusPane::Main;
+                if self.active_mode == ViewMode::Diff {
+                    self.diff.sidebar_visible = !self.diff.sidebar_visible;
+                    if !self.diff.sidebar_visible {
+                        self.diff.focus_sidebar = false;
+                    }
+                    self.set_toast(
+                        ToastLevel::Info,
+                        if self.diff.sidebar_visible {
+                            "Diff panel: shown"
+                        } else {
+                            "Diff panel: hidden"
+                        },
+                    );
+                } else {
+                    self.rail_visible = !self.rail_visible;
+                    self.rail_user_override = Some(self.rail_visible);
+                    if !self.rail_visible && self.focus == FocusPane::Rail {
+                        self.focus = FocusPane::Main;
+                    }
                 }
                 Vec::new()
             }
@@ -2338,6 +2682,19 @@ impl AppState {
                 let next = self.border_mode.next();
                 self.set_border_mode(next);
                 self.set_toast(ToastLevel::Info, format!("Borders: {}", next.as_str()));
+                Vec::new()
+            }
+            KeyCode::Char('z') if self.active_mode == ViewMode::Diff => {
+                self.diff.full_context = !self.diff.full_context;
+                self.reload_diff();
+                self.set_toast(
+                    ToastLevel::Info,
+                    if self.diff.full_context {
+                        "Diff context: full file"
+                    } else {
+                        "Diff context: 3 lines"
+                    },
+                );
                 Vec::new()
             }
             KeyCode::Char('z') if self.active_mode == ViewMode::Board => {
@@ -2365,18 +2722,30 @@ impl AppState {
                 Vec::new()
             }
             KeyCode::Char('w') => {
-                self.wrap_lines = !self.wrap_lines;
-                if self.wrap_lines {
-                    self.main_h_scroll = 0;
-                }
-                self.set_toast(
-                    ToastLevel::Info,
+                if self.active_mode == ViewMode::Diff {
+                    self.diff.wrap_lines = !self.diff.wrap_lines;
+                    self.set_toast(
+                        ToastLevel::Info,
+                        if self.diff.wrap_lines {
+                            "Diff wrap: on"
+                        } else {
+                            "Diff wrap: off"
+                        },
+                    );
+                } else {
+                    self.wrap_lines = !self.wrap_lines;
                     if self.wrap_lines {
-                        "[WRAP ON]"
-                    } else {
-                        "[WRAP OFF]"
-                    },
-                );
+                        self.main_h_scroll = 0;
+                    }
+                    self.set_toast(
+                        ToastLevel::Info,
+                        if self.wrap_lines {
+                            "[WRAP ON]"
+                        } else {
+                            "[WRAP OFF]"
+                        },
+                    );
+                }
                 Vec::new()
             }
             KeyCode::Char('l') => {
@@ -2408,6 +2777,10 @@ impl AppState {
                 self.set_toast(ToastLevel::Info, lbl);
                 vec![AppAction::SetMouseCapture(self.mouse_capture)]
             }
+            KeyCode::Char('/') => {
+                self.open_search_for_context();
+                Vec::new()
+            }
             KeyCode::Char('?') => {
                 self.modal = Some(ModalState::Help { scroll: 0 });
                 Vec::new()
@@ -2433,6 +2806,7 @@ impl AppState {
             }
             KeyCode::Char('v') if self.active_mode == ViewMode::Diff => {
                 self.diff.side_by_side = !self.diff.side_by_side;
+                self.diff.side_by_side_auto = false;
                 self.set_toast(
                     ToastLevel::Info,
                     if self.diff.side_by_side {
@@ -2441,6 +2815,18 @@ impl AppState {
                         "Diff: Unified"
                     },
                 );
+                Vec::new()
+            }
+            KeyCode::Char('H') if self.active_mode == ViewMode::Diff => {
+                self.diff.scope = DiffScope::History;
+                self.diff.selected_file = None;
+                self.diff.selected_commit = None;
+                self.reload_diff();
+                self.set_toast(ToastLevel::Info, "Diff scope: History");
+                Vec::new()
+            }
+            KeyCode::Char('o') if self.active_mode == ViewMode::Diff => {
+                self.open_diff_current_in_files();
                 Vec::new()
             }
             KeyCode::Char(']') if self.focus == FocusPane::Logs => {
@@ -2536,11 +2922,19 @@ impl AppState {
             }
             KeyCode::Char('e') => self.trigger_open_editor(),
             KeyCode::Char('j') | KeyCode::Down => {
-                self.scroll_focused(1);
+                if self.active_mode == ViewMode::Diff && self.diff.focus_sidebar {
+                    self.diff.move_panel_cursor(1);
+                } else {
+                    self.scroll_focused(1);
+                }
                 Vec::new()
             }
             KeyCode::Char('k') | KeyCode::Up => {
-                self.scroll_focused(-1);
+                if self.active_mode == ViewMode::Diff && self.diff.focus_sidebar {
+                    self.diff.move_panel_cursor(-1);
+                } else {
+                    self.scroll_focused(-1);
+                }
                 Vec::new()
             }
             KeyCode::PageDown => {
@@ -2554,6 +2948,10 @@ impl AppState {
             KeyCode::Char('g') => {
                 if self.active_mode == ViewMode::Diff {
                     self.diff.scope = self.diff.scope.next();
+                    self.diff.selected_file = None;
+                    if self.diff.scope == DiffScope::History {
+                        self.diff.selected_commit = None;
+                    }
                     self.reload_diff();
                     self.set_toast(
                         ToastLevel::Info,
@@ -2603,6 +3001,14 @@ impl AppState {
                 self.activate_rail_row()
             }
             KeyCode::Enter
+                if self.focus == FocusPane::Main
+                    && self.active_mode == ViewMode::Diff
+                    && self.diff.focus_sidebar =>
+            {
+                self.diff.activate_panel_selection();
+                Vec::new()
+            }
+            KeyCode::Enter
                 if self.focus == FocusPane::Main && self.active_mode == ViewMode::Files =>
             {
                 if !self.files.focus_code {
@@ -2615,6 +3021,22 @@ impl AppState {
                         self.files.focus_code = true;
                     }
                 }
+                Vec::new()
+            }
+            KeyCode::Left
+                if self.focus == FocusPane::Main
+                    && self.active_mode == ViewMode::Diff
+                    && self.diff.sidebar_visible =>
+            {
+                self.diff.focus_sidebar = true;
+                Vec::new()
+            }
+            KeyCode::Right
+                if self.focus == FocusPane::Main
+                    && self.active_mode == ViewMode::Diff
+                    && self.diff.focus_sidebar =>
+            {
+                self.diff.focus_sidebar = false;
                 Vec::new()
             }
             KeyCode::Left

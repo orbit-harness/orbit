@@ -1,11 +1,14 @@
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::Style;
-use ratatui::text::Line;
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
-use crate::app::{AppState, FocusPane};
-use crate::views::{render_pane_frame, render_scrollbar_track};
+use crate::app::{AppState, FocusPane, SearchPane};
+use crate::theme::Theme;
+use crate::views::{
+    apply_search_highlight_line, render_pane_frame, render_scrollbar_track, render_search_bar,
+};
 
 pub fn render(state: &AppState, frame: &mut Frame, area: Rect) {
     let theme = &state.theme;
@@ -28,7 +31,16 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect) {
         return;
     }
 
-    let inner_h = inner.height as usize;
+    let search_active = state.search.open && state.search.pane == Some(SearchPane::Logs);
+    let (content_area, search_area) = if search_active && inner.height > 1 {
+        (
+            Rect::new(inner.x, inner.y, inner.width, inner.height - 1),
+            Some(Rect::new(inner.x, inner.bottom() - 1, inner.width, 1)),
+        )
+    } else {
+        (inner, None)
+    };
+    let inner_h = content_area.height as usize;
     let total = state.logs.lines.len();
     let start = if state.logs.follow {
         total.saturating_sub(inner_h)
@@ -36,6 +48,7 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect) {
         state.logs.scroll.min(total.saturating_sub(1))
     };
     let end = (start + inner_h).min(total);
+    let query = state.search_query_for(SearchPane::Logs);
 
     let visible_lines: Vec<Line> = if total == 0 {
         vec![Line::styled(
@@ -45,15 +58,47 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect) {
     } else {
         state.logs.lines[start..end]
             .iter()
-            .map(|l| Line::styled(l.as_str(), Style::default().fg(theme.fg)))
+            .map(|l| {
+                let mut line: Line<'static> =
+                    Line::from(Span::styled(l.clone(), log_line_style(l, theme)));
+                if let Some(q) = query {
+                    line = apply_search_highlight_line(&line, Some(q), theme);
+                }
+                line
+            })
             .collect()
     };
 
     frame.render_widget(
         Paragraph::new(visible_lines).style(theme.panel_style()),
-        inner,
+        content_area,
     );
-    if let Some(hit) = crate::layout::ScrollbarHit::from_inner(inner) {
+    if let Some(sa) = search_area {
+        render_search_bar(state, frame, sa, SearchPane::Logs);
+    }
+    if let Some(hit) = crate::layout::ScrollbarHit::from_inner(content_area) {
         render_scrollbar_track(frame, hit.track, state, total, inner_h, start, focused);
+    }
+}
+
+fn log_line_style(line: &str, theme: &Theme) -> Style {
+    let lower = line.to_ascii_lowercase();
+    if ["error", "fail", "panic", "fatal"]
+        .iter()
+        .any(|needle| lower.contains(needle))
+    {
+        Style::default()
+            .fg(theme.error)
+            .bg(theme.panel_bg)
+            .add_modifier(Modifier::BOLD)
+    } else if lower.contains("warn") {
+        Style::default()
+            .fg(theme.warning)
+            .bg(theme.panel_bg)
+            .add_modifier(Modifier::BOLD)
+    } else if lower.contains("pass") || lower.contains("ok") {
+        Style::default().fg(theme.success).bg(theme.panel_bg)
+    } else {
+        Style::default().fg(theme.fg).bg(theme.panel_bg)
     }
 }

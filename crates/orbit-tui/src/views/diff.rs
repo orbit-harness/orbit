@@ -1,17 +1,25 @@
+use std::collections::BTreeMap;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Direction, Layout, Rect};
-use ratatui::style::{Modifier, Style};
+use ratatui::layout::Rect;
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::Paragraph;
+use ratatui::widgets::{List, ListItem, ListState, Paragraph, Wrap};
 use similar::{ChangeTag, TextDiff};
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use crate::app::{AppState, FocusPane};
+use crate::app::{AppState, FocusPane, SearchPane};
+use crate::highlight;
+use crate::layout::{ScrollbarHit, UiLayout};
 use crate::symbols::SymbolSet;
 use crate::theme::Theme;
-use crate::views::{render_pane_frame, render_scrollbar_track, truncate_display};
+use crate::views::{
+    apply_search_highlight_line, render_pane_frame, render_scrollbar_track, render_search_bar,
+    truncate_display,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DiffScope {
@@ -19,6 +27,9 @@ pub enum DiffScope {
     Unstaged,
     Staged,
     Head,
+    Unpushed,
+    Branch,
+    History,
 }
 
 impl DiffScope {
@@ -26,7 +37,10 @@ impl DiffScope {
         match self {
             Self::Unstaged => Self::Staged,
             Self::Staged => Self::Head,
-            Self::Head => Self::Unstaged,
+            Self::Head => Self::Unpushed,
+            Self::Unpushed => Self::Branch,
+            Self::Branch => Self::History,
+            Self::History => Self::Unstaged,
         }
     }
 
@@ -35,6 +49,9 @@ impl DiffScope {
             Self::Unstaged => "Unstaged",
             Self::Staged => "Staged",
             Self::Head => "HEAD",
+            Self::Unpushed => "Unpushed",
+            Self::Branch => "Branch",
+            Self::History => "History",
         }
     }
 }
@@ -59,11 +76,49 @@ pub struct DiffRow {
     pub new_text: String,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiffFileStat {
+    pub path: String,
+    pub status: char,
+    pub added: usize,
+    pub deleted: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiffCommitStat {
+    pub sha: String,
+    pub short_sha: String,
+    pub subject: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiffPanelEntry {
+    pub label: String,
+    pub file_path: Option<String>,
+    pub commit: Option<String>,
+    pub status: Option<char>,
+    pub added: usize,
+    pub deleted: usize,
+}
+
+#[derive(Debug, Clone)]
 pub struct DiffState {
     pub workspace_dir: PathBuf,
     pub scope: DiffScope,
     pub side_by_side: bool,
+    pub side_by_side_auto: bool,
+    pub wrap_lines: bool,
+    pub full_context: bool,
+    pub sidebar_visible: bool,
+    pub focus_sidebar: bool,
+    pub panel: Vec<DiffPanelEntry>,
+    pub changed_files: Vec<DiffFileStat>,
+    pub commits: Vec<DiffCommitStat>,
+    pub panel_cursor: usize,
+    pub panel_scroll: usize,
+    pub selected_file: Option<String>,
+    pub selected_commit: Option<String>,
+    pub all_rows: Vec<DiffRow>,
     pub rows: Vec<DiffRow>,
     pub hunk_indices: Vec<usize>,
     pub cursor: usize,
@@ -72,59 +127,402 @@ pub struct DiffState {
     pub notice: Option<String>,
 }
 
+impl Default for DiffState {
+    fn default() -> Self {
+        Self {
+            workspace_dir: PathBuf::new(),
+            scope: DiffScope::Unstaged,
+            side_by_side: false,
+            side_by_side_auto: true,
+            wrap_lines: true,
+            full_context: false,
+            sidebar_visible: true,
+            focus_sidebar: false,
+            panel: Vec::new(),
+            changed_files: Vec::new(),
+            commits: Vec::new(),
+            panel_cursor: 0,
+            panel_scroll: 0,
+            selected_file: None,
+            selected_commit: None,
+            all_rows: Vec::new(),
+            rows: Vec::new(),
+            hunk_indices: Vec::new(),
+            cursor: 0,
+            scroll: 0,
+            visual_anchor: None,
+            notice: None,
+        }
+    }
+}
+
 impl DiffState {
+    pub fn sync_auto_layout(&mut self, cols: u16) {
+        if self.side_by_side_auto {
+            self.side_by_side = cols >= 88;
+        }
+    }
+
+    fn context_arg(&self) -> String {
+        if self.full_context {
+            "-U9999".to_string()
+        } else {
+            "-U3".to_string()
+        }
+    }
+
     pub fn load(&mut self, workspace: PathBuf) {
         self.workspace_dir = workspace.clone();
+        self.sync_auto_layout_fields();
+        if let Err(msg) = self.try_load_scope(&workspace, self.scope) {
+            self.rows.clear();
+            self.all_rows.clear();
+            self.hunk_indices.clear();
+            self.panel.clear();
+            self.changed_files.clear();
+            self.commits.clear();
+            self.notice = Some(msg);
+        }
+    }
+
+    /// Smart fallback used when entering `3 Diff`: try Unstaged -> Staged -> Unpushed ->
+    /// Branch -> History until a non-empty diff/commit list is found.
+    pub fn load_smart(&mut self, workspace: PathBuf) {
+        self.workspace_dir = workspace.clone();
+        self.selected_file = None;
+        self.selected_commit = None;
+        for scope in [
+            DiffScope::Unstaged,
+            DiffScope::Staged,
+            DiffScope::Unpushed,
+            DiffScope::Branch,
+            DiffScope::History,
+        ] {
+            if self.try_load_scope(&workspace, scope).is_ok() {
+                let has_changes = if scope == DiffScope::History {
+                    !self.commits.is_empty()
+                } else {
+                    !self.all_rows.is_empty()
+                };
+                if has_changes {
+                    return;
+                }
+            }
+        }
+        self.scope = DiffScope::History;
+        self.rows.clear();
+        self.all_rows.clear();
+        self.hunk_indices.clear();
+        self.panel.clear();
+        self.changed_files.clear();
+        self.commits.clear();
+        self.notice =
+            Some("No changes in Unstaged / Staged / Unpushed / Branch / History".to_string());
+    }
+
+    fn sync_auto_layout_fields(&mut self) {
+        // terminal width is synchronized by AppState; this keeps direct callers safe.
+    }
+
+    pub fn reload_current(&mut self) {
+        let ws = self.workspace_dir.clone();
+        self.load(ws);
+    }
+
+    fn try_load_scope(&mut self, workspace: &Path, scope: DiffScope) -> Result<(), String> {
+        self.scope = scope;
+        self.notice = None;
+        self.visual_anchor = None;
+        self.cursor = 0;
+        self.scroll = 0;
+        self.panel.clear();
+        self.changed_files.clear();
+        self.commits.clear();
+        self.all_rows.clear();
+        self.rows.clear();
+        self.hunk_indices.clear();
+        self.panel_cursor = 0;
+        self.panel_scroll = 0;
+
+        if !workspace.join(".git").exists() {
+            return Err("Workspace is not a Git repository (non-Git folder)".to_string());
+        }
+
+        if scope == DiffScope::History {
+            let log_raw = git_output(
+                workspace,
+                &["log", "-n", "30", "--pretty=format:%H%x09%h%x09%s"],
+            )?;
+            let commits: Vec<DiffCommitStat> = log_raw
+                .lines()
+                .filter_map(|line| {
+                    let mut parts = line.splitn(3, '\t');
+                    let sha = parts.next()?.trim().to_string();
+                    let short_sha = parts.next()?.trim().to_string();
+                    let subject = parts.next().unwrap_or("").trim().to_string();
+                    if sha.is_empty() {
+                        return None;
+                    }
+                    Some(DiffCommitStat {
+                        sha,
+                        short_sha,
+                        subject,
+                    })
+                })
+                .collect();
+            if commits.is_empty() {
+                return Err("No commits in History".to_string());
+            }
+            let selected_sha = self
+                .selected_commit
+                .clone()
+                .filter(|sha| commits.iter().any(|c| &c.sha == sha))
+                .unwrap_or_else(|| commits[0].sha.clone());
+            self.selected_commit = Some(selected_sha.clone());
+            self.commits = commits;
+            self.panel = self
+                .commits
+                .iter()
+                .map(|c| DiffPanelEntry {
+                    label: format!("{} {}", c.short_sha, c.subject),
+                    file_path: None,
+                    commit: Some(c.sha.clone()),
+                    status: None,
+                    added: 0,
+                    deleted: 0,
+                })
+                .collect();
+            self.panel_cursor = self
+                .panel
+                .iter()
+                .position(|e| e.commit.as_deref() == Some(selected_sha.as_str()))
+                .unwrap_or(0);
+            let context = self.context_arg();
+            let raw = git_output(
+                workspace,
+                &[
+                    "show",
+                    "--format=",
+                    "--no-color",
+                    "--no-ext-diff",
+                    "--patch",
+                    &context,
+                    &selected_sha,
+                ],
+            )?;
+            let (rows, _) = parse_unified_diff(&raw);
+            self.changed_files = stats_from_rows(&rows);
+            self.all_rows = rows;
+            self.selected_file = None;
+            self.apply_filter();
+            if self.rows.is_empty() {
+                self.notice = Some(format!(
+                    "No changes in commit {} (press g to cycle scopes)",
+                    &selected_sha[..selected_sha.len().min(8)]
+                ));
+            }
+            return Ok(());
+        }
+
+        let rev_args = scope_rev_args(workspace, scope)?;
+        let mut diff_args: Vec<String> = vec![
+            "diff".to_string(),
+            "--no-color".to_string(),
+            "--no-ext-diff".to_string(),
+            self.context_arg(),
+        ];
+        diff_args.extend(rev_args.clone());
+        let raw = git_output_strings(workspace, &diff_args)?;
+        let (mut rows, _) = parse_unified_diff(&raw);
+
+        // Gather per-file stats + status glyphs.
+        let mut status_map: BTreeMap<String, char> = BTreeMap::new();
+        let mut meta_args: Vec<String> = vec!["diff".to_string(), "--name-status".to_string()];
+        meta_args.extend(rev_args.clone());
+        if let Ok(status_raw) = git_output_strings(workspace, &meta_args) {
+            for line in status_raw.lines() {
+                let mut parts = line.split('\t');
+                let Some(code) = parts.next() else { continue };
+                let path = if code.starts_with('R') || code.starts_with('C') {
+                    parts.nth(1).unwrap_or("").to_string()
+                } else {
+                    parts.next().unwrap_or("").to_string()
+                };
+                let trimmed = path.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let ch = match code.chars().next().unwrap_or('M') {
+                    'A' => 'A',
+                    'D' => 'D',
+                    '?' => '?',
+                    _ => 'M',
+                };
+                status_map.insert(trimmed.to_string(), ch);
+            }
+        }
+        let mut num_map: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+        let mut num_args: Vec<String> = vec!["diff".to_string(), "--numstat".to_string()];
+        num_args.extend(rev_args);
+        if let Ok(num_raw) = git_output_strings(workspace, &num_args) {
+            for line in num_raw.lines() {
+                let mut parts = line.split('\t');
+                let added = parts.next().unwrap_or("0").trim();
+                let deleted = parts.next().unwrap_or("0").trim();
+                let path = parts.next().unwrap_or("").trim();
+                if path.is_empty() {
+                    continue;
+                }
+                let a = added.parse::<usize>().unwrap_or(0);
+                let d = deleted.parse::<usize>().unwrap_or(0);
+                num_map.insert(path.to_string(), (a, d));
+            }
+        }
+
+        let mut untracked: Vec<String> = Vec::new();
+        if scope == DiffScope::Unstaged {
+            if let Ok(list) = git_output(workspace, &["ls-files", "--others", "--exclude-standard"])
+            {
+                for line in list.lines() {
+                    let p = line.trim();
+                    if !p.is_empty() {
+                        untracked.push(p.to_string());
+                    }
+                }
+            }
+            for path in &untracked {
+                let added = fs::read_to_string(workspace.join(path))
+                    .map(|s| s.lines().count())
+                    .unwrap_or(0);
+                status_map.insert(path.clone(), '?');
+                num_map.insert(path.clone(), (added, 0));
+                append_untracked_rows(&mut rows, workspace, path);
+            }
+        }
+
+        let mut stats: Vec<DiffFileStat> = Vec::new();
+        for (path, status) in &status_map {
+            let (added, deleted) = num_map.get(path).copied().unwrap_or((0, 0));
+            stats.push(DiffFileStat {
+                path: path.clone(),
+                status: *status,
+                added,
+                deleted,
+            });
+        }
+        let total_added: usize = stats.iter().map(|s| s.added).sum();
+        let total_deleted: usize = stats.iter().map(|s| s.deleted).sum();
+        self.changed_files = stats.clone();
+        self.panel.push(DiffPanelEntry {
+            label: "All files".to_string(),
+            file_path: None,
+            commit: None,
+            status: None,
+            added: total_added,
+            deleted: total_deleted,
+        });
+        for s in &stats {
+            self.panel.push(DiffPanelEntry {
+                label: s.path.clone(),
+                file_path: Some(s.path.clone()),
+                commit: None,
+                status: Some(s.status),
+                added: s.added,
+                deleted: s.deleted,
+            });
+        }
+        if let Some(ref selected) = self.selected_file
+            && !stats.iter().any(|s| &s.path == selected)
+        {
+            self.selected_file = None;
+        }
+        self.panel_cursor = self
+            .selected_file
+            .as_ref()
+            .and_then(|p| {
+                self.panel
+                    .iter()
+                    .position(|e| e.file_path.as_deref() == Some(p.as_str()))
+            })
+            .unwrap_or(0);
+        self.all_rows = rows;
+        self.apply_filter();
+        if self.all_rows.is_empty() {
+            self.notice = Some(format!(
+                "No {} changes (press g to cycle scopes · H history)",
+                self.scope.label()
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn apply_filter(&mut self) {
+        self.rows = if let Some(ref path) = self.selected_file {
+            self.all_rows
+                .iter()
+                .filter(|r| r.file_path == *path)
+                .cloned()
+                .collect()
+        } else {
+            self.all_rows.clone()
+        };
+        self.hunk_indices = self
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.kind == DiffRowKind::HunkHeader)
+            .map(|(i, _)| i)
+            .collect();
         self.cursor = 0;
         self.scroll = 0;
         self.visual_anchor = None;
-        self.rows.clear();
-        self.hunk_indices.clear();
-        self.notice = None;
+    }
 
-        if !workspace.join(".git").exists() {
-            self.notice = Some("Workspace is not a Git repository (non-Git folder)".to_string());
+    pub fn move_panel_cursor(&mut self, delta: isize) {
+        if self.panel.is_empty() {
+            self.panel_cursor = 0;
             return;
         }
+        let next = if delta >= 0 {
+            (self.panel_cursor + delta as usize).min(self.panel.len() - 1)
+        } else {
+            self.panel_cursor.saturating_sub((-delta) as usize)
+        };
+        self.panel_cursor = next;
+    }
 
-        let mut cmd = Command::new("git");
-        cmd.arg("-C")
-            .arg(&workspace)
-            .args(["diff", "--no-color", "--no-ext-diff"]);
-        match self.scope {
-            DiffScope::Unstaged => {}
-            DiffScope::Staged => {
-                cmd.arg("--cached");
-            }
-            DiffScope::Head => {
-                cmd.arg("HEAD");
-            }
+    pub fn activate_panel_selection(&mut self) {
+        let idx = self.panel_cursor;
+        if idx >= self.panel.len() {
+            return;
         }
-
-        match cmd.output() {
-            Ok(out) if out.status.success() => {
-                let raw = String::from_utf8_lossy(&out.stdout);
-                let (rows, hunks) = parse_unified_diff(&raw);
-                if rows.is_empty() {
-                    self.notice = Some(format!(
-                        "No {} changes (press g to cycle Unstaged / Staged / HEAD)",
-                        self.scope.label()
-                    ));
+        let entry = self.panel[idx].clone();
+        if self.scope == DiffScope::History {
+            if let Some(sha) = entry.commit {
+                self.selected_commit = Some(sha);
+                let ws = self.workspace_dir.clone();
+                if let Err(msg) = self.try_load_scope(&ws, DiffScope::History) {
+                    self.notice = Some(msg);
                 }
-                self.rows = rows;
-                self.hunk_indices = hunks;
             }
-            Ok(out) => {
-                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-                self.notice = Some(if err.is_empty() {
-                    "git diff failed".to_string()
-                } else {
-                    err
-                });
-            }
-            Err(e) => {
-                self.notice = Some(format!("failed to invoke git: {e}"));
-            }
+        } else {
+            self.selected_file = entry.file_path;
+            self.apply_filter();
+        }
+    }
+
+    pub fn effective_panel_scroll(&self, viewport_h: usize) -> usize {
+        if viewport_h == 0 || self.panel.is_empty() {
+            return 0;
+        }
+        let max_scroll = self.panel.len().saturating_sub(viewport_h);
+        let cur = self.panel_scroll.min(max_scroll);
+        if self.panel_cursor < cur {
+            self.panel_cursor
+        } else if self.panel_cursor >= cur + viewport_h {
+            (self.panel_cursor + 1 - viewport_h).min(max_scroll)
+        } else {
+            cur
         }
     }
 
@@ -158,11 +556,24 @@ impl DiffState {
     }
 
     pub fn current_abs_file(&self) -> Option<PathBuf> {
-        let row = self.rows.get(self.cursor)?;
-        if row.file_path.is_empty() {
-            return None;
+        if let Some(row) = self.rows.get(self.cursor)
+            && !row.file_path.is_empty()
+        {
+            return Some(self.workspace_dir.join(&row.file_path));
         }
-        Some(self.workspace_dir.join(&row.file_path))
+        self.selected_file
+            .as_ref()
+            .map(|p| self.workspace_dir.join(p))
+    }
+
+    pub fn current_file_and_line(&self) -> Option<(String, usize)> {
+        if let Some(row) = self.rows.get(self.cursor)
+            && !row.file_path.is_empty()
+        {
+            let line = row.new_line.or(row.old_line).unwrap_or(1).saturating_sub(1);
+            return Some((row.file_path.clone(), line));
+        }
+        self.selected_file.as_ref().map(|p| (p.clone(), 0))
     }
 
     pub fn quote_prefix(&self) -> Option<String> {
@@ -192,6 +603,135 @@ impl DiffState {
             (Some(s), Some(e)) => Some(format!("{file}:L{s}-L{e} — ")),
             _ => Some(format!("{file} — ")),
         }
+    }
+}
+
+fn git_output(workspace: &Path, args: &[&str]) -> Result<String, String> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(workspace)
+        .args(args)
+        .output()
+        .map_err(|e| format!("failed to invoke git: {e}"))?;
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).to_string())
+    } else {
+        let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        Err(if err.is_empty() {
+            format!("git {} failed", args.join(" "))
+        } else {
+            err
+        })
+    }
+}
+
+fn git_output_strings(workspace: &Path, args: &[String]) -> Result<String, String> {
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    git_output(workspace, &refs)
+}
+
+fn git_ok(workspace: &Path, args: &[&str]) -> bool {
+    Command::new("git")
+        .arg("-C")
+        .arg(workspace)
+        .args(args)
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+fn scope_rev_args(workspace: &Path, scope: DiffScope) -> Result<Vec<String>, String> {
+    match scope {
+        DiffScope::Unstaged => Ok(Vec::new()),
+        DiffScope::Staged => Ok(vec!["--cached".to_string()]),
+        DiffScope::Head => Ok(vec!["HEAD".to_string()]),
+        DiffScope::Unpushed => {
+            if git_ok(workspace, &["rev-parse", "--verify", "--quiet", "@{u}"]) {
+                Ok(vec!["@{u}..HEAD".to_string()])
+            } else {
+                Err("No upstream configured for Unpushed (@{u}..HEAD)".to_string())
+            }
+        }
+        DiffScope::Branch => {
+            let base = if git_ok(workspace, &["rev-parse", "--verify", "--quiet", "main"]) {
+                "main"
+            } else if git_ok(workspace, &["rev-parse", "--verify", "--quiet", "master"]) {
+                "master"
+            } else {
+                return Err("No main/master branch for Branch diff".to_string());
+            };
+            Ok(vec![format!("{base}...HEAD")])
+        }
+        DiffScope::History => Ok(Vec::new()),
+    }
+}
+
+fn stats_from_rows(rows: &[DiffRow]) -> Vec<DiffFileStat> {
+    let mut stats: BTreeMap<String, DiffFileStat> = BTreeMap::new();
+    for row in rows {
+        if row.file_path.is_empty() {
+            continue;
+        }
+        let entry = stats
+            .entry(row.file_path.clone())
+            .or_insert_with(|| DiffFileStat {
+                path: row.file_path.clone(),
+                status: 'M',
+                added: 0,
+                deleted: 0,
+            });
+        match row.kind {
+            DiffRowKind::Added => {
+                entry.added += 1;
+                if entry.status == 'M' {
+                    entry.status = 'A';
+                }
+            }
+            DiffRowKind::Removed => {
+                entry.deleted += 1;
+                if entry.status == 'M' {
+                    entry.status = 'D';
+                }
+            }
+            DiffRowKind::ModifiedPair => {
+                entry.added += 1;
+                entry.deleted += 1;
+            }
+            _ => {}
+        }
+    }
+    stats.into_values().collect()
+}
+
+fn append_untracked_rows(rows: &mut Vec<DiffRow>, workspace: &Path, path: &str) {
+    let Ok(content) = fs::read_to_string(workspace.join(path)) else {
+        return;
+    };
+    let lines: Vec<&str> = content.lines().collect();
+    rows.push(DiffRow {
+        kind: DiffRowKind::FileHeader,
+        file_path: path.to_string(),
+        old_line: None,
+        new_line: None,
+        old_text: format!("=== {path} ==="),
+        new_text: format!("=== {path} ==="),
+    });
+    rows.push(DiffRow {
+        kind: DiffRowKind::HunkHeader,
+        file_path: path.to_string(),
+        old_line: None,
+        new_line: None,
+        old_text: format!("@@ -0,0 +1,{} @@", lines.len()),
+        new_text: format!("@@ -0,0 +1,{} @@", lines.len()),
+    });
+    for (idx, line) in lines.iter().enumerate() {
+        rows.push(DiffRow {
+            kind: DiffRowKind::Added,
+            file_path: path.to_string(),
+            old_line: None,
+            new_line: Some(idx + 1),
+            old_text: String::new(),
+            new_text: (*line).to_string(),
+        });
     }
 }
 
@@ -324,7 +864,6 @@ pub fn parse_unified_diff(raw: &str) -> (Vec<DiffRow>, Vec<usize>) {
 }
 
 fn parse_hunk_header(header: &str) -> (usize, usize) {
-    // Format: @@ -old_start,old_len +new_start,new_len @@
     let mut old_start = 1usize;
     let mut new_start = 1usize;
     for tok in header.split_whitespace() {
@@ -343,7 +882,13 @@ fn parse_hunk_header(header: &str) -> (usize, usize) {
     (old_start, new_start)
 }
 
-fn word_diff_spans(old: &str, new: &str, for_new: bool, theme: &Theme) -> Vec<Span<'static>> {
+fn word_diff_spans(
+    old: &str,
+    new: &str,
+    for_new: bool,
+    theme: &Theme,
+    line_bg: Color,
+) -> Vec<Span<'static>> {
     let diff = TextDiff::from_words(old, new);
     let mut spans = Vec::new();
     for change in diff.iter_all_changes() {
@@ -351,7 +896,7 @@ fn word_diff_spans(old: &str, new: &str, for_new: bool, theme: &Theme) -> Vec<Sp
             (false, ChangeTag::Equal) => {
                 spans.push(Span::styled(
                     change.value().to_string(),
-                    Style::default().fg(theme.diff_del_fg),
+                    Style::default().fg(theme.diff_del_fg).bg(line_bg),
                 ));
             }
             (false, ChangeTag::Delete) => {
@@ -366,7 +911,7 @@ fn word_diff_spans(old: &str, new: &str, for_new: bool, theme: &Theme) -> Vec<Sp
             (true, ChangeTag::Equal) => {
                 spans.push(Span::styled(
                     change.value().to_string(),
-                    Style::default().fg(theme.diff_add_fg),
+                    Style::default().fg(theme.diff_add_fg).bg(line_bg),
                 ));
             }
             (true, ChangeTag::Insert) => {
@@ -384,7 +929,244 @@ fn word_diff_spans(old: &str, new: &str, for_new: bool, theme: &Theme) -> Vec<Sp
     spans
 }
 
+fn highlighted_line_spans(path_hint: &str, text: &str, fallback_fg: Color) -> Vec<Span<'static>> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let lines = highlight::highlight_lines_if_ready(path_hint, text);
+    if let Some(line) = lines.first()
+        && !line.spans.is_empty()
+    {
+        return line
+            .spans
+            .iter()
+            .map(|span| {
+                let mut style = span.style;
+                if style.fg.is_none() {
+                    style = style.fg(fallback_fg);
+                }
+                Span::styled(span.content.clone(), style)
+            })
+            .collect();
+    }
+    vec![Span::styled(
+        text.to_string(),
+        Style::default().fg(fallback_fg),
+    )]
+}
+
+fn recolor_cell(spans: Vec<Span<'static>>, bg: Color, fallback_fg: Color) -> Vec<Span<'static>> {
+    spans
+        .into_iter()
+        .map(|span| {
+            let mut style = span.style.bg(bg);
+            if style.fg.is_none() {
+                style = style.fg(fallback_fg);
+            }
+            Span::styled(span.content, style)
+        })
+        .collect()
+}
+
+fn spans_width(spans: &[Span<'_>]) -> usize {
+    spans
+        .iter()
+        .map(|s| UnicodeWidthStr::width(s.content.as_ref()))
+        .sum()
+}
+
+fn truncate_spans(spans: &[Span<'static>], max_width: usize) -> Vec<Span<'static>> {
+    let mut out = Vec::new();
+    let mut used = 0usize;
+    for span in spans {
+        let mut content = String::new();
+        for ch in span.content.chars() {
+            let w = UnicodeWidthChar::width(ch).unwrap_or(0);
+            if used + w > max_width {
+                break;
+            }
+            content.push(ch);
+            used += w;
+        }
+        if !content.is_empty() {
+            out.push(Span::styled(content, span.style));
+        }
+        if used >= max_width {
+            break;
+        }
+    }
+    out
+}
+
+fn wrap_spans(spans: &[Span<'static>], max_width: usize) -> Vec<Vec<Span<'static>>> {
+    let max_width = max_width.max(1);
+    let mut lines: Vec<Vec<Span<'static>>> = Vec::new();
+    let mut current: Vec<Span<'static>> = Vec::new();
+    let mut used = 0usize;
+    for span in spans {
+        let mut chunk = String::new();
+        let style = span.style;
+        for ch in span.content.chars() {
+            let w = UnicodeWidthChar::width(ch).unwrap_or(0);
+            if used + w > max_width && used > 0 {
+                if !chunk.is_empty() {
+                    current.push(Span::styled(std::mem::take(&mut chunk), style));
+                }
+                lines.push(std::mem::take(&mut current));
+                used = 0;
+            }
+            chunk.push(ch);
+            used += w;
+        }
+        if !chunk.is_empty() {
+            current.push(Span::styled(chunk, style));
+        }
+    }
+    if !current.is_empty() || lines.is_empty() {
+        lines.push(current);
+    }
+    lines
+}
+
+fn pad_spans(
+    mut spans: Vec<Span<'static>>,
+    target_width: usize,
+    pad_style: Style,
+) -> Vec<Span<'static>> {
+    let used = spans_width(&spans);
+    if used < target_width {
+        spans.push(Span::styled(" ".repeat(target_width - used), pad_style));
+    }
+    spans
+}
+
+fn filler_cell(sym: &SymbolSet, width: usize, style: Style) -> Vec<Span<'static>> {
+    let glyph = sym.diff_filler;
+    let gw = UnicodeWidthStr::width(glyph).max(1);
+    let count = width / gw;
+    let mut text = glyph.repeat(count);
+    let remainder = width.saturating_sub(count * gw);
+    if remainder > 0 {
+        text.push_str(&" ".repeat(remainder));
+    }
+    vec![Span::styled(text, style)]
+}
+
+pub fn render_layout(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
+    if let Some(sidebar) = ui.diff_files_area {
+        render_sidebar(state, frame, sidebar, ui);
+    }
+    let viewer = ui.diff_area.unwrap_or(ui.main_area);
+    render_viewer(state, frame, viewer);
+}
+
+/// Legacy viewer-only entrypoint (kept for compatibility).
 pub fn render(state: &AppState, frame: &mut Frame, area: Rect) {
+    render_viewer(state, frame, area);
+}
+
+fn render_sidebar(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
+    let theme = &state.theme;
+    let sym = SymbolSet::for_ascii(state.ascii);
+    let focused = state.diff.focus_sidebar;
+    let title = if state.diff.scope == DiffScope::History {
+        format!("Commits ({})", state.diff.commits.len())
+    } else {
+        format!(
+            "Changes ({}) · b hide",
+            state.diff.panel.len().saturating_sub(1)
+        )
+    };
+    let inner = render_pane_frame(state, frame, area, &title, focused);
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+    let inner_h = inner.height as usize;
+    let start = state
+        .diff
+        .effective_panel_scroll(inner_h)
+        .min(state.diff.panel.len().saturating_sub(1));
+    let end = (start + inner_h).min(state.diff.panel.len());
+    let items: Vec<ListItem> = state.diff.panel[start..end]
+        .iter()
+        .map(|entry| {
+            let mut spans: Vec<Span<'static>> = Vec::new();
+            if state.diff.scope == DiffScope::History {
+                spans.push(Span::styled(
+                    format!(" {}", entry.label),
+                    Style::default().fg(theme.fg),
+                ));
+            } else if entry.file_path.is_none() {
+                spans.push(Span::styled(
+                    format!(" {}", entry.label),
+                    Style::default()
+                        .fg(theme.accent)
+                        .add_modifier(Modifier::BOLD),
+                ));
+                spans.push(Span::styled(
+                    format!("  +{}", entry.added),
+                    Style::default().fg(theme.success),
+                ));
+                spans.push(Span::styled(
+                    format!(" -{}", entry.deleted),
+                    Style::default().fg(theme.error),
+                ));
+            } else {
+                let status = entry.status.unwrap_or('M');
+                let status_color = match status {
+                    'A' => theme.success,
+                    'D' => theme.error,
+                    '?' => theme.info,
+                    _ => theme.warning,
+                };
+                spans.push(Span::styled(
+                    format!(" {status} "),
+                    Style::default()
+                        .fg(status_color)
+                        .add_modifier(Modifier::BOLD),
+                ));
+                spans.push(Span::styled(
+                    entry.label.clone(),
+                    Style::default().fg(theme.fg),
+                ));
+                spans.push(Span::styled(
+                    format!(" +{}", entry.added),
+                    Style::default().fg(theme.success),
+                ));
+                spans.push(Span::styled(
+                    format!(" -{}", entry.deleted),
+                    Style::default().fg(theme.error),
+                ));
+            }
+            ListItem::new(Line::from(spans))
+        })
+        .collect();
+    let mut ls = ListState::default();
+    if !state.diff.panel.is_empty()
+        && state.diff.panel_cursor >= start
+        && state.diff.panel_cursor < end
+    {
+        ls.select(Some(state.diff.panel_cursor - start));
+    }
+    let list = List::new(items)
+        .style(theme.panel_style())
+        .highlight_style(theme.selected_row_style());
+    frame.render_stateful_widget(list, inner, &mut ls);
+    if let Some(hit) = ui.diff_files_scrollbar {
+        render_scrollbar_track(
+            frame,
+            hit.track,
+            state,
+            state.diff.panel.len(),
+            inner_h,
+            start,
+            focused,
+        );
+    }
+    let _ = sym;
+}
+
+fn render_viewer(state: &AppState, frame: &mut Frame, area: Rect) {
     let theme = &state.theme;
     let sym = SymbolSet::for_ascii(state.ascii);
     let focused = state.focus == FocusPane::Main;
@@ -398,143 +1180,83 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect) {
     } else {
         ""
     };
+    let ctx_lbl = if state.diff.full_context {
+        "Uall"
+    } else {
+        "U3"
+    };
+    let wrap_lbl = if state.diff.wrap_lines {
+        "wrap:on"
+    } else {
+        "wrap:off"
+    };
     let title = format!(
-        "Diff [{} · {} · {} hunks]{vis_lbl} (v: layout · g: scope · ]/[: hunks · V+h: quote)",
+        "Diff [{} · {} · {} hunks · {} · {}]{vis_lbl} (v layout · g scope · H history · z context · w wrap · o open · b panel · ]/[: hunks · V+h quote)",
         state.diff.scope.label(),
         mode_lbl,
-        state.diff.hunk_indices.len()
+        state.diff.hunk_indices.len(),
+        ctx_lbl,
+        wrap_lbl
     );
     let inner = render_pane_frame(state, frame, area, &title, focused);
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+
+    let search_active = state.search.open && state.search.pane == Some(SearchPane::Diff);
+    let (content, search_area) = if search_active {
+        if inner.height > 1 {
+            (
+                Rect::new(inner.x, inner.y, inner.width, inner.height - 1),
+                Some(Rect::new(inner.x, inner.bottom() - 1, inner.width, 1)),
+            )
+        } else {
+            (inner, None)
+        }
+    } else {
+        (inner, None)
+    };
+    let query = state.search_query_for(SearchPane::Diff);
 
     if let Some(ref notice) = state.diff.notice {
         let p = Paragraph::new(notice.as_str())
             .style(Style::default().fg(theme.muted).bg(theme.panel_bg));
-        frame.render_widget(p, inner);
+        frame.render_widget(p, content);
+        if let Some(sa) = search_area {
+            render_search_bar(state, frame, sa, SearchPane::Diff);
+        }
         return;
     }
-    let inner_h = inner.height as usize;
+
+    let side_by_side = state.diff.side_by_side && content.width >= 44;
+    let inner_h = content.height as usize;
     let total = state.diff.rows.len();
     let start = state.diff.scroll.min(total.saturating_sub(1));
-    let end = (start + inner_h).min(total);
     let sel_range = state.diff.visual_anchor.map(|a| {
         let c = state.diff.cursor;
         (a.min(c), a.max(c))
     });
 
-    if state.diff.side_by_side && inner.width >= 44 {
-        let cols = Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
-            .split(inner);
-        let left_w = cols[0].width.saturating_sub(7) as usize;
-        let right_w = cols[1].width.saturating_sub(7) as usize;
-        let mut left_lines = Vec::new();
-        let mut right_lines = Vec::new();
-
-        for (offset, row) in state.diff.rows[start..end].iter().enumerate() {
-            let idx = start + offset;
-            let in_vis = sel_range.is_some_and(|(a, b)| idx >= a && idx <= b);
-            let is_cur = idx == state.diff.cursor;
-            let num_style = if in_vis {
-                Style::default().fg(theme.visual_fg).bg(theme.visual_bg)
-            } else if is_cur {
-                Style::default()
-                    .fg(theme.accent)
-                    .add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(theme.muted)
-            };
-            let ol = row.old_line.map_or("    ".into(), |n| format!("{n:>4}"));
-            let nl = row.new_line.map_or("    ".into(), |n| format!("{n:>4}"));
-
-            match row.kind {
-                DiffRowKind::FileHeader => {
-                    let st = Style::default()
-                        .fg(theme.accent)
-                        .add_modifier(Modifier::BOLD);
-                    left_lines.push(Line::styled(
-                        truncate_display(&row.old_text, cols[0].width as usize, state.ascii),
-                        st,
-                    ));
-                    right_lines.push(Line::styled(
-                        truncate_display(&row.new_text, cols[1].width as usize, state.ascii),
-                        st,
-                    ));
-                }
-                DiffRowKind::HunkHeader => {
-                    let st = Style::default().fg(theme.warning);
-                    left_lines.push(Line::styled(
-                        truncate_display(&row.old_text, cols[0].width as usize, state.ascii),
-                        st,
-                    ));
-                    right_lines.push(Line::styled(
-                        truncate_display(&row.new_text, cols[1].width as usize, state.ascii),
-                        st,
-                    ));
-                }
-                DiffRowKind::Context => {
-                    left_lines.push(Line::from(vec![
-                        Span::styled(format!("{ol} {} ", sym.separator), num_style),
-                        Span::styled(
-                            truncate_display(&row.old_text, left_w, state.ascii),
-                            Style::default().fg(theme.fg),
-                        ),
-                    ]));
-                    right_lines.push(Line::from(vec![
-                        Span::styled(format!("{nl} {} ", sym.separator), num_style),
-                        Span::styled(
-                            truncate_display(&row.new_text, right_w, state.ascii),
-                            Style::default().fg(theme.fg),
-                        ),
-                    ]));
-                }
-                DiffRowKind::Removed => {
-                    left_lines.push(Line::from(vec![
-                        Span::styled(format!("{ol} - "), num_style),
-                        Span::styled(
-                            truncate_display(&row.old_text, left_w, state.ascii),
-                            Style::default().fg(theme.diff_del_fg),
-                        ),
-                    ]));
-                    right_lines.push(Line::from(Span::styled(
-                        format!("     {}", sym.separator),
-                        Style::default().fg(theme.muted),
-                    )));
-                }
-                DiffRowKind::Added => {
-                    left_lines.push(Line::from(Span::styled(
-                        format!("     {}", sym.separator),
-                        Style::default().fg(theme.muted),
-                    )));
-                    right_lines.push(Line::from(vec![
-                        Span::styled(format!("{nl} + "), num_style),
-                        Span::styled(
-                            truncate_display(&row.new_text, right_w, state.ascii),
-                            Style::default().fg(theme.diff_add_fg),
-                        ),
-                    ]));
-                }
-                DiffRowKind::ModifiedPair => {
-                    let mut l_spans = vec![Span::styled(format!("{ol} - "), num_style)];
-                    l_spans.extend(word_diff_spans(&row.old_text, &row.new_text, false, theme));
-                    left_lines.push(Line::from(l_spans));
-
-                    let mut r_spans = vec![Span::styled(format!("{nl} + "), num_style)];
-                    r_spans.extend(word_diff_spans(&row.old_text, &row.new_text, true, theme));
-                    right_lines.push(Line::from(r_spans));
-                }
-            }
-        }
-        frame.render_widget(
-            Paragraph::new(left_lines).style(theme.panel_style()),
-            cols[0],
+    if side_by_side {
+        let content_rows = inner_h.saturating_sub(1);
+        let end = (start + content_rows).min(total);
+        let lines = build_side_by_side_lines(
+            state,
+            &sym,
+            theme,
+            state.diff.rows[start..end]
+                .iter()
+                .enumerate()
+                .map(|(o, r)| (start + o, r)),
+            start,
+            &sel_range,
+            content.width as usize,
+            query,
         );
-        frame.render_widget(
-            Paragraph::new(right_lines).style(theme.panel_style()),
-            cols[1],
-        );
+        frame.render_widget(Paragraph::new(lines).style(theme.panel_style()), content);
     } else {
-        let mut unified = Vec::new();
+        let end = (start + inner_h).min(total);
+        let mut unified: Vec<Line<'static>> = Vec::new();
         for (offset, row) in state.diff.rows[start..end].iter().enumerate() {
             let idx = start + offset;
             let in_vis = sel_range.is_some_and(|(a, b)| idx >= a && idx <= b);
@@ -561,64 +1283,342 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect) {
                         row.old_text.clone(),
                         Style::default()
                             .fg(theme.accent)
+                            .bg(theme.diff_change_line_bg)
                             .add_modifier(Modifier::BOLD),
                     ),
                 ])),
                 DiffRowKind::HunkHeader => unified.push(Line::from(vec![
                     marker,
-                    Span::styled(row.old_text.clone(), Style::default().fg(theme.warning)),
+                    Span::styled(
+                        row.old_text.clone(),
+                        Style::default()
+                            .fg(theme.warning)
+                            .bg(theme.diff_change_line_bg),
+                    ),
                 ])),
                 DiffRowKind::Context => {
                     let ln = row.new_line.map_or("    ".into(), |n| format!("{n:>4}"));
-                    unified.push(Line::from(vec![
+                    let mut spans = vec![
                         marker,
                         Span::styled(format!("{ln}   "), Style::default().fg(theme.muted)),
-                        Span::styled(row.new_text.clone(), Style::default().fg(theme.fg)),
-                    ]));
+                    ];
+                    spans.extend(highlighted_line_spans(
+                        &row.file_path,
+                        &row.new_text,
+                        theme.fg,
+                    ));
+                    unified.push(Line::from(spans));
                 }
                 DiffRowKind::Removed => {
                     let ln = row.old_line.map_or("    ".into(), |n| format!("{n:>4}"));
-                    unified.push(Line::from(vec![
+                    let mut spans = vec![
                         marker,
-                        Span::styled(format!("{ln} - "), Style::default().fg(theme.diff_del_fg)),
-                        Span::styled(row.old_text.clone(), Style::default().fg(theme.diff_del_fg)),
-                    ]));
+                        Span::styled(
+                            format!("{ln} - "),
+                            Style::default()
+                                .fg(theme.diff_del_fg)
+                                .bg(theme.diff_del_line_bg),
+                        ),
+                    ];
+                    let content =
+                        highlighted_line_spans(&row.file_path, &row.old_text, theme.diff_del_fg);
+                    spans.extend(recolor_cell(
+                        content,
+                        theme.diff_del_line_bg,
+                        theme.diff_del_fg,
+                    ));
+                    unified.push(Line::from(spans));
                 }
                 DiffRowKind::Added => {
                     let ln = row.new_line.map_or("    ".into(), |n| format!("{n:>4}"));
-                    unified.push(Line::from(vec![
+                    let mut spans = vec![
                         marker,
-                        Span::styled(format!("{ln} + "), Style::default().fg(theme.diff_add_fg)),
-                        Span::styled(row.new_text.clone(), Style::default().fg(theme.diff_add_fg)),
-                    ]));
+                        Span::styled(
+                            format!("{ln} + "),
+                            Style::default()
+                                .fg(theme.diff_add_fg)
+                                .bg(theme.diff_add_line_bg),
+                        ),
+                    ];
+                    let content =
+                        highlighted_line_spans(&row.file_path, &row.new_text, theme.diff_add_fg);
+                    spans.extend(recolor_cell(
+                        content,
+                        theme.diff_add_line_bg,
+                        theme.diff_add_fg,
+                    ));
+                    unified.push(Line::from(spans));
                 }
                 DiffRowKind::ModifiedPair => {
                     let ol = row.old_line.map_or("    ".into(), |n| format!("{n:>4}"));
                     let nl = row.new_line.map_or("    ".into(), |n| format!("{n:>4}"));
                     let mut del_spans = vec![
                         marker.clone(),
-                        Span::styled(format!("{ol} - "), Style::default().fg(theme.diff_del_fg)),
+                        Span::styled(
+                            format!("{ol} - "),
+                            Style::default()
+                                .fg(theme.diff_del_fg)
+                                .bg(theme.diff_del_line_bg),
+                        ),
                     ];
-                    del_spans.extend(word_diff_spans(&row.old_text, &row.new_text, false, theme));
+                    del_spans.extend(word_diff_spans(
+                        &row.old_text,
+                        &row.new_text,
+                        false,
+                        theme,
+                        theme.diff_del_line_bg,
+                    ));
                     unified.push(Line::from(del_spans));
 
                     let mut add_spans = vec![
                         marker,
-                        Span::styled(format!("{nl} + "), Style::default().fg(theme.diff_add_fg)),
+                        Span::styled(
+                            format!("{nl} + "),
+                            Style::default()
+                                .fg(theme.diff_add_fg)
+                                .bg(theme.diff_add_line_bg),
+                        ),
                     ];
-                    add_spans.extend(word_diff_spans(&row.old_text, &row.new_text, true, theme));
+                    add_spans.extend(word_diff_spans(
+                        &row.old_text,
+                        &row.new_text,
+                        true,
+                        theme,
+                        theme.diff_add_line_bg,
+                    ));
                     unified.push(Line::from(add_spans));
                 }
             }
         }
-        frame.render_widget(Paragraph::new(unified).style(theme.panel_style()), inner);
+        if let Some(q) = query {
+            for line in &mut unified {
+                *line = apply_search_highlight_line(line, Some(q), theme);
+            }
+        }
+        let mut para = Paragraph::new(unified).style(theme.panel_style());
+        if state.diff.wrap_lines {
+            para = para.wrap(Wrap { trim: false });
+        }
+        frame.render_widget(para, content);
     }
-    if let Some(hit) = crate::layout::ScrollbarHit::from_inner(inner) {
-        render_scrollbar_track(frame, hit.track, state, total, inner_h, start, focused);
+
+    if let Some(sa) = search_area {
+        render_search_bar(state, frame, sa, SearchPane::Diff);
     }
+    if let Some(hit) = ScrollbarHit::from_inner(content) {
+        render_scrollbar_track(
+            frame,
+            hit.track,
+            state,
+            total,
+            content.height as usize,
+            start,
+            focused,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_side_by_side_lines<'a>(
+    state: &AppState,
+    sym: &SymbolSet,
+    theme: &Theme,
+    rows: impl Iterator<Item = (usize, &'a DiffRow)>,
+    _start: usize,
+    sel_range: &Option<(usize, usize)>,
+    width: usize,
+    query: Option<&str>,
+) -> Vec<Line<'static>> {
+    let left_w = width.saturating_sub(1) / 2;
+    let right_w = width.saturating_sub(1).saturating_sub(left_w);
+    let center_style = Style::default().fg(theme.border).bg(theme.panel_bg);
+    let header_left = " Old";
+    let header_right = " New";
+    let header_bg = theme.subtle_bg;
+    let header_pad = Style::default().fg(theme.muted).bg(header_bg);
+    let mut header_spans = vec![Span::styled(
+        format!(
+            "{:<width$}",
+            truncate_display(header_left, left_w, state.ascii),
+            width = left_w
+        ),
+        header_pad,
+    )];
+    header_spans.push(Span::styled(sym.separator.to_string(), center_style));
+    header_spans.push(Span::styled(
+        format!(
+            "{:<width$}",
+            truncate_display(header_right, right_w, state.ascii),
+            width = right_w
+        ),
+        header_pad,
+    ));
+    let mut lines = vec![Line::from(header_spans)];
+
+    for (idx, row) in rows {
+        let in_vis = sel_range.is_some_and(|(a, b)| idx >= a && idx <= b);
+        let is_cur = idx == state.diff.cursor;
+        let num_style = if in_vis {
+            Style::default().fg(theme.visual_fg).bg(theme.visual_bg)
+        } else if is_cur {
+            Style::default()
+                .fg(theme.accent)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(theme.muted)
+        };
+        let ol = row.old_line.map_or("    ".into(), |n| format!("{n:>4}"));
+        let nl = row.new_line.map_or("    ".into(), |n| format!("{n:>4}"));
+
+        let (left_raw, right_raw, left_bg, right_bg): (
+            Vec<Span<'static>>,
+            Vec<Span<'static>>,
+            Option<Color>,
+            Option<Color>,
+        ) = match row.kind {
+            DiffRowKind::FileHeader => {
+                let st = Style::default()
+                    .fg(theme.accent)
+                    .bg(theme.diff_change_line_bg)
+                    .add_modifier(Modifier::BOLD);
+                (
+                    vec![Span::styled(row.old_text.clone(), st)],
+                    vec![Span::styled(row.new_text.clone(), st)],
+                    Some(theme.diff_change_line_bg),
+                    Some(theme.diff_change_line_bg),
+                )
+            }
+            DiffRowKind::HunkHeader => {
+                let st = Style::default()
+                    .fg(theme.warning)
+                    .bg(theme.diff_change_line_bg);
+                (
+                    vec![Span::styled(row.old_text.clone(), st)],
+                    vec![Span::styled(row.new_text.clone(), st)],
+                    Some(theme.diff_change_line_bg),
+                    Some(theme.diff_change_line_bg),
+                )
+            }
+            DiffRowKind::Context => {
+                let mut spans = vec![Span::styled(format!("{ol}   "), num_style)];
+                spans.extend(highlighted_line_spans(
+                    &row.file_path,
+                    &row.old_text,
+                    theme.fg,
+                ));
+                (spans.clone(), spans, None, None)
+            }
+            DiffRowKind::Removed => {
+                let bg = theme.diff_del_line_bg;
+                let mut spans = vec![Span::styled(
+                    format!("{ol} - "),
+                    Style::default().fg(theme.diff_del_fg).bg(bg),
+                )];
+                let content =
+                    highlighted_line_spans(&row.file_path, &row.old_text, theme.diff_del_fg);
+                spans.extend(recolor_cell(content, bg, theme.diff_del_fg));
+                (
+                    spans,
+                    filler_cell(sym, right_w, Style::default().fg(theme.muted).bg(bg)),
+                    Some(bg),
+                    Some(bg),
+                )
+            }
+            DiffRowKind::Added => {
+                let bg = theme.diff_add_line_bg;
+                let mut spans = vec![Span::styled(
+                    format!("{nl} + "),
+                    Style::default().fg(theme.diff_add_fg).bg(bg),
+                )];
+                let content =
+                    highlighted_line_spans(&row.file_path, &row.new_text, theme.diff_add_fg);
+                spans.extend(recolor_cell(content, bg, theme.diff_add_fg));
+                (
+                    filler_cell(sym, left_w, Style::default().fg(theme.muted).bg(bg)),
+                    spans,
+                    Some(bg),
+                    Some(bg),
+                )
+            }
+            DiffRowKind::ModifiedPair => {
+                let del_bg = theme.diff_del_line_bg;
+                let add_bg = theme.diff_add_line_bg;
+                let mut l_spans = vec![Span::styled(
+                    format!("{ol} - "),
+                    Style::default().fg(theme.diff_del_fg).bg(del_bg),
+                )];
+                l_spans.extend(word_diff_spans(
+                    &row.old_text,
+                    &row.new_text,
+                    false,
+                    theme,
+                    del_bg,
+                ));
+                let mut r_spans = vec![Span::styled(
+                    format!("{nl} + "),
+                    Style::default().fg(theme.diff_add_fg).bg(add_bg),
+                )];
+                r_spans.extend(word_diff_spans(
+                    &row.old_text,
+                    &row.new_text,
+                    true,
+                    theme,
+                    add_bg,
+                ));
+                (l_spans, r_spans, Some(del_bg), Some(add_bg))
+            }
+        };
+
+        let wrap = state.diff.wrap_lines;
+        let left_wrapped = if wrap {
+            wrap_spans(&truncate_spans(&left_raw, usize::MAX), left_w)
+        } else {
+            vec![truncate_spans(&left_raw, left_w)]
+        };
+        let right_wrapped = if wrap {
+            wrap_spans(&truncate_spans(&right_raw, usize::MAX), right_w)
+        } else {
+            vec![truncate_spans(&right_raw, right_w)]
+        };
+        let height = left_wrapped.len().max(right_wrapped.len()).max(1);
+        let empty_left_bg = left_bg.unwrap_or(theme.panel_bg);
+        let empty_right_bg = right_bg.unwrap_or(theme.panel_bg);
+        for line_idx in 0..height {
+            let l_raw = left_wrapped.get(line_idx).cloned().unwrap_or_default();
+            let r_raw = right_wrapped.get(line_idx).cloned().unwrap_or_default();
+            let l_style = Style::default().bg(empty_left_bg);
+            let r_style = Style::default().bg(empty_right_bg);
+            let l_line = pad_spans(l_raw, left_w, l_style);
+            let r_line = pad_spans(r_raw, right_w, r_style);
+            let mut spans = l_line;
+            spans.push(Span::styled(sym.separator.to_string(), center_style));
+            spans.extend(r_line);
+            let mut line = Line::from(spans);
+            if let Some(q) = query {
+                line = apply_search_highlight_line(&line, Some(q), theme);
+            }
+            lines.push(line);
+        }
+    }
+    lines
 }
 
 /// Resolve workspace directory for a diff/files refresh helper.
 pub fn workspace_path_for(root: &Path, raw_ws: &str) -> PathBuf {
     PathBuf::from(orbit_core::v4::resolve_workspace(root, raw_ws).path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn diff_scope_next_cycles_extended_scopes() {
+        assert_eq!(DiffScope::Unstaged.next(), DiffScope::Staged);
+        assert_eq!(DiffScope::Staged.next(), DiffScope::Head);
+        assert_eq!(DiffScope::Head.next(), DiffScope::Unpushed);
+        assert_eq!(DiffScope::Unpushed.next(), DiffScope::Branch);
+        assert_eq!(DiffScope::Branch.next(), DiffScope::History);
+        assert_eq!(DiffScope::History.next(), DiffScope::Unstaged);
+    }
 }

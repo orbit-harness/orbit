@@ -7,6 +7,7 @@ use ignore::WalkBuilder;
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 use ratatui::Frame;
+use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{List, ListItem, ListState, Paragraph, Wrap};
@@ -19,6 +20,7 @@ use crate::views::{render_pane_frame, render_scrollbar_track, truncate_display};
 
 pub const MAX_WALK_FILES: usize = 5000;
 pub const MAX_GREP_HITS: usize = 200;
+pub const MAX_OPEN_FILE_BYTES: u64 = 2 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GrepHit {
@@ -39,6 +41,7 @@ pub struct FileTreeRow {
 pub struct FilesState {
     pub workspace_dir: PathBuf,
     pub entries: Vec<String>,
+    pub git_status: BTreeMap<String, char>,
     pub tree_rows: Vec<FileTreeRow>,
     pub collapsed_dirs: BTreeSet<String>,
     pub tree_cursor: usize,
@@ -57,6 +60,7 @@ impl FilesState {
     pub fn load_workspace(&mut self, workspace_dir: PathBuf) {
         self.workspace_dir = workspace_dir.clone();
         self.entries = collect_workspace_files(&workspace_dir);
+        self.git_status = load_git_status(&workspace_dir);
         self.collapsed_dirs.clear();
         self.rebuild_tree_rows();
         self.tree_cursor = self.tree_cursor.min(self.entries.len().saturating_sub(1));
@@ -71,18 +75,44 @@ impl FilesState {
 
     pub fn open_file(&mut self, rel_path: &str, line_idx: usize) {
         let full = self.workspace_dir.join(rel_path);
-        let content = fs::read_to_string(&full)
-            .unwrap_or_else(|e| format!("(cannot read {}: {e})", full.display()));
-        let total = content.lines().count();
         self.open_rel_path = Some(rel_path.to_string());
-        self.open_content = content;
-        self.code_cursor = line_idx.min(total.saturating_sub(1));
-        self.code_scroll = self.code_cursor.saturating_sub(5);
         self.visual_anchor = None;
         if let Some(pos) = self.entries.iter().position(|e| e == rel_path) {
             self.tree_cursor = pos;
         }
         self.sync_tree_to_path(rel_path);
+
+        let size = fs::metadata(&full).map(|m| m.len()).unwrap_or(0);
+        if size > MAX_OPEN_FILE_BYTES {
+            let mb = size as f64 / (1024.0 * 1024.0);
+            self.open_content = format!("Large file ({mb:.1} MB) — press e to open externally");
+            self.code_cursor = 0;
+            self.code_scroll = 0;
+            return;
+        }
+        let bytes = match fs::read(&full) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                self.open_content = format!("(cannot read {}: {e})", full.display());
+                self.code_cursor = 0;
+                self.code_scroll = 0;
+                return;
+            }
+        };
+        let is_binary =
+            bytes.iter().take(8192).any(|&b| b == 0) || std::str::from_utf8(&bytes).is_err();
+        if is_binary {
+            let mb = bytes.len() as f64 / (1024.0 * 1024.0);
+            self.open_content = format!("Binary file ({mb:.1} MB) — press e to open externally");
+            self.code_cursor = 0;
+            self.code_scroll = 0;
+            return;
+        }
+        let content = String::from_utf8(bytes).unwrap_or_default();
+        let total = content.lines().count();
+        self.open_content = content;
+        self.code_cursor = line_idx.min(total.saturating_sub(1));
+        self.code_scroll = self.code_cursor.saturating_sub(5);
     }
 
     pub fn rebuild_tree_rows(&mut self) {
@@ -199,6 +229,66 @@ impl FilesState {
         } else {
             Some(format!("{rel}:L{start}-L{end} — "))
         }
+    }
+}
+
+/// Load a path -> single-char git status map from `git status --porcelain`.
+pub fn load_git_status(workspace: &Path) -> BTreeMap<String, char> {
+    let mut map = BTreeMap::new();
+    if !workspace.join(".git").exists() {
+        return map;
+    }
+    let Ok(out) = Command::new("git")
+        .arg("-C")
+        .arg(workspace)
+        .args(["status", "--porcelain"])
+        .output()
+    else {
+        return map;
+    };
+    if !out.status.success() {
+        return map;
+    }
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        if line.len() < 4 {
+            continue;
+        }
+        let code = &line[..2];
+        let raw_path = line[3..].trim();
+        let path = raw_path
+            .rsplit(" -> ")
+            .next()
+            .unwrap_or(raw_path)
+            .trim()
+            .trim_matches('"');
+        if path.is_empty() {
+            continue;
+        }
+        let ch = if code.contains('?') {
+            '?'
+        } else if code.contains('A') {
+            'A'
+        } else if code.contains('D') {
+            'D'
+        } else {
+            'M'
+        };
+        map.insert(path.to_string(), ch);
+    }
+    map
+}
+
+fn tree_row_status(state: &AppState, row: &FileTreeRow) -> Option<char> {
+    if row.is_dir {
+        let prefix = format!("{}/", row.path);
+        for (path, ch) in &state.files.git_status {
+            if path.starts_with(&prefix) {
+                return Some(*ch);
+            }
+        }
+        None
+    } else {
+        state.files.git_status.get(&row.path).copied()
     }
 }
 
@@ -402,11 +492,27 @@ pub fn render(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
                     sym.bullet
                 };
                 let indent = "  ".repeat(row.depth);
+                let status = tree_row_status(state, row);
+                let marker = status.map(|c| format!(" {c}")).unwrap_or_default();
                 let label = format!(" {indent}{icon} {}", row.name);
-                ListItem::new(Line::from(Span::styled(
-                    truncate_display(&label, inner_w, state.ascii),
+                let avail = inner_w.saturating_sub(marker.len());
+                let mut spans = vec![Span::styled(
+                    truncate_display(&label, avail, state.ascii),
                     st,
-                )))
+                )];
+                if let Some(c) = status {
+                    let color = match c {
+                        'A' => theme.success,
+                        'D' => theme.error,
+                        '?' => theme.info,
+                        _ => theme.warning,
+                    };
+                    spans.push(Span::styled(
+                        format!(" {c}"),
+                        Style::default().fg(color).add_modifier(Modifier::BOLD),
+                    ));
+                }
+                ListItem::new(Line::from(spans))
             })
             .collect();
         let mut ls = ListState::default();
@@ -452,14 +558,34 @@ pub fn render(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
     };
 
     let inner = render_pane_frame(state, frame, code_area, &title, code_focused);
-    let inner_h = inner.height as usize;
-    let raw_lines = highlight::highlight_lines_if_ready(
-        state.files.open_rel_path.as_deref().unwrap_or(""),
-        &state.files.open_content,
-    );
+    let search_active =
+        state.search.open && state.search.pane == Some(crate::app::SearchPane::Files);
+    let (content_area, search_area) = if search_active && inner.height > 1 {
+        (
+            Rect::new(inner.x, inner.y, inner.width, inner.height - 1),
+            Some(Rect::new(inner.x, inner.bottom() - 1, inner.width, 1)),
+        )
+    } else {
+        (inner, None)
+    };
+    let inner_h = content_area.height as usize;
+    let is_notice = state.files.open_content.starts_with("Binary file (")
+        || state.files.open_content.starts_with("Large file (");
+    let raw_lines = if is_notice {
+        vec![Line::from(Span::styled(
+            state.files.open_content.clone(),
+            Style::default().fg(theme.warning),
+        ))]
+    } else {
+        highlight::highlight_lines_if_ready(
+            state.files.open_rel_path.as_deref().unwrap_or(""),
+            &state.files.open_content,
+        )
+    };
     let total = raw_lines.len();
     let start = state.files.code_scroll.min(total.saturating_sub(1));
     let end = (start + inner_h).min(total);
+    let query = state.search_query_for(crate::app::SearchPane::Files);
 
     let sel_range = state.files.visual_anchor.map(|a| {
         let c = state.files.code_cursor;
@@ -505,7 +631,11 @@ pub fn render(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
                 } else {
                     spans.extend(line.spans.iter().cloned());
                 }
-                Line::from(spans)
+                let mut line = Line::from(spans);
+                if let Some(q) = query {
+                    line = crate::views::apply_search_highlight_line(&line, Some(q), theme);
+                }
+                line
             })
             .collect()
     };
@@ -514,8 +644,11 @@ pub fn render(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
     if state.wrap_lines {
         para = para.wrap(Wrap { trim: false });
     }
-    frame.render_widget(para, inner);
-    if let Some(hit) = ui.files_code_scrollbar {
+    frame.render_widget(para, content_area);
+    if let Some(sa) = search_area {
+        crate::views::render_search_bar(state, frame, sa, crate::app::SearchPane::Files);
+    }
+    if let Some(hit) = crate::layout::ScrollbarHit::from_inner(content_area) {
         render_scrollbar_track(frame, hit.track, state, total, inner_h, start, code_focused);
     }
 }

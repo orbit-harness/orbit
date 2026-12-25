@@ -14,9 +14,10 @@ use ratatui::widgets::{
 };
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::{AppState, CasBadge, FocusPane, ToastLevel, ViewMode};
+use crate::app::{AppState, CasBadge, FocusPane, SearchPane, ToastLevel, ViewMode};
 use crate::layout;
 use crate::symbols::SymbolSet;
+use crate::theme::Theme;
 
 /// Top-level Ratatui render entrypoint — 100% pure function of `AppState` for `TestBackend`.
 pub fn render(state: &AppState, frame: &mut Frame) {
@@ -44,6 +45,95 @@ pub fn render(state: &AppState, frame: &mut Frame) {
     if let Some(ref modal) = state.modal {
         modals::render(state, modal, frame, area);
     }
+}
+
+/// Highlight case-insensitive occurrences of `query` inside a rendered line using
+/// the theme's `visual_bg` / `visual_fg` tokens (zero hardcoded colors).
+pub fn apply_search_highlight_line(
+    line: &Line<'static>,
+    query: Option<&str>,
+    theme: &Theme,
+) -> Line<'static> {
+    let Some(q) = query.map(str::trim).filter(|q| !q.is_empty()) else {
+        return line.clone();
+    };
+    let q_lower = q.to_ascii_lowercase();
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    for span in &line.spans {
+        let content = span.content.as_ref();
+        let lower = content.to_ascii_lowercase();
+        if !lower.contains(&q_lower) {
+            spans.push(span.clone());
+            continue;
+        }
+        let mut cursor = 0usize;
+        while let Some(rel) = lower[cursor..].find(&q_lower) {
+            let start = cursor + rel;
+            let end = start + q_lower.len();
+            if start > cursor {
+                spans.push(Span::styled(content[cursor..start].to_string(), span.style));
+            }
+            let matched_style = span
+                .style
+                .fg(theme.visual_fg)
+                .bg(theme.visual_bg)
+                .add_modifier(Modifier::BOLD);
+            spans.push(Span::styled(content[start..end].to_string(), matched_style));
+            cursor = end;
+        }
+        if cursor < content.len() {
+            spans.push(Span::styled(content[cursor..].to_string(), span.style));
+        }
+    }
+    let mut out = line.clone();
+    out.spans = spans;
+    out
+}
+
+/// Render a sleek 1-line in-pane `/` search bar at the bottom of a pane.
+pub fn render_search_bar(state: &AppState, frame: &mut Frame, area: Rect, _pane: SearchPane) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let theme = &state.theme;
+    let bg = theme.subtle_bg;
+    let mut spans: Vec<Span<'static>> = vec![
+        Span::styled(
+            " /",
+            Style::default()
+                .fg(theme.accent)
+                .bg(bg)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            state.search.query.clone(),
+            Style::default()
+                .fg(theme.fg)
+                .bg(bg)
+                .add_modifier(Modifier::BOLD),
+        ),
+    ];
+    if state.search.confirmed {
+        let total = state.search.matches.len();
+        let cur = if total > 0 {
+            state.search.match_idx.min(total - 1) + 1
+        } else {
+            0
+        };
+        spans.push(Span::styled(
+            format!("  {cur}/{total}  n/N next · Esc clear"),
+            Style::default().fg(theme.muted).bg(bg),
+        ));
+    } else {
+        spans.push(Span::styled(
+            "  Enter search · Esc cancel",
+            Style::default().fg(theme.muted).bg(bg),
+        ));
+    }
+    frame.render_widget(
+        Paragraph::new(Line::from(spans)).style(Style::default().bg(bg)),
+        area,
+    );
 }
 
 /// Shared surface-elevated pane frame helper:
