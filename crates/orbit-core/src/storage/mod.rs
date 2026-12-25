@@ -465,7 +465,7 @@ pub(crate) fn build_created_task(
         } else {
             sanitize_line(&req.workspace, 512)
         },
-        record_path: format!(".orbit/tasks/{}/README.md", req.task_id),
+        record_path: format!(".orbit/tasks/{}/records.md", req.task_id),
         plan_path: String::new(),
         planner: sanitize_line(&req.planner, 140),
         owner: sanitize_line(&req.owner, 140),

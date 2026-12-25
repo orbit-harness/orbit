@@ -62,7 +62,6 @@ fn build_context_title(state: &AppState, ui: &UiLayout) -> String {
     let Some(t) = state.selected_task_summary() else {
         return "Board · no task selected".to_string();
     };
-    let sym = SymbolSet::for_ascii(state.ascii);
     let sep = if state.ascii { " | " } else { " · " };
     let ws = resolve_workspace(&state.root, &t.workspace);
     let protected = state
@@ -76,18 +75,15 @@ fn build_context_title(state: &AppState, ui: &UiLayout) -> String {
     } else {
         "e: edit"
     };
-    let storage_tag = if state.selected_v5_task.is_some() || state.v5_active {
-        "v5"
-    } else {
-        "v4"
-    };
-    let doc_tag = if !matches!(state.active_doc, crate::app::BoardDocKind::State) {
-        state
-            .doc_path
-            .as_ref()
-            .and_then(|p| p.file_name())
-            .map(|n| format!("{sep}{}", n.to_string_lossy()))
-            .unwrap_or_default()
+    let doc_name = state
+        .doc_path
+        .as_ref()
+        .and_then(|p| p.file_name())
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "state.md".to_string());
+    // Only surface storage engine tag when viewing legacy v4 tasks (keep v5 clean).
+    let legacy_tag = if state.selected_v5_task.is_none() && !state.v5_active {
+        format!("{sep}v4")
     } else {
         String::new()
     };
@@ -99,14 +95,10 @@ fn build_context_title(state: &AppState, ui: &UiLayout) -> String {
     } else {
         String::new()
     };
-    let icon = sym.state_icon(&t.state);
     let pos_tag = board_scroll_badge(state, ui);
 
     format!(
-        "{}{doc_tag}  {icon} {}{sep}{storage_tag}{sep}stage={}{mode_tag}{sep}{edit_tag}{sep}{pos_tag}{sep}{}",
-        t.task,
-        t.state,
-        t.stage,
+        "{doc_name}{legacy_tag}{mode_tag}{sep}{edit_tag}{sep}{pos_tag}{sep}{}",
         short_path(&ws.path)
     )
 }
@@ -126,8 +118,13 @@ fn format_runtime_mode_plain(state: &AppState, v5: &TaskStateV5) -> String {
             } else {
                 (sym.blocked, "orbitd stopped")
             };
+            let limit_suffix = if v5.hop_count >= v5.max_hops {
+                " (limit)"
+            } else {
+                ""
+            };
             format!(
-                "{d_icon} {d_lbl}{sep}always-on {}/{}{sep}{trust_lbl}",
+                "{d_icon} {d_lbl}{sep}always-on · wakes {}/{}{limit_suffix}{sep}{trust_lbl}",
                 v5.hop_count, v5.max_hops
             )
         }
@@ -224,10 +221,25 @@ fn render_role_roster_strip(state: &AppState, v5: &TaskStateV5, frame: &mut Fram
                 Style::default().fg(d_col).bg(bg),
             ));
             header_spans.push(Span::styled(sep, Style::default().fg(theme.muted).bg(bg)));
+            let at_limit = v5.hop_count >= v5.max_hops;
+            let (ao_label, ao_color) = if at_limit {
+                (
+                    format!(
+                        "{} always-on · wakes {}/{} (limit)",
+                        sym.blocked, v5.hop_count, v5.max_hops
+                    ),
+                    theme.warning,
+                )
+            } else {
+                (
+                    format!("always-on · wakes {}/{}", v5.hop_count, v5.max_hops),
+                    theme.success,
+                )
+            };
             header_spans.push(Span::styled(
-                format!("always-on {}/{}", v5.hop_count, v5.max_hops),
+                ao_label,
                 Style::default()
-                    .fg(theme.success)
+                    .fg(ao_color)
                     .bg(bg)
                     .add_modifier(Modifier::BOLD),
             ));

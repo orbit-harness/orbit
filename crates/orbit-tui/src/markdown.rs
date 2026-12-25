@@ -374,9 +374,15 @@ impl<'a> MarkdownRenderer<'a> {
             TagEnd::Item => {
                 self.pending_bullet = false;
                 if self.current_section == "current state" {
-                    let styled = self.restyle_current_state_item();
+                    let (styled, space_before, space_after) = self.restyle_current_state_item();
                     if !styled.spans.is_empty() {
+                        if space_before && self.lines.last().is_some_and(|l| !l.spans.is_empty()) {
+                            self.lines.push(Line::default());
+                        }
                         self.lines.push(styled);
+                        if space_after {
+                            self.lines.push(Line::default());
+                        }
                     }
                 } else {
                     self.flush_line();
@@ -442,15 +448,15 @@ impl<'a> MarkdownRenderer<'a> {
     /// Apply distinct semantic colors from `Theme` to `## Current state` key-value items
     /// (`State`, `Next`, `Stage`, `Mode`, `Goal`, `Planner`, `Executors`, etc.) while preserving
     /// any rich inline markdown styling (`**bold**`, `` `code` ``) inside the value.
-    fn restyle_current_state_item(&mut self) -> Line<'static> {
+    fn restyle_current_state_item(&mut self) -> (Line<'static>, bool, bool) {
         let raw_spans = std::mem::take(&mut self.current);
         if raw_spans.len() < 2 {
-            return Line::from(raw_spans);
+            return (Line::from(raw_spans), false, false);
         }
         // Span 0 is the bullet (`  • `), Span 1 starts with `Key: value`
         let first_text = raw_spans[1].content.as_ref();
         let Some((key, rest)) = first_text.split_once(':') else {
-            return Line::from(raw_spans);
+            return (Line::from(raw_spans), false, false);
         };
         let key_trim = key.trim();
         let val_head = rest.trim_start();
@@ -521,7 +527,8 @@ impl<'a> MarkdownRenderer<'a> {
                 out.push(s);
             }
         }
-        Line::from(out)
+        let is_next = key_lower == "next";
+        (Line::from(out), is_next, is_next)
     }
 
     fn handle_code(&mut self, code: &str) {

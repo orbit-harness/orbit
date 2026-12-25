@@ -201,7 +201,7 @@ impl JsonlDirStorage {
 
     fn scaffold_task_readme(&self, state: &TaskStateV5) -> Result<(), OrbitError> {
         let rel = if state.record_path.trim().is_empty() {
-            format!(".orbit/tasks/{}/README.md", state.task_id)
+            format!(".orbit/tasks/{}/records.md", state.task_id)
         } else {
             state.record_path.clone()
         };
@@ -351,8 +351,14 @@ impl Storage for JsonlDirStorage {
             if path.join(V5_STATE_FILE).exists() || path.join("state.md").exists() {
                 continue;
             }
-            let readme = path.join("README.md");
-            if let Ok(rmeta) = fs::symlink_metadata(&readme)
+            let records_file = path.join("records.md");
+            let legacy_readme = path.join("README.md");
+            let (record_candidate, record_label) = if records_file.is_file() {
+                (records_file, "records.md")
+            } else {
+                (legacy_readme, "README.md")
+            };
+            if let Ok(rmeta) = fs::symlink_metadata(&record_candidate)
                 && !rmeta.file_type().is_symlink()
                 && rmeta.is_file()
             {
@@ -363,7 +369,7 @@ impl Storage for JsonlDirStorage {
                     stage: String::new(),
                     workspace: "(current workspace)".to_string(),
                     board_revision: String::new(),
-                    next: "archived (README.md only)".to_string(),
+                    next: format!("archived ({record_label} only)"),
                     owner: String::new(),
                     planner: String::new(),
                     executors: String::new(),

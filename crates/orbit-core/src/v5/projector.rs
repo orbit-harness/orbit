@@ -84,12 +84,18 @@ fn render_hot_state_md_inner(
         "- Workspace: {}\n",
         non_empty_or(&state.workspace, "(current workspace)")
     ));
+    let fallback_record = root
+        .filter(|r| {
+            !r.join(format!(".orbit/tasks/{}/records.md", state.task_id))
+                .is_file()
+                && r.join(format!(".orbit/tasks/{}/README.md", state.task_id))
+                    .is_file()
+        })
+        .map(|_| format!(".orbit/tasks/{}/README.md", state.task_id))
+        .unwrap_or_else(|| format!(".orbit/tasks/{}/records.md", state.task_id));
     out.push_str(&format!(
         "- Records: {}\n",
-        non_empty_or(
-            &state.record_path,
-            &format!(".orbit/tasks/{}/README.md", state.task_id)
-        )
+        non_empty_or(&state.record_path, &fallback_record)
     ));
     let plan_line = if !state.plan_path.trim().is_empty() {
         Some(state.plan_path.clone())

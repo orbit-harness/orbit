@@ -343,7 +343,7 @@ fn scenario_01_role_seat_roster_badges_mode_trust_and_no_clipping() {
     let manual = fixture_state(root, "roster_task", false, 220, 50);
     assert!(!manual.repo_trusted);
     let manual_screen = render_screen(&manual, 220, 50);
-    assert!(manual_screen.contains("· v5 ·"));
+    assert!(!manual_screen.contains("· v4 ·"));
     assert!(manual_screen.contains("Role Seat Roster"));
     assert!(manual_screen.contains("M mode · W wake · U unbind"));
     assert!(manual_screen.contains("manual"));
@@ -379,7 +379,7 @@ fn scenario_01_role_seat_roster_badges_mode_trust_and_no_clipping() {
     let auto = fixture_state(root, "roster_task", false, 220, 50);
     assert!(auto.repo_trusted);
     let auto_screen = render_screen(&auto, 220, 50);
-    assert!(auto_screen.contains("always-on 1/6"));
+    assert!(auto_screen.contains("always-on · wakes 1/6"));
     assert!(auto_screen.contains("trusted"));
     for token in [
         "planner",
@@ -492,7 +492,7 @@ fn scenario_02_mode_key_refused_untrusted_and_toggles_when_trusted() {
         ExecutionMode::AlwaysOn
     );
     let trusted_screen = render_screen(&state, 160, 50);
-    assert!(trusted_screen.contains("always-on 0/6"));
+    assert!(trusted_screen.contains("always-on · wakes 0/10"));
     assert!(trusted_screen.contains("trusted"));
 
     // Toggle back to manual.
@@ -670,7 +670,7 @@ fn scenario_03_wake_modal_enqueues_live_seat_and_fails_closed_unbound_offline() 
         1
     );
     assert!(
-        render_screen(&state, 180, 55).contains("always-on 1/4"),
+        render_screen(&state, 180, 55).contains("always-on · wakes 1/4"),
         "roster should reflect incremented hop count"
     );
 

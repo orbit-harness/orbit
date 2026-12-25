@@ -267,7 +267,8 @@ fn scenario_01_native_v5_readonly_load_and_torn_tail_safety() {
     assert!(state.v5_active);
     assert!(state.selected_v5_task.is_some());
     let screen = render_screen(&state, 120, 40);
-    assert!(screen.contains("· v5 ·"));
+    assert!(!screen.contains("· v4 ·"));
+    assert!(screen.contains("state.md"));
     assert!(screen.contains("v5_task"));
     assert!(screen.contains("Native v5 TUI load"));
     assert_eq!(
@@ -601,7 +602,7 @@ fn scenario_04_slices_panel_and_three_valued_liveness_badges() {
 
     let mut rich = fixture_state(root, "rich_task", false, 220, 50);
     let rich_screen = render_screen(&rich, 220, 50);
-    assert!(rich_screen.contains("· v5 ·"));
+    assert!(!rich_screen.contains("· v4 ·"));
     assert!(rich_screen.contains("Active Slices (3)"));
     assert!(rich_screen.contains("s2_blocked"));
     assert!(rich_screen.contains("blocked by s3_wait"));

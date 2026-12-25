@@ -397,7 +397,7 @@ pub fn run_doctor(root: &Path) -> Result<DoctorReport, OrbitError> {
             } else if tdir.join("state.md").is_file() {
                 report.v4_tasks_checked += 1;
             }
-            for md_name in ["state.md", "README.md"] {
+            for md_name in ["state.md", "records.md", "README.md"] {
                 let md_path = tdir.join(md_name);
                 if md_path.is_file() {
                     check_markdown_links(&md_path, root, &mut report.broken_links);

@@ -22,7 +22,7 @@ fn is_zero_usize(v: &usize) -> bool {
 }
 
 pub fn default_max_hops() -> u32 {
-    6
+    10
 }
 
 pub fn default_restart_limit() -> u32 {
@@ -523,7 +523,14 @@ impl TaskStateV5 {
 
         let board_path = abs_or_joined(&format!(".orbit/tasks/{}/state.md", self.task_id));
         let record_path = if self.record_path.trim().is_empty() {
-            abs_or_joined(&format!(".orbit/tasks/{}/README.md", self.task_id))
+            let records_candidate =
+                abs_or_joined(&format!(".orbit/tasks/{}/records.md", self.task_id));
+            let legacy_readme = abs_or_joined(&format!(".orbit/tasks/{}/README.md", self.task_id));
+            if records_candidate.is_file() || !legacy_readme.is_file() {
+                records_candidate
+            } else {
+                legacy_readme
+            }
         } else {
             abs_or_joined(&self.record_path)
         };

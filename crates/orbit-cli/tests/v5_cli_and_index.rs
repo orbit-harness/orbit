@@ -1309,19 +1309,19 @@ fn scenario_06b_doctor_checks_readme_and_plan_path_links() {
         ],
     ));
 
-    let readme = root.join(".orbit/tasks/doc_links/README.md");
-    assert!(readme.is_file(), "init-task must scaffold README.md");
-    let body = fs::read_to_string(&readme).unwrap();
+    let records = root.join(".orbit/tasks/doc_links/records.md");
+    assert!(records.is_file(), "init-task must scaffold records.md");
+    let body = fs::read_to_string(&records).unwrap();
     assert!(body.contains("# Task: doc_links"));
     for heading in ["## Purpose", "## Stages", "## Validation"] {
-        assert!(body.contains(heading), "README missing {heading}");
+        assert!(body.contains(heading), "records.md missing {heading}");
     }
 
     let clean = success_json(&orbit_root(area, &["doctor", "--format", "json"]));
     assert_eq!(clean["ok"], true);
     assert!(clean["broken_links"].as_array().unwrap().is_empty());
 
-    fs::remove_file(&readme).unwrap();
+    fs::remove_file(&records).unwrap();
     let missing_readme = orbit_root(area, &["doctor", "--format", "json"]);
     assert_exit(&missing_readme, 1);
     let report = stdout_json(&missing_readme);
@@ -1329,14 +1329,14 @@ fn scenario_06b_doctor_checks_readme_and_plan_path_links() {
     assert!(report["broken_links"].as_array().unwrap().iter().any(|l| {
         l.as_str()
             .unwrap_or_default()
-            .contains(".orbit/tasks/doc_links/README.md")
+            .contains(".orbit/tasks/doc_links/records.md")
     }));
     assert!(report["issues"].as_array().unwrap().iter().any(|i| {
         let text = i.as_str().unwrap_or_default();
-        text.contains("broken link") && text.contains(".orbit/tasks/doc_links/README.md")
+        text.contains("broken link") && text.contains(".orbit/tasks/doc_links/records.md")
     }));
 
-    fs::write(&readme, "# Task: doc_links\n").unwrap();
+    fs::write(&records, "# Task: doc_links\n").unwrap();
     let state_path = root.join(".orbit/tasks/doc_links/state.json");
     let mut state: Value = serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
     state["plan_path"] = json!(".orbit/tasks/doc_links/stages/02_missing.md");

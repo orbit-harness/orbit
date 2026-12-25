@@ -2625,17 +2625,18 @@ fn conformance_initializes_readme_scaffold_and_plan_projection() {
     let mut store = JsonlDirStorage::open(root, OpenMode::ReadWrite).unwrap();
 
     let fresh = store
-        .create_task(create_req("fresh_task", "Fresh README scaffold"))
+        .create_task(create_req("fresh_task", "Fresh records scaffold"))
         .unwrap();
-    assert_eq!(fresh.record_path, ".orbit/tasks/fresh_task/README.md");
-    let readme = fs::read_to_string(root.join(".orbit/tasks/fresh_task/README.md")).unwrap();
-    assert!(readme.contains("# Task: fresh_task"));
+    assert_eq!(fresh.max_hops, 10);
+    assert_eq!(fresh.record_path, ".orbit/tasks/fresh_task/records.md");
+    let records = fs::read_to_string(root.join(".orbit/tasks/fresh_task/records.md")).unwrap();
+    assert!(records.contains("# Task: fresh_task"));
     for heading in ["## Purpose", "## Stages", "## Validation"] {
-        assert!(readme.contains(heading), "README missing {heading}");
+        assert!(records.contains(heading), "records.md missing {heading}");
     }
 
     let existing_path =
-        safe_relative_path(root, ".orbit/tasks/kept_readme/README.md", true).unwrap();
+        safe_relative_path(root, ".orbit/tasks/kept_readme/records.md", true).unwrap();
     fs::write(&existing_path, "# Human authored\nKEEP_ME\n").unwrap();
     let stage_path = root.join(".orbit/tasks/kept_readme/stages/02_execution.md");
     fs::create_dir_all(stage_path.parent().unwrap()).unwrap();
@@ -2647,7 +2648,7 @@ fn conformance_initializes_readme_scaffold_and_plan_projection() {
     assert_eq!(
         fs::read_to_string(&existing_path).unwrap(),
         "# Human authored\nKEEP_ME\n",
-        "init-task must never overwrite an existing README.md"
+        "init-task must never overwrite an existing records.md"
     );
     let hot = fs::read_to_string(root.join(".orbit/tasks/kept_readme/state.md")).unwrap();
     assert!(

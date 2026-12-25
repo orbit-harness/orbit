@@ -850,9 +850,9 @@ impl AppState {
                 .unwrap_or_else(|| "stage.md".to_string());
             docs.push((label, BoardDocKind::Stage(p)));
         }
-        let readme = self.root.join(format!(".orbit/tasks/{}/README.md", t.task));
-        if readme.is_file() {
-            docs.push(("README.md".to_string(), BoardDocKind::Readme));
+        let (rec_label, rec_path) = self.resolve_task_record_file(&t.task);
+        if rec_path.is_file() {
+            docs.push((rec_label, BoardDocKind::Readme));
         }
         let hist = self
             .root
@@ -991,11 +991,11 @@ impl AppState {
             label: "state.md".to_string(),
             doc: BoardDocKind::State,
         });
-        let readme = task_dir.join("README.md");
-        if readme.is_file() {
+        let (rec_label, rec_path) = self.resolve_task_record_file(&t.task);
+        if rec_path.is_file() {
             rows.push(RailRow::TaskDoc {
                 task_id: t.task.clone(),
-                label: "README.md".to_string(),
+                label: rec_label,
                 doc: BoardDocKind::Readme,
             });
         }
@@ -1219,7 +1219,7 @@ impl AppState {
         let path = match &self.active_doc {
             BoardDocKind::State => self.root.join(format!(".orbit/tasks/{tid}/state.md")),
             BoardDocKind::Stage(p) | BoardDocKind::File(p) => p.clone(),
-            BoardDocKind::Readme => self.root.join(format!(".orbit/tasks/{tid}/README.md")),
+            BoardDocKind::Readme => self.resolve_task_record_file(&tid).1,
             BoardDocKind::History => self.root.join(format!(".orbit/tasks/{tid}/history.md")),
         };
         self.doc_path = Some(path.clone());
@@ -1236,8 +1236,8 @@ impl AppState {
         {
             docs.push(BoardDocKind::Stage(PathBuf::from(sr.path)));
         }
-        let readme = self.root.join(format!(".orbit/tasks/{}/README.md", t.task));
-        if readme.is_file() {
+        let (_, rec_path) = self.resolve_task_record_file(&t.task);
+        if rec_path.is_file() {
             docs.push(BoardDocKind::Readme);
         }
         let hist = self
@@ -1250,6 +1250,19 @@ impl AppState {
         self.active_doc = docs[(idx + 1) % docs.len()].clone();
         self.main_scroll = 0;
         self.reload_active_doc();
+    }
+
+    fn resolve_task_record_file(&self, task_id: &str) -> (String, PathBuf) {
+        let task_dir = self.root.join(format!(".orbit/tasks/{task_id}"));
+        let records = task_dir.join("records.md");
+        if records.is_file() {
+            return ("records.md".to_string(), records);
+        }
+        let readme = task_dir.join("README.md");
+        if readme.is_file() {
+            return ("README.md".to_string(), readme);
+        }
+        ("records.md".to_string(), records)
     }
 
     pub fn refresh_log_target(&mut self) {
@@ -4360,7 +4373,7 @@ fn list_extra_task_md_files(task_dir: &Path) -> Vec<PathBuf> {
         if let Some(name) = path.file_name().and_then(|n| n.to_str())
             && !name.starts_with('.')
             && name.ends_with(".md")
-            && !matches!(name, "state.md" | "README.md" | "history.md")
+            && !matches!(name, "state.md" | "records.md" | "README.md" | "history.md")
             && path.is_file()
         {
             files.push(path);

@@ -13,7 +13,7 @@ Orbit keeps all live coordination state in plain Markdown on a local POSIX files
 - `.orbit/shared/README.md` — exclusive claims (`<!-- orbit:claims:start/end -->`) + shared scripts/baselines
 - `.orbit/tasks/README.md` — task workspace guide & Closed Task Archive
 - `.orbit/tasks/<task_id>/state.md` — live task board
-- `.orbit/tasks/<task_id>/{README.md,history.md,stages/,assets/,runs/}` — durable overview, archives, plans, artifacts, and run logs
+- `.orbit/tasks/<task_id>/{records.md,history.md,stages/,assets/,runs/}` — durable records/summary (legacy `README.md` supported), archives, plans, artifacts, and run logs
 - `.orbit/tools/{coord.py,coord_lib/,README.md}` — stdlib Python 3.10+ coordination CLI
 - `.orbit/install-manifest.json` — component & skill install manifest (3-way diff)
 - `.orbit/project-profile.md` — optional local repo customization preserved across updates
@@ -49,7 +49,7 @@ UIs MUST NOT hardcode legacy repository paths. Resolve `coord.py` in strict orde
   - `2` — invalid input, schema error, or check failure (JSON error on stderr)
   - `3` — stale CAS revision (`stale_board_revision`), closed-task guard, ownership mismatch, or active claim conflict → UI MUST refresh state and warn (never blind retry)
   - `4` — busy advisory lock (`--timeout`) → transient retryable notice
-- **Read-Only Protected Files:** UIs opening buffers in a project MUST protect `ORBIT.md`, `.orbit/shared/README.md`, `.orbit/tasks/README.md`, `.orbit/tasks/*/state.md`, and `.orbit/tasks/*/runs/**` against accidental direct writes, while leaving `stages/*.md`, `tasks/<id>/README.md`, and repo code editable.
+- **Read-Only Protected Files:** UIs opening buffers in a project MUST protect `ORBIT.md`, `.orbit/shared/README.md`, `.orbit/tasks/README.md`, `.orbit/tasks/*/state.md`, and `.orbit/tasks/*/runs/**` against accidental direct writes, while leaving `stages/*.md`, `tasks/<id>/records.md` (and legacy `README.md`), and repo code editable.
 
 ---
 

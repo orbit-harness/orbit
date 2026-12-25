@@ -433,6 +433,11 @@ fn compute_board_sublayout(state: &AppState, ui: &mut UiLayout) {
             .is_some_and(|v5| !v5.slices.is_empty());
 
     let mut constraints = Vec::new();
+    // 1-row top breathing margin between Board pane title and Tier-2 strip / document body
+    let has_top_pad = inner.height >= 6;
+    if has_top_pad {
+        constraints.push(Constraint::Length(1));
+    }
     // Pending Decision Cards stay visible above ANY doc if awaiting human decision
     if pending_cards_count > 0 {
         constraints.push(Constraint::Length(1 + pending_cards_count.min(4) as u16));
@@ -454,7 +459,7 @@ fn compute_board_sublayout(state: &AppState, ui: &mut UiLayout) {
         .constraints(constraints)
         .split(inner);
 
-    let mut idx = 0usize;
+    let mut idx = if has_top_pad { 1 } else { 0 };
     ui.doc_tab_bar = None;
     ui.doc_tabs.clear();
 
