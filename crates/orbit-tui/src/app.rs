@@ -17,6 +17,9 @@ use ratatui::crossterm::event::{
 };
 use serde_json::Value;
 
+use crate::graphics::GraphicsProtocol;
+use crate::layout::Divider;
+use crate::theme::{Theme, ThemeKind};
 use crate::v5_adapter::{
     CardAnswerAction, ToggleModeAction, UnbindSeatAction, WakeRoleAction, compute_watch_signature,
     is_v5_repo, load_repo_trusted, load_task_sessions, load_v5_task_detail,
@@ -366,6 +369,7 @@ pub enum AppAction {
     RunUnbindSeat(UnbindSeatAction),
     CopyOsc52(String),
     OpenExternalEditor(PathBuf),
+    SetMouseCapture(bool),
     Quit,
 }
 
@@ -391,10 +395,13 @@ pub struct AppState {
     pub doc_content: String,
     pub doc_path: Option<PathBuf>,
     pub main_scroll: u16,
+    pub main_h_scroll: u16,
     pub wrap_lines: bool,
     pub rail_visible: bool,
     pub rail_user_override: Option<bool>,
     pub rail_cursor: usize,
+    pub rail_divider: Divider,
+    pub logs_divider: Divider,
     pub show_closed: bool,
     pub show_claims: bool,
     pub expanded_tasks: HashSet<String>,
@@ -405,6 +412,10 @@ pub struct AppState {
     pub modal: Option<ModalState>,
     pub readonly: bool,
     pub ascii: bool,
+    pub theme: Theme,
+    pub graphics_protocol: GraphicsProtocol,
+    pub mouse_capture: bool,
+    pub dirty: bool,
     pub focused: bool,
     pub terminal_size: (u16, u16),
     pub last_watch_sig: String,
@@ -445,10 +456,13 @@ impl AppState {
             doc_content: String::new(),
             doc_path: None,
             main_scroll: 0,
+            main_h_scroll: 0,
             wrap_lines: true,
             rail_visible,
             rail_user_override: None,
             rail_cursor: 0,
+            rail_divider: Divider::default(),
+            logs_divider: Divider::default(),
             show_closed: false,
             show_claims: false,
             expanded_tasks: HashSet::new(),
@@ -459,6 +473,10 @@ impl AppState {
             modal: None,
             readonly,
             ascii,
+            theme: Theme::dark(),
+            graphics_protocol: GraphicsProtocol::None,
+            mouse_capture: true,
+            dirty: true,
             focused: true,
             terminal_size,
             last_watch_sig: String::new(),
@@ -470,6 +488,52 @@ impl AppState {
         app.reload_active_doc();
         app.sync_rail_cursor_to_selected();
         app
+    }
+
+    pub fn set_theme_kind(&mut self, kind: ThemeKind) {
+        self.theme = Theme::from_kind(kind);
+        self.dirty = true;
+    }
+
+    pub fn set_graphics_protocol(&mut self, proto: GraphicsProtocol) {
+        self.graphics_protocol = proto;
+    }
+
+    /// Return ordered `(label, doc_kind)` tabs for the currently selected task.
+    pub fn selected_task_docs(&self) -> Vec<(String, BoardDocKind)> {
+        let Some(t) = self.selected_task_summary() else {
+            return Vec::new();
+        };
+        let mut docs = vec![("state.md".to_string(), BoardDocKind::State)];
+        if let Some(sr) = resolve_stage_file(&self.root, &t.task, &t.stage)
+            && sr.exists
+        {
+            let p = PathBuf::from(&sr.path);
+            let label = p
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| "stage.md".to_string());
+            docs.push((label, BoardDocKind::Stage(p)));
+        }
+        let readme = self.root.join(format!(".orbit/tasks/{}/README.md", t.task));
+        if readme.is_file() {
+            docs.push(("README.md".to_string(), BoardDocKind::Readme));
+        }
+        let hist = self
+            .root
+            .join(format!(".orbit/tasks/{}/history.md", t.task));
+        if hist.is_file() {
+            docs.push(("history.md".to_string(), BoardDocKind::History));
+        }
+        docs
+    }
+
+    pub fn select_board_doc(&mut self, doc: BoardDocKind) {
+        self.active_doc = doc;
+        self.main_scroll = 0;
+        self.main_h_scroll = 0;
+        self.reload_active_doc();
+        self.dirty = true;
     }
 
     pub fn rail_width(&self) -> u16 {
@@ -936,6 +1000,7 @@ impl AppState {
                 if self.rail_user_override.is_none() {
                     self.rail_visible = cols >= 72;
                 }
+                self.dirty = true;
                 Vec::new()
             }
             AppEvent::FocusLost => {
@@ -944,12 +1009,14 @@ impl AppState {
             }
             AppEvent::FocusGained => {
                 self.focused = true;
+                self.dirty = true;
                 vec![AppAction::FetchStatus]
             }
             AppEvent::TickWatch => {
                 if let Some(ref mut toast) = self.toast {
                     if toast.remaining_ticks <= 1 {
                         self.toast = None;
+                        self.dirty = true;
                     } else {
                         toast.remaining_ticks -= 1;
                     }
@@ -967,11 +1034,17 @@ impl AppState {
             }
             AppEvent::TickLog => {
                 if self.logs.visible {
+                    let prev_len = self.logs.lines.len();
+                    let prev_off = self.logs.offset;
                     self.poll_log_append();
+                    if self.logs.lines.len() != prev_len || self.logs.offset != prev_off {
+                        self.dirty = true;
+                    }
                 }
                 Vec::new()
             }
             AppEvent::RefreshDone(Ok(fresh)) => {
+                self.dirty = true;
                 self.status = fresh;
                 self.v5_active = is_v5_repo(&self.root);
                 if self.selected_task.is_none()
@@ -1003,11 +1076,13 @@ impl AppState {
                 Vec::new()
             }
             AppEvent::RefreshDone(Err(msg)) => {
+                self.dirty = true;
                 self.cas_badge = CasBadge::Error(msg.clone());
                 self.set_toast(ToastLevel::Error, format!("refresh failed: {msg}"));
                 Vec::new()
             }
             AppEvent::MutationDone(outcome) => {
+                self.dirty = true;
                 if outcome.ok {
                     self.modal = None;
                     self.cas_badge = if self.readonly {
@@ -1045,6 +1120,7 @@ impl AppState {
                 }
             }
             AppEvent::Mouse(m) => {
+                self.dirty = true;
                 match m.kind {
                     MouseEventKind::ScrollDown => self.scroll_focused(3),
                     MouseEventKind::ScrollUp => self.scroll_focused(-3),
@@ -1056,6 +1132,7 @@ impl AppState {
                 if key.kind == KeyEventKind::Release {
                     return Vec::new();
                 }
+                self.dirty = true;
                 if key.modifiers.contains(KeyModifiers::CONTROL)
                     && matches!(key.code, KeyCode::Char('q') | KeyCode::Char('c'))
                 {
@@ -1302,6 +1379,22 @@ impl AppState {
             KeyCode::Char('r') => {
                 self.set_toast(ToastLevel::Info, "Refreshing board…");
                 vec![AppAction::FetchStatus]
+            }
+            KeyCode::Char('T') => {
+                let next = self.theme.kind.next();
+                self.set_theme_kind(next);
+                self.set_toast(ToastLevel::Info, format!("Theme: {}", next.as_str()));
+                Vec::new()
+            }
+            KeyCode::Char('m') => {
+                self.mouse_capture = !self.mouse_capture;
+                let lbl = if self.mouse_capture {
+                    "Mouse capture ON (press m to release for terminal copy)"
+                } else {
+                    "Mouse capture OFF — native terminal selection active (press m to re-enable)"
+                };
+                self.set_toast(ToastLevel::Info, lbl);
+                vec![AppAction::SetMouseCapture(self.mouse_capture)]
             }
             KeyCode::Char('?') => {
                 self.modal = Some(ModalState::Help { scroll: 0 });

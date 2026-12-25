@@ -19,6 +19,7 @@ pub type OrbitTerminal = Terminal<CrosstermBackend<Stdout>>;
 pub struct TerminalGuard {
     pub terminal: OrbitTerminal,
     inline: bool,
+    mouse_capture: bool,
 }
 
 impl TerminalGuard {
@@ -26,6 +27,7 @@ impl TerminalGuard {
         install_panic_hook(inline);
         enable_raw_mode()?;
         let mut stdout = io::stdout();
+        let mouse_capture = !inline;
         if inline {
             execute!(stdout, EnableFocusChange)?;
         } else {
@@ -47,7 +49,26 @@ impl TerminalGuard {
         } else {
             Terminal::new(backend)?
         };
-        Ok(Self { terminal, inline })
+        Ok(Self {
+            terminal,
+            inline,
+            mouse_capture,
+        })
+    }
+
+    /// Toggle terminal mouse capture at runtime (allowing native drag-copy when OFF).
+    pub fn set_mouse_capture(&mut self, enabled: bool) -> Result<(), OrbitError> {
+        if self.inline || self.mouse_capture == enabled {
+            return Ok(());
+        }
+        let mut stdout = io::stdout();
+        if enabled {
+            execute!(stdout, EnableMouseCapture)?;
+        } else {
+            execute!(stdout, DisableMouseCapture)?;
+        }
+        self.mouse_capture = enabled;
+        Ok(())
     }
 
     /// Wrap frame rendering in CSI Mode 2026 synchronized output for flicker-free SSH rendering.
@@ -116,12 +137,10 @@ impl TerminalGuard {
         if self.inline {
             execute!(stdout, EnableFocusChange)?;
         } else {
-            execute!(
-                stdout,
-                EnterAlternateScreen,
-                EnableMouseCapture,
-                EnableFocusChange
-            )?;
+            execute!(stdout, EnterAlternateScreen, EnableFocusChange)?;
+            if self.mouse_capture {
+                execute!(stdout, EnableMouseCapture)?;
+            }
         }
         self.terminal.clear()?;
         Ok(())

@@ -62,24 +62,20 @@ fn render_hot_state_md_inner(
         non_empty_or(&state.stage, "single_stage")
     ));
     if state.mode == TaskMode::Solo {
-        out.push_str(&format!(
-            "- Owner: {}\n",
-            non_empty_or(&state.owner, "(unassigned)")
-        ));
+        let owner_val = role_or_seat(&state.owner, state.seats.get("solo"), "(unassigned)");
+        out.push_str(&format!("- Owner: {owner_val}\n"));
     } else {
-        out.push_str(&format!(
-            "- Planner: {}\n",
-            non_empty_or(&state.planner, "(unassigned)")
-        ));
-        out.push_str(&format!(
-            "- Executors: {}\n",
-            non_empty_or(&state.executors, "(unassigned)")
-        ));
+        let planner_val = role_or_seat(&state.planner, state.seats.get("planner"), "(unassigned)");
+        let executors_val = role_or_seat(
+            &state.executors,
+            state.seats.get("executor"),
+            "(unassigned)",
+        );
+        out.push_str(&format!("- Planner: {planner_val}\n"));
+        out.push_str(&format!("- Executors: {executors_val}\n"));
     }
-    out.push_str(&format!(
-        "- Reviewer: {}\n",
-        non_empty_or(&state.reviewer, "(optional)")
-    ));
+    let reviewer_val = role_or_seat(&state.reviewer, state.seats.get("reviewer"), "(optional)");
+    out.push_str(&format!("- Reviewer: {reviewer_val}\n"));
     out.push_str(&format!(
         "- Next: {}\n",
         non_empty_or(&state.next, "(unassigned)")
@@ -441,4 +437,25 @@ fn replace_marker_block(doc: &str, start_marker: &str, end_marker: &str, block: 
         return out;
     }
     doc.to_string()
+}
+
+fn role_or_seat<'a>(
+    field: &'a str,
+    seat: Option<&'a crate::v5::schema::RoleSeat>,
+    fallback: &'a str,
+) -> &'a str {
+    let trimmed = field.trim();
+    let is_placeholder = trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("(unassigned)")
+        || trimmed.eq_ignore_ascii_case("(optional)");
+    if !is_placeholder {
+        return trimmed;
+    }
+    if let Some(s) = seat {
+        let sid = s.session_id.trim();
+        if !sid.is_empty() {
+            return sid;
+        }
+    }
+    fallback
 }

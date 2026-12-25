@@ -5,10 +5,14 @@
 //! are deterministically testable via `ratatui::backend::TestBackend`.
 
 pub mod app;
+pub mod graphics;
 pub mod highlight;
+pub mod layout;
 pub mod popup;
 pub mod runtime;
+pub mod symbols;
 pub mod terminal;
+pub mod theme;
 pub mod v5_adapter;
 pub mod views;
 
@@ -23,6 +27,8 @@ pub struct TuiOptions {
     pub readonly: bool,
     pub popup: bool,
     pub inline: bool,
+    pub ascii: bool,
+    pub theme: Option<String>,
 }
 
 /// Launch the interactive Orbit TUI cockpit.

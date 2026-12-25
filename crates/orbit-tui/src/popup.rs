@@ -65,6 +65,12 @@ pub fn try_launch_tmux_popup(opts: &TuiOptions) -> Result<Option<bool>, OrbitErr
     if opts.inline {
         cmd.arg("--inline");
     }
+    if opts.ascii {
+        cmd.arg("--ascii");
+    }
+    if let Some(ref theme) = opts.theme {
+        cmd.arg("--theme").arg(theme);
+    }
 
     let status = cmd
         .status()

@@ -3,13 +3,15 @@ use std::process::Command;
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph};
+use ratatui::widgets::Paragraph;
 use similar::{ChangeTag, TextDiff};
 
 use crate::app::{AppState, FocusPane};
-use crate::views::truncate_display;
+use crate::symbols::SymbolSet;
+use crate::theme::Theme;
+use crate::views::{themed_pane_block, truncate_display};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DiffScope {
@@ -341,7 +343,7 @@ fn parse_hunk_header(header: &str) -> (usize, usize) {
     (old_start, new_start)
 }
 
-fn word_diff_spans(old: &str, new: &str, for_new: bool) -> Vec<Span<'static>> {
+fn word_diff_spans(old: &str, new: &str, for_new: bool, theme: &Theme) -> Vec<Span<'static>> {
     let diff = TextDiff::from_words(old, new);
     let mut spans = Vec::new();
     for change in diff.iter_all_changes() {
@@ -349,30 +351,30 @@ fn word_diff_spans(old: &str, new: &str, for_new: bool) -> Vec<Span<'static>> {
             (false, ChangeTag::Equal) => {
                 spans.push(Span::styled(
                     change.value().to_string(),
-                    Style::default().fg(Color::LightRed),
+                    Style::default().fg(theme.diff_del_fg),
                 ));
             }
             (false, ChangeTag::Delete) => {
                 spans.push(Span::styled(
                     change.value().to_string(),
                     Style::default()
-                        .fg(Color::White)
-                        .bg(Color::Rgb(120, 30, 30))
+                        .fg(theme.selected_fg)
+                        .bg(theme.diff_del_bg)
                         .add_modifier(Modifier::BOLD),
                 ));
             }
             (true, ChangeTag::Equal) => {
                 spans.push(Span::styled(
                     change.value().to_string(),
-                    Style::default().fg(Color::LightGreen),
+                    Style::default().fg(theme.diff_add_fg),
                 ));
             }
             (true, ChangeTag::Insert) => {
                 spans.push(Span::styled(
                     change.value().to_string(),
                     Style::default()
-                        .fg(Color::White)
-                        .bg(Color::Rgb(25, 100, 35))
+                        .fg(theme.selected_fg)
+                        .bg(theme.diff_add_bg)
                         .add_modifier(Modifier::BOLD),
                 ));
             }
@@ -383,11 +385,9 @@ fn word_diff_spans(old: &str, new: &str, for_new: bool) -> Vec<Span<'static>> {
 }
 
 pub fn render(state: &AppState, frame: &mut Frame, area: Rect) {
-    let border_style = if state.focus == FocusPane::Main {
-        Style::default().fg(Color::Cyan)
-    } else {
-        Style::default().fg(Color::DarkGray)
-    };
+    let theme = &state.theme;
+    let sym = SymbolSet::for_ascii(state.ascii);
+    let focused = state.focus == FocusPane::Main;
     let mode_lbl = if state.diff.side_by_side {
         "Side-by-Side"
     } else {
@@ -404,14 +404,11 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect) {
         mode_lbl,
         state.diff.hunk_indices.len()
     );
-    let block = Block::default()
-        .title(title)
-        .borders(Borders::ALL)
-        .border_style(border_style);
+    let block = themed_pane_block(state, title, focused);
 
     if let Some(ref notice) = state.diff.notice {
         let p = Paragraph::new(notice.as_str())
-            .style(Style::default().fg(Color::DarkGray))
+            .style(Style::default().fg(theme.muted).bg(theme.bg))
             .block(block);
         frame.render_widget(p, area);
         return;
@@ -443,13 +440,13 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect) {
             let in_vis = sel_range.is_some_and(|(a, b)| idx >= a && idx <= b);
             let is_cur = idx == state.diff.cursor;
             let num_style = if in_vis {
-                Style::default().fg(Color::Black).bg(Color::Yellow)
+                Style::default().fg(theme.visual_fg).bg(theme.visual_bg)
             } else if is_cur {
                 Style::default()
-                    .fg(Color::Cyan)
+                    .fg(theme.accent)
                     .add_modifier(Modifier::BOLD)
             } else {
-                Style::default().fg(Color::DarkGray)
+                Style::default().fg(theme.muted)
             };
             let ol = row.old_line.map_or("    ".into(), |n| format!("{n:>4}"));
             let nl = row.new_line.map_or("    ".into(), |n| format!("{n:>4}"));
@@ -457,7 +454,7 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect) {
             match row.kind {
                 DiffRowKind::FileHeader => {
                     let st = Style::default()
-                        .fg(Color::Cyan)
+                        .fg(theme.accent)
                         .add_modifier(Modifier::BOLD);
                     left_lines.push(Line::styled(
                         truncate_display(&row.old_text, cols[0].width as usize, state.ascii),
@@ -469,7 +466,7 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect) {
                     ));
                 }
                 DiffRowKind::HunkHeader => {
-                    let st = Style::default().fg(Color::Yellow);
+                    let st = Style::default().fg(theme.warning);
                     left_lines.push(Line::styled(
                         truncate_display(&row.old_text, cols[0].width as usize, state.ascii),
                         st,
@@ -481,12 +478,18 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect) {
                 }
                 DiffRowKind::Context => {
                     left_lines.push(Line::from(vec![
-                        Span::styled(format!("{ol} │ "), num_style),
-                        Span::raw(truncate_display(&row.old_text, left_w, state.ascii)),
+                        Span::styled(format!("{ol} {} ", sym.separator), num_style),
+                        Span::styled(
+                            truncate_display(&row.old_text, left_w, state.ascii),
+                            Style::default().fg(theme.fg),
+                        ),
                     ]));
                     right_lines.push(Line::from(vec![
-                        Span::styled(format!("{nl} │ "), num_style),
-                        Span::raw(truncate_display(&row.new_text, right_w, state.ascii)),
+                        Span::styled(format!("{nl} {} ", sym.separator), num_style),
+                        Span::styled(
+                            truncate_display(&row.new_text, right_w, state.ascii),
+                            Style::default().fg(theme.fg),
+                        ),
                     ]));
                 }
                 DiffRowKind::Removed => {
@@ -494,40 +497,46 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect) {
                         Span::styled(format!("{ol} - "), num_style),
                         Span::styled(
                             truncate_display(&row.old_text, left_w, state.ascii),
-                            Style::default().fg(Color::LightRed),
+                            Style::default().fg(theme.diff_del_fg),
                         ),
                     ]));
                     right_lines.push(Line::from(Span::styled(
-                        "     │",
-                        Style::default().fg(Color::DarkGray),
+                        format!("     {}", sym.separator),
+                        Style::default().fg(theme.muted),
                     )));
                 }
                 DiffRowKind::Added => {
                     left_lines.push(Line::from(Span::styled(
-                        "     │",
-                        Style::default().fg(Color::DarkGray),
+                        format!("     {}", sym.separator),
+                        Style::default().fg(theme.muted),
                     )));
                     right_lines.push(Line::from(vec![
                         Span::styled(format!("{nl} + "), num_style),
                         Span::styled(
                             truncate_display(&row.new_text, right_w, state.ascii),
-                            Style::default().fg(Color::LightGreen),
+                            Style::default().fg(theme.diff_add_fg),
                         ),
                     ]));
                 }
                 DiffRowKind::ModifiedPair => {
                     let mut l_spans = vec![Span::styled(format!("{ol} - "), num_style)];
-                    l_spans.extend(word_diff_spans(&row.old_text, &row.new_text, false));
+                    l_spans.extend(word_diff_spans(&row.old_text, &row.new_text, false, theme));
                     left_lines.push(Line::from(l_spans));
 
                     let mut r_spans = vec![Span::styled(format!("{nl} + "), num_style)];
-                    r_spans.extend(word_diff_spans(&row.old_text, &row.new_text, true));
+                    r_spans.extend(word_diff_spans(&row.old_text, &row.new_text, true, theme));
                     right_lines.push(Line::from(r_spans));
                 }
             }
         }
-        frame.render_widget(Paragraph::new(left_lines), cols[0]);
-        frame.render_widget(Paragraph::new(right_lines), cols[1]);
+        frame.render_widget(
+            Paragraph::new(left_lines).style(theme.base_style()),
+            cols[0],
+        );
+        frame.render_widget(
+            Paragraph::new(right_lines).style(theme.base_style()),
+            cols[1],
+        );
     } else {
         let mut unified = Vec::new();
         for (offset, row) in state.diff.rows[start..end].iter().enumerate() {
@@ -535,12 +544,15 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect) {
             let in_vis = sel_range.is_some_and(|(a, b)| idx >= a && idx <= b);
             let is_cur = idx == state.diff.cursor;
             let marker = if in_vis {
-                Span::styled(">", Style::default().fg(Color::Black).bg(Color::Yellow))
+                Span::styled(
+                    sym.cursor,
+                    Style::default().fg(theme.visual_fg).bg(theme.visual_bg),
+                )
             } else if is_cur {
                 Span::styled(
-                    ">",
+                    sym.cursor,
                     Style::default()
-                        .fg(Color::Cyan)
+                        .fg(theme.accent)
                         .add_modifier(Modifier::BOLD),
                 )
             } else {
@@ -552,36 +564,36 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect) {
                     Span::styled(
                         row.old_text.clone(),
                         Style::default()
-                            .fg(Color::Cyan)
+                            .fg(theme.accent)
                             .add_modifier(Modifier::BOLD),
                     ),
                 ])),
                 DiffRowKind::HunkHeader => unified.push(Line::from(vec![
                     marker,
-                    Span::styled(row.old_text.clone(), Style::default().fg(Color::Yellow)),
+                    Span::styled(row.old_text.clone(), Style::default().fg(theme.warning)),
                 ])),
                 DiffRowKind::Context => {
                     let ln = row.new_line.map_or("    ".into(), |n| format!("{n:>4}"));
                     unified.push(Line::from(vec![
                         marker,
-                        Span::styled(format!("{ln}   "), Style::default().fg(Color::DarkGray)),
-                        Span::raw(row.new_text.clone()),
+                        Span::styled(format!("{ln}   "), Style::default().fg(theme.muted)),
+                        Span::styled(row.new_text.clone(), Style::default().fg(theme.fg)),
                     ]));
                 }
                 DiffRowKind::Removed => {
                     let ln = row.old_line.map_or("    ".into(), |n| format!("{n:>4}"));
                     unified.push(Line::from(vec![
                         marker,
-                        Span::styled(format!("{ln} - "), Style::default().fg(Color::LightRed)),
-                        Span::styled(row.old_text.clone(), Style::default().fg(Color::LightRed)),
+                        Span::styled(format!("{ln} - "), Style::default().fg(theme.diff_del_fg)),
+                        Span::styled(row.old_text.clone(), Style::default().fg(theme.diff_del_fg)),
                     ]));
                 }
                 DiffRowKind::Added => {
                     let ln = row.new_line.map_or("    ".into(), |n| format!("{n:>4}"));
                     unified.push(Line::from(vec![
                         marker,
-                        Span::styled(format!("{ln} + "), Style::default().fg(Color::LightGreen)),
-                        Span::styled(row.new_text.clone(), Style::default().fg(Color::LightGreen)),
+                        Span::styled(format!("{ln} + "), Style::default().fg(theme.diff_add_fg)),
+                        Span::styled(row.new_text.clone(), Style::default().fg(theme.diff_add_fg)),
                     ]));
                 }
                 DiffRowKind::ModifiedPair => {
@@ -589,21 +601,21 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect) {
                     let nl = row.new_line.map_or("    ".into(), |n| format!("{n:>4}"));
                     let mut del_spans = vec![
                         marker.clone(),
-                        Span::styled(format!("{ol} - "), Style::default().fg(Color::LightRed)),
+                        Span::styled(format!("{ol} - "), Style::default().fg(theme.diff_del_fg)),
                     ];
-                    del_spans.extend(word_diff_spans(&row.old_text, &row.new_text, false));
+                    del_spans.extend(word_diff_spans(&row.old_text, &row.new_text, false, theme));
                     unified.push(Line::from(del_spans));
 
                     let mut add_spans = vec![
                         marker,
-                        Span::styled(format!("{nl} + "), Style::default().fg(Color::LightGreen)),
+                        Span::styled(format!("{nl} + "), Style::default().fg(theme.diff_add_fg)),
                     ];
-                    add_spans.extend(word_diff_spans(&row.old_text, &row.new_text, true));
+                    add_spans.extend(word_diff_spans(&row.old_text, &row.new_text, true, theme));
                     unified.push(Line::from(add_spans));
                 }
             }
         }
-        frame.render_widget(Paragraph::new(unified), inner);
+        frame.render_widget(Paragraph::new(unified).style(theme.base_style()), inner);
     }
 }
 

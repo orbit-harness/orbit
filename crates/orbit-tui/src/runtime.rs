@@ -8,7 +8,10 @@ use tokio::sync::mpsc;
 
 use crate::TuiOptions;
 use crate::app::{AppAction, AppEvent, AppState, ToastLevel};
+use crate::graphics::{GraphicsConfig, detect_protocol};
+use crate::symbols::detect_ascii_mode;
 use crate::terminal::{TerminalGuard, write_osc52};
+use crate::theme::resolve_theme_kind;
 use crate::v5_adapter::{
     compute_watch_signature, execute_answer_card, execute_decide, execute_handoff, execute_release,
     execute_toggle_mode, execute_unbind_seat, execute_wake_role, load_status_auto,
@@ -25,7 +28,9 @@ pub fn run_app(opts: TuiOptions) -> Result<(), OrbitError> {
 
 async fn run_async(opts: TuiOptions) -> Result<(), OrbitError> {
     let initial_status = load_status_auto(&opts.root)?;
-    let ascii = std::env::var("ORBIT_ASCII").ok().as_deref() == Some("1");
+    let ascii = detect_ascii_mode(opts.ascii);
+    let theme_kind = resolve_theme_kind(opts.theme.as_deref(), &opts.root);
+    let gfx_proto = detect_protocol(GraphicsConfig::load(&opts.root), ascii);
     let mut guard = TerminalGuard::enter(opts.inline)?;
     let size = guard.terminal.size()?;
 
@@ -37,6 +42,9 @@ async fn run_async(opts: TuiOptions) -> Result<(), OrbitError> {
         ascii,
         (size.width, size.height),
     );
+    state.set_theme_kind(theme_kind);
+    state.set_graphics_protocol(gfx_proto);
+    state.mouse_capture = !opts.inline;
     state.last_watch_sig = compute_watch_signature(&opts.root);
 
     let (tx, mut rx) = mpsc::unbounded_channel::<AppEvent>();
@@ -85,6 +93,7 @@ async fn run_async(opts: TuiOptions) -> Result<(), OrbitError> {
     log_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     guard.draw_synced(|frame| views::render(&state, frame))?;
+    state.dirty = false;
     // Warm syntect syntax/theme sets lazily on a background thread strictly AFTER frame 1 paints.
     crate::highlight::spawn_background_warmup();
 
@@ -176,6 +185,9 @@ async fn run_async(opts: TuiOptions) -> Result<(), OrbitError> {
                 AppAction::CopyOsc52(text) => {
                     let _ = write_osc52(&text);
                 }
+                AppAction::SetMouseCapture(enabled) => {
+                    let _ = guard.set_mouse_capture(enabled);
+                }
                 AppAction::OpenExternalEditor(path) => {
                     input_paused.store(true, Ordering::SeqCst);
                     // Brief pause so the polling thread exits any active poll window.
@@ -191,8 +203,9 @@ async fn run_async(opts: TuiOptions) -> Result<(), OrbitError> {
             }
         }
 
-        if !state.should_quit {
+        if !state.should_quit && state.dirty {
             guard.draw_synced(|frame| views::render(&state, frame))?;
+            state.dirty = false;
             // Warm syntect syntax/theme sets lazily on a background thread strictly AFTER frame 1 paints.
             crate::highlight::spawn_background_warmup();
         }

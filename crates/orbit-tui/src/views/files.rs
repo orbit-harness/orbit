@@ -7,13 +7,14 @@ use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap};
+use ratatui::widgets::{List, ListItem, ListState, Paragraph, Wrap};
 
 use crate::app::{AppState, FocusPane};
 use crate::highlight;
-use crate::views::truncate_display;
+use crate::symbols::SymbolSet;
+use crate::views::{themed_pane_block, truncate_display};
 
 pub const MAX_WALK_FILES: usize = 5000;
 pub const MAX_GREP_HITS: usize = 200;
@@ -208,6 +209,8 @@ pub fn grep_workspace(workspace: &Path, query: &str) -> Vec<GrepHit> {
 }
 
 pub fn render(state: &AppState, frame: &mut Frame, area: Rect) {
+    let theme = &state.theme;
+    let sym = SymbolSet::for_ascii(state.ascii);
     let tree_w = ((area.width as usize * 30) / 100).clamp(20, 38) as u16;
     let split = if area.width >= 56 {
         Layout::default()
@@ -223,11 +226,7 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect) {
 
     let main_focused = state.focus == FocusPane::Main;
     if split[0].width > 0 {
-        let tree_border = if main_focused && !state.files.focus_code {
-            Style::default().fg(Color::Cyan)
-        } else {
-            Style::default().fg(Color::DarkGray)
-        };
+        let tree_focused = main_focused && !state.files.focus_code;
         let inner_w = split[0].width.saturating_sub(2) as usize;
         let items: Vec<ListItem> = state
             .files
@@ -237,10 +236,10 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect) {
                 let active = state.files.open_rel_path.as_deref() == Some(p.as_str());
                 let st = if active {
                     Style::default()
-                        .fg(Color::Cyan)
+                        .fg(theme.accent)
                         .add_modifier(Modifier::BOLD)
                 } else {
-                    Style::default().fg(Color::Gray)
+                    Style::default().fg(theme.fg)
                 };
                 ListItem::new(Line::from(Span::styled(
                     truncate_display(p, inner_w, state.ascii),
@@ -255,28 +254,16 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect) {
             ));
         }
         let list = List::new(items)
-            .block(
-                Block::default()
-                    .title(format!(
-                        " Files ({}) f:find F:grep ",
-                        state.files.entries.len()
-                    ))
-                    .borders(Borders::ALL)
-                    .border_style(tree_border),
-            )
-            .highlight_style(
-                Style::default()
-                    .bg(Color::DarkGray)
-                    .add_modifier(Modifier::BOLD),
-            );
+            .block(themed_pane_block(
+                state,
+                format!(" Files ({}) f:find F:grep ", state.files.entries.len()),
+                tree_focused,
+            ))
+            .highlight_style(theme.selected_row_style());
         frame.render_stateful_widget(list, split[0], &mut ls);
     }
 
-    let code_border = if main_focused && state.files.focus_code {
-        Style::default().fg(Color::Cyan)
-    } else {
-        Style::default().fg(Color::DarkGray)
-    };
+    let code_focused = main_focused && state.files.focus_code;
     let title = match &state.files.open_rel_path {
         Some(rel) => {
             let vis = if let Some((_, a, b)) = state.files.selected_line_range()
@@ -308,7 +295,7 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect) {
     let rendered: Vec<Line<'static>> = if total == 0 {
         vec![Line::styled(
             "(empty file or no workspace files found)",
-            Style::default().fg(Color::DarkGray),
+            Style::default().fg(theme.muted),
         )]
     } else {
         raw_lines[start..end]
@@ -320,22 +307,25 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect) {
                 let is_cursor = idx == state.files.code_cursor;
                 let gutter_style = if in_visual {
                     Style::default()
-                        .fg(Color::Black)
-                        .bg(Color::Yellow)
+                        .fg(theme.visual_fg)
+                        .bg(theme.visual_bg)
                         .add_modifier(Modifier::BOLD)
                 } else if is_cursor {
                     Style::default()
-                        .fg(Color::Cyan)
+                        .fg(theme.accent)
                         .add_modifier(Modifier::BOLD)
                 } else {
-                    Style::default().fg(Color::DarkGray)
+                    Style::default().fg(theme.muted)
                 };
-                let mut spans = vec![Span::styled(format!("{:>4} │ ", idx + 1), gutter_style)];
+                let mut spans = vec![Span::styled(
+                    format!("{:>4} {} ", idx + 1, sym.separator),
+                    gutter_style,
+                )];
                 if in_visual {
                     for s in &line.spans {
                         spans.push(Span::styled(
                             s.content.to_string(),
-                            s.style.bg(Color::Rgb(55, 55, 25)),
+                            s.style.bg(theme.visual_bg),
                         ));
                     }
                 } else {
@@ -346,12 +336,9 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect) {
             .collect()
     };
 
-    let mut para = Paragraph::new(rendered).block(
-        Block::default()
-            .title(title)
-            .borders(Borders::ALL)
-            .border_style(code_border),
-    );
+    let mut para = Paragraph::new(rendered)
+        .style(theme.base_style())
+        .block(themed_pane_block(state, title, code_focused));
     if state.wrap_lines {
         para = para.wrap(Wrap { trim: false });
     }

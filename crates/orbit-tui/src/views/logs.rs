@@ -1,17 +1,15 @@
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Style};
+use ratatui::style::Style;
 use ratatui::text::Line;
-use ratatui::widgets::{Block, Borders, Paragraph};
+use ratatui::widgets::Paragraph;
 
 use crate::app::{AppState, FocusPane};
+use crate::views::themed_pane_block;
 
 pub fn render(state: &AppState, frame: &mut Frame, area: Rect) {
-    let border_style = if state.focus == FocusPane::Logs {
-        Style::default().fg(Color::Cyan)
-    } else {
-        Style::default().fg(Color::DarkGray)
-    };
+    let theme = &state.theme;
+    let focused = state.focus == FocusPane::Logs;
     let mode_tag = if state.logs.follow {
         "[FOLLOW]"
     } else {
@@ -25,10 +23,7 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect) {
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_else(|| "no runs/*.log found".to_string());
 
-    let block = Block::default()
-        .title(format!(" {name}  {mode_tag} "))
-        .borders(Borders::ALL)
-        .border_style(border_style);
+    let block = themed_pane_block(state, format!(" {name}  {mode_tag} "), focused);
 
     let inner_h = area.height.saturating_sub(2) as usize;
     let total = state.logs.lines.len();
@@ -42,14 +37,19 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect) {
     let visible_lines: Vec<Line> = if total == 0 {
         vec![Line::styled(
             "(empty or no log files under runs/)",
-            Style::default().fg(Color::DarkGray),
+            Style::default().fg(theme.muted),
         )]
     } else {
         state.logs.lines[start..end]
             .iter()
-            .map(|l| Line::raw(l.as_str()))
+            .map(|l| Line::styled(l.as_str(), Style::default().fg(theme.fg)))
             .collect()
     };
 
-    frame.render_widget(Paragraph::new(visible_lines).block(block), area);
+    frame.render_widget(
+        Paragraph::new(visible_lines)
+            .style(theme.base_style())
+            .block(block),
+        area,
+    );
 }

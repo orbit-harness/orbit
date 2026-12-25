@@ -1,0 +1,499 @@
+//! Pure layout geometry, draggable split dividers, and scrollbar hit-testing.
+//!
+//! Computes every pane, tab, chip, divider, and scrollbar [`Rect`] purely from
+//! `(&AppState, Rect)` so rendering (`views::render`) and mouse dispatch
+//! (`AppState::reduce(AppEvent::Mouse)`) share a single source of truth without
+//! mutating state during render.
+
+use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use unicode_width::UnicodeWidthStr;
+
+use crate::app::{AppState, ModalState, ViewMode};
+use crate::symbols::SymbolSet;
+
+/// Minimum sizes for a two-pane draggable split.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SplitLimits {
+    pub min_a: u16,
+    pub min_b: u16,
+}
+
+/// Pure draggable split divider storing the user's unclamped target size (`chosen`)
+/// so shrinking and re-growing the terminal restores the user's chosen split.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Divider {
+    chosen: Option<u16>,
+    dragging: bool,
+}
+
+impl Divider {
+    pub fn chosen(&self) -> Option<u16> {
+        self.chosen
+    }
+
+    pub fn dragging(&self) -> bool {
+        self.dragging
+    }
+
+    pub fn cancel_drag(&mut self) {
+        self.dragging = false;
+    }
+
+    pub fn effective(&self, available: u16, default_a: u16, limits: SplitLimits) -> u16 {
+        let req = self.chosen.unwrap_or(default_a);
+        clamp_split_a(available, req, limits)
+    }
+
+    pub fn start_drag(&mut self, coord: u16, divider_coord: u16) -> bool {
+        self.dragging = coord == divider_coord;
+        self.dragging
+    }
+
+    pub fn drag_to(
+        &mut self,
+        coord: u16,
+        origin: u16,
+        available: u16,
+        default_a: u16,
+        limits: SplitLimits,
+    ) -> bool {
+        if !self.dragging {
+            return false;
+        }
+        let req = coord.saturating_sub(origin);
+        self.pin(req, available, default_a, limits)
+    }
+
+    pub fn end_drag(&mut self) {
+        self.dragging = false;
+    }
+
+    pub fn move_by(
+        &mut self,
+        delta: i16,
+        available: u16,
+        default_a: u16,
+        limits: SplitLimits,
+    ) -> bool {
+        let cur = self.effective(available, default_a, limits) as i32;
+        let req = (cur + i32::from(delta)).clamp(0, i32::from(u16::MAX)) as u16;
+        self.pin(req, available, default_a, limits)
+    }
+
+    fn pin(&mut self, requested: u16, available: u16, default_a: u16, limits: SplitLimits) -> bool {
+        let prev = self.effective(available, default_a, limits);
+        let next = clamp_split_a(available, requested, limits);
+        self.chosen = Some(next);
+        next != prev
+    }
+}
+
+pub fn clamp_split_a(available: u16, requested: u16, limits: SplitLimits) -> u16 {
+    let ceiling = available.saturating_sub(limits.min_b);
+    requested.min(ceiling).max(limits.min_a).min(available)
+}
+
+/// Scrollbar track rect plus 1-column left grab slop so edge clicks never miss.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScrollbarHit {
+    pub track: Rect,
+    pub grab_zone: Rect,
+}
+
+impl ScrollbarHit {
+    pub fn from_inner(inner: Rect) -> Option<Self> {
+        if inner.width < 2 || inner.height == 0 {
+            return None;
+        }
+        let track = Rect::new(inner.right().saturating_sub(1), inner.y, 1, inner.height);
+        let grab_x = track.x.saturating_sub(1);
+        let grab_zone = Rect::new(grab_x, track.y, (track.x - grab_x) + 1, track.height);
+        Some(Self { track, grab_zone })
+    }
+
+    pub fn contains(&self, col: u16, row: u16) -> bool {
+        rect_contains(self.grab_zone, col, row)
+    }
+}
+
+/// Map a vertical click coordinate on `track` back to a 0-based scroll offset.
+pub fn scrollbar_click_to_offset(
+    row: u16,
+    track: Rect,
+    total_lines: usize,
+    viewport_lines: usize,
+) -> usize {
+    if track.height == 0 || total_lines <= viewport_lines {
+        return 0;
+    }
+    let max_offset = total_lines.saturating_sub(viewport_lines);
+    let rel = row.saturating_sub(track.y);
+    if rel == 0 {
+        return 0;
+    }
+    let denom = track.height.saturating_sub(1) as usize;
+    if denom == 0 || rel >= track.height.saturating_sub(1) {
+        return max_offset;
+    }
+    (rel as usize * max_offset) / denom
+}
+
+pub fn rect_contains(r: Rect, col: u16, row: u16) -> bool {
+    col >= r.x && col < r.right() && row >= r.y && row < r.bottom()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StripChipAction {
+    ToggleMode,
+    WakeRole,
+    UnbindSeat,
+    AnswerCard,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModalHitTarget {
+    Close,
+    ConfirmYes,
+    ConfirmNo,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct UiLayout {
+    pub area: Rect,
+    pub top_bar: Rect,
+    pub task_tabs: Vec<(Rect, String)>,
+    pub mode_pills: Vec<(Rect, ViewMode)>,
+    pub rail_area: Option<Rect>,
+    pub rail_inner: Option<Rect>,
+    pub rail_divider_x: Option<u16>,
+    pub rail_scrollbar: Option<ScrollbarHit>,
+    pub right_area: Rect,
+    pub main_area: Rect,
+    pub main_inner: Rect,
+    pub doc_tab_bar: Option<Rect>,
+    pub doc_tabs: Vec<(Rect, usize)>,
+    pub seats_strip: Option<Rect>,
+    pub cards_strip: Option<Rect>,
+    pub slices_strip: Option<Rect>,
+    pub strip_chips: Vec<(Rect, StripChipAction)>,
+    pub board_body: Rect,
+    pub board_scrollbar: Option<ScrollbarHit>,
+    pub files_tree_area: Option<Rect>,
+    pub files_code_area: Option<Rect>,
+    pub files_tree_scrollbar: Option<ScrollbarHit>,
+    pub files_code_scrollbar: Option<ScrollbarHit>,
+    pub diff_area: Option<Rect>,
+    pub diff_scrollbar: Option<ScrollbarHit>,
+    pub logs_area: Option<Rect>,
+    pub logs_divider_y: Option<u16>,
+    pub logs_scrollbar: Option<ScrollbarHit>,
+    pub status_bar: Rect,
+    pub status_mouse_chip: Option<Rect>,
+    pub status_theme_chip: Option<Rect>,
+    pub modal_popup: Option<Rect>,
+    pub modal_close: Option<Rect>,
+}
+
+pub const RAIL_LIMITS: SplitLimits = SplitLimits {
+    min_a: 18,
+    min_b: 28,
+};
+
+pub const LOGS_LIMITS: SplitLimits = SplitLimits { min_a: 8, min_b: 5 };
+
+/// Compute the complete layout geometry for `state` inside `area`.
+pub fn compute_layout(state: &AppState, area: Rect) -> UiLayout {
+    let mut ui = UiLayout {
+        area,
+        ..UiLayout::default()
+    };
+    if area.width == 0 || area.height < 3 {
+        return ui;
+    }
+
+    let sym = SymbolSet::for_ascii(state.ascii);
+    let vertical = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(1),
+            Constraint::Min(3),
+            Constraint::Length(1),
+        ])
+        .split(area);
+
+    ui.top_bar = vertical[0];
+    ui.status_bar = vertical[2];
+
+    // Top bar task tabs (left)
+    let mut x = ui.top_bar.x;
+    for tid in &state.open_tabs {
+        let active = state.selected_task.as_deref() == Some(tid.as_str());
+        let dot = if active { sym.dot_on } else { sym.dot_off };
+        let label = format!(" {dot} {tid} ");
+        let w = UnicodeWidthStr::width(label.as_str()) as u16;
+        if x.saturating_add(w) <= ui.top_bar.right() {
+            ui.task_tabs
+                .push((Rect::new(x, ui.top_bar.y, w, 1), tid.clone()));
+        }
+        x = x.saturating_add(w).saturating_add(1);
+    }
+
+    // Top bar view mode pills (right)
+    let pills = [
+        (ViewMode::Board, " 1 Board "),
+        (ViewMode::Files, " 2 Files "),
+        (ViewMode::Diff, " 3 Diff "),
+    ];
+    let total_pills_w: u16 = pills
+        .iter()
+        .map(|(_, l)| UnicodeWidthStr::width(*l) as u16 + 1)
+        .sum();
+    let mut px = ui.top_bar.right().saturating_sub(total_pills_w);
+    for (mode, label) in pills {
+        let w = UnicodeWidthStr::width(label) as u16;
+        if px < ui.top_bar.right() {
+            ui.mode_pills.push((
+                Rect::new(px, ui.top_bar.y, w.min(ui.top_bar.right() - px), 1),
+                mode,
+            ));
+        }
+        px = px.saturating_add(w).saturating_add(1);
+    }
+
+    // Body horizontal split: left rail + right cockpit area
+    let body = vertical[1];
+    let default_rail = state.rail_width();
+    let rail_w = if default_rail == 0 || body.width < RAIL_LIMITS.min_a + RAIL_LIMITS.min_b {
+        0
+    } else {
+        state
+            .rail_divider
+            .effective(body.width, default_rail, RAIL_LIMITS)
+    };
+
+    if rail_w > 0 {
+        let horiz = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Length(rail_w), Constraint::Min(10)])
+            .split(body);
+        ui.rail_area = Some(horiz[0]);
+        ui.rail_inner = Some(inner_rect(horiz[0]));
+        ui.rail_divider_x = Some(horiz[0].right().saturating_sub(1));
+        ui.rail_scrollbar = ui.rail_inner.and_then(ScrollbarHit::from_inner);
+        ui.right_area = horiz[1];
+    } else {
+        ui.right_area = body;
+    }
+
+    // Right area vertical split: main view + optional bottom logs pane
+    if state.logs.visible && ui.right_area.height >= LOGS_LIMITS.min_a + LOGS_LIMITS.min_b {
+        let default_main_h = (ui.right_area.height * 70) / 100;
+        let main_h =
+            state
+                .logs_divider
+                .effective(ui.right_area.height, default_main_h, LOGS_LIMITS);
+        let split = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Length(main_h), Constraint::Min(1)])
+            .split(ui.right_area);
+        ui.main_area = split[0];
+        ui.logs_area = Some(split[1]);
+        ui.logs_divider_y = Some(split[1].y);
+        ui.logs_scrollbar = ScrollbarHit::from_inner(inner_rect(split[1]));
+    } else {
+        ui.main_area = ui.right_area;
+    }
+
+    ui.main_inner = inner_rect(ui.main_area);
+
+    match state.active_mode {
+        ViewMode::Board => compute_board_sublayout(state, &mut ui),
+        ViewMode::Files => compute_files_sublayout(&mut ui),
+        ViewMode::Diff => {
+            ui.diff_area = Some(ui.main_area);
+            ui.diff_scrollbar = ScrollbarHit::from_inner(ui.main_inner);
+        }
+    }
+
+    // Modal popup chrome rect (if active)
+    if let Some(ref modal) = state.modal {
+        let (mw, mh) = modal_preferred_dims(modal);
+        let popup = centered_rect(mw, mh, area);
+        ui.modal_popup = Some(popup);
+        if popup.width >= 5 && popup.height >= 2 {
+            ui.modal_close = Some(Rect::new(popup.right().saturating_sub(4), popup.y, 3, 1));
+        }
+    }
+
+    ui
+}
+
+fn compute_board_sublayout(state: &AppState, ui: &mut UiLayout) {
+    let inner = ui.main_inner;
+    if inner.width == 0 || inner.height == 0 {
+        ui.board_body = inner;
+        return;
+    }
+
+    let pending_cards_count = state
+        .selected_v5_task
+        .as_ref()
+        .map(|v5| v5.pending_cards().len())
+        .unwrap_or(0);
+    let has_roster = state.selected_v5_task.as_ref().is_some_and(|v5| {
+        !v5.seats.is_empty()
+            || !state.selected_task_sessions.is_empty()
+            || v5.execution_mode == orbit_core::v5::schema::ExecutionMode::AlwaysOn
+    });
+    let slice_count = state
+        .selected_v5_task
+        .as_ref()
+        .map(|v5| v5.slices.len())
+        .unwrap_or(0);
+
+    let mut constraints = Vec::new();
+    // 1-line clickable Doc Tab Bar
+    constraints.push(Constraint::Length(1));
+    if has_roster {
+        // 1 hairline title + 1 seat roster row
+        constraints.push(Constraint::Length(2));
+    }
+    if pending_cards_count > 0 {
+        // 1 hairline title + up to 3 pending card rows
+        constraints.push(Constraint::Length(1 + pending_cards_count.min(3) as u16));
+    }
+    if slice_count > 0 {
+        // 1 hairline title + up to 4 slice rows
+        constraints.push(Constraint::Length(1 + slice_count.min(4) as u16));
+    }
+    constraints.push(Constraint::Min(3));
+
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints(constraints)
+        .split(inner);
+
+    let mut idx = 0usize;
+    ui.doc_tab_bar = Some(chunks[idx]);
+    // Compute doc tab hit rects
+    let docs = state.selected_task_docs();
+    let mut tx = chunks[idx].x.saturating_add(1);
+    for (doc_idx, (label, _)) in docs.iter().enumerate() {
+        let text = format!(" {label} ");
+        let w = UnicodeWidthStr::width(text.as_str()) as u16;
+        if tx.saturating_add(w) <= chunks[idx].right() {
+            ui.doc_tabs
+                .push((Rect::new(tx, chunks[idx].y, w, 1), doc_idx));
+        }
+        tx = tx.saturating_add(w).saturating_add(1);
+    }
+    idx += 1;
+
+    if has_roster {
+        ui.seats_strip = Some(chunks[idx]);
+        idx += 1;
+    }
+    if pending_cards_count > 0 {
+        let r = chunks[idx];
+        ui.cards_strip = Some(r);
+        let btn_w = 18u16.min(r.width);
+        ui.strip_chips.push((
+            Rect::new(r.right().saturating_sub(btn_w), r.y, btn_w, 1),
+            StripChipAction::AnswerCard,
+        ));
+        idx += 1;
+    }
+    if slice_count > 0 {
+        ui.slices_strip = Some(chunks[idx]);
+        idx += 1;
+    }
+
+    ui.board_body = chunks[idx];
+    ui.board_scrollbar = ScrollbarHit::from_inner(ui.board_body);
+}
+
+fn compute_files_sublayout(ui: &mut UiLayout) {
+    let area = ui.main_area;
+    let tree_w = ((area.width as usize * 30) / 100).clamp(20, 38) as u16;
+    if area.width >= 56 {
+        let split = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Length(tree_w), Constraint::Min(20)])
+            .split(area);
+        ui.files_tree_area = Some(split[0]);
+        ui.files_code_area = Some(split[1]);
+        ui.files_tree_scrollbar = ScrollbarHit::from_inner(inner_rect(split[0]));
+        ui.files_code_scrollbar = ScrollbarHit::from_inner(inner_rect(split[1]));
+    } else {
+        ui.files_tree_area = None;
+        ui.files_code_area = Some(area);
+        ui.files_code_scrollbar = ScrollbarHit::from_inner(inner_rect(area));
+    }
+}
+
+pub fn inner_rect(r: Rect) -> Rect {
+    Rect::new(
+        r.x.saturating_add(1),
+        r.y.saturating_add(1),
+        r.width.saturating_sub(2),
+        r.height.saturating_sub(2),
+    )
+}
+
+pub fn centered_rect(max_w: u16, max_h: u16, area: Rect) -> Rect {
+    let w = max_w
+        .min(area.width.saturating_sub(2))
+        .max(20.min(area.width));
+    let h = max_h
+        .min(area.height.saturating_sub(2))
+        .max(6.min(area.height));
+    let x = area.x + area.width.saturating_sub(w) / 2;
+    let y = area.y + area.height.saturating_sub(h) / 2;
+    Rect::new(x, y, w, h)
+}
+
+pub fn modal_preferred_dims(modal: &ModalState) -> (u16, u16) {
+    match modal {
+        ModalState::Handoff { .. } | ModalState::SetState { .. } => (74, 15),
+        ModalState::Decide { .. } => (74, 14),
+        ModalState::ConfirmRelease { .. } => (64, 11),
+        ModalState::CommandPalette { .. } => (64, 16),
+        ModalState::FuzzyFiles { .. } => (72, 18),
+        ModalState::LiveGrep { .. } => (80, 20),
+        ModalState::Help { .. } => (74, 22),
+        ModalState::AnswerCard(_) => (76, 18),
+        ModalState::ConfirmWake { .. } => (68, 13),
+        ModalState::ConfirmUnbind { .. } => (68, 12),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn divider_remembers_chosen_size_across_shrink_and_regrow() {
+        let mut div = Divider::default();
+        let limits = SplitLimits {
+            min_a: 18,
+            min_b: 28,
+        };
+        assert!(div.start_drag(26, 26));
+        assert!(div.drag_to(34, 0, 100, 26, limits));
+        assert_eq!(div.chosen(), Some(34));
+        // Shrink terminal to 50: clamped to 50 - 28 = 22
+        assert_eq!(div.effective(50, 26, limits), 22);
+        // Regrow to 100: original choice 34 is preserved
+        assert_eq!(div.effective(100, 26, limits), 34);
+        div.end_drag();
+        assert!(!div.dragging());
+    }
+
+    #[test]
+    fn scrollbar_click_maps_top_middle_and_bottom() {
+        let track = Rect::new(79, 5, 1, 11);
+        assert_eq!(scrollbar_click_to_offset(5, track, 110, 10), 0);
+        assert_eq!(scrollbar_click_to_offset(10, track, 110, 10), 50);
+        assert_eq!(scrollbar_click_to_offset(15, track, 110, 10), 100);
+    }
+}

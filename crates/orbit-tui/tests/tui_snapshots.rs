@@ -346,18 +346,28 @@ fn scenario_02_rail_grouping_collapse_toggles_and_stale_badges() {
     assert!(!state.expanded_tasks.contains("active_task"));
     assert!(!has_task_doc(&state, "active_task", &BoardDocKind::History));
     let collapsed = render_screen(&state, 140, 40);
-    assert!(!collapsed.contains("02_alpha.md"));
-    assert!(!collapsed.contains("README.md"));
-    assert!(!collapsed.contains("history.md"));
+    let collapsed_rail: String = collapsed
+        .lines()
+        .map(|l| l.chars().take(34).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(!collapsed_rail.contains("02_alpha.md"));
+    assert!(!collapsed_rail.contains("README.md"));
+    assert!(!collapsed_rail.contains("history.md"));
 
     state.rail_cursor = rail_task_row(&state, "active_task");
     assert!(press(&mut state, KeyCode::Char(' ')).is_empty());
     assert!(state.expanded_tasks.contains("active_task"));
     assert!(has_task_doc(&state, "active_task", &BoardDocKind::History));
     let expanded = render_screen(&state, 140, 40);
-    assert!(expanded.contains("02_alpha.md"));
-    assert!(expanded.contains("README.md"));
-    assert!(expanded.contains("history.md"));
+    let expanded_rail: String = expanded
+        .lines()
+        .map(|l| l.chars().take(34).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(expanded_rail.contains("02_alpha.md"));
+    assert!(expanded_rail.contains("README.md"));
+    assert!(expanded_rail.contains("history.md"));
 
     assert!(!state.show_closed);
     assert!(!screen.contains("closed_task"));

@@ -377,7 +377,7 @@ enum Commands {
         #[arg(last = true, required = true)]
         cmd: Vec<String>,
     },
-    /// Launch the Ratatui terminal cockpit (Slice 1B/1C)
+    /// Launch the Ratatui terminal cockpit
     Tui {
         #[arg(long)]
         task: Option<String>,
@@ -387,6 +387,12 @@ enum Commands {
         popup: bool,
         #[arg(long)]
         inline: bool,
+        /// Force pure ASCII borders/symbols and disable inline graphics probing (also `ORBIT_ASCII=1`)
+        #[arg(long)]
+        ascii: bool,
+        /// Color theme (`dark` | `light` | `terminal`; overrides `ORBIT_THEME` and settings)
+        #[arg(long)]
+        theme: Option<String>,
     },
     /// Install Orbit globally (`~/.local/bin/orbit`, `~/.config/orbit/`, harnesses & opt-in skills)
     Install {
@@ -1822,9 +1828,11 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
             readonly,
             popup,
             inline,
+            ascii,
+            theme,
         } => {
             let root = resolve_root(cli.root.as_deref(), None)?;
-            handle_tui_command(root, task, readonly, popup, inline)?;
+            handle_tui_command(root, task, readonly, popup, inline, ascii, theme)?;
             Ok(0)
         }
         Commands::Install {
@@ -2315,6 +2323,8 @@ fn handle_tui_command(
     readonly: bool,
     popup: bool,
     inline: bool,
+    ascii: bool,
+    theme: Option<String>,
 ) -> Result<(), OrbitError> {
     orbit_tui::run(orbit_tui::TuiOptions {
         root,
@@ -2322,6 +2332,8 @@ fn handle_tui_command(
         readonly,
         popup,
         inline,
+        ascii,
+        theme,
     })
 }
 
@@ -2332,6 +2344,8 @@ fn handle_tui_command(
     _readonly: bool,
     _popup: bool,
     _inline: bool,
+    _ascii: bool,
+    _theme: Option<String>,
 ) -> Result<(), OrbitError> {
     Err(OrbitError::invalid(
         "orbit-cli was compiled without the `tui` feature; rebuild with `--features tui`",

@@ -241,20 +241,22 @@ pub fn bind_role(
     let mut events = ro.get_events(&req.task_id, &EventQuery::default())?;
 
     let mut sessions_file = read_sessions_file(&canonical)?;
-    if let Some(existing) = sessions_file
+    let existing_session = sessions_file
         .sessions
         .iter()
         .find(|s| s.task_id == req.task_id && s.role == role)
+        .map(|s| s.session_id.clone());
+    if let Some(ref existing) = existing_session
         && !req.replace
     {
         let mut details = Map::new();
         details.insert("code".to_string(), json!("seat_already_bound"));
         details.insert("task_id".to_string(), json!(req.task_id));
         details.insert("role".to_string(), json!(role));
-        details.insert("existing_session".to_string(), json!(existing.session_id));
+        details.insert("existing_session".to_string(), json!(existing));
         return Err(OrbitError::conflict(format!(
-            "role '{role}' on task '{}' is already bound to '{}'; pass --replace to rebind explicitly",
-            req.task_id, existing.session_id
+            "role '{role}' on task '{}' is already bound to '{existing}'; pass --replace to rebind explicitly",
+            req.task_id
         ))
         .with_details(details));
     }
@@ -293,8 +295,14 @@ pub fn bind_role(
         .map_err(|e| OrbitError::invalid(format!("serialize sessions.json: {e}")))?;
     write_atomic(&sessions_path, &sessions_bytes)?;
 
-    // Sync into TaskStateV5::seats + events.jsonl + projected Hot state.md.
+    // Sync into TaskStateV5::seats + role header fields + events.jsonl + projected Hot state.md.
     state.seats.insert(role.clone(), record.to_role_seat());
+    sync_role_field_on_bind(
+        &mut state,
+        &role,
+        &req.session_id,
+        existing_session.as_deref(),
+    );
     let ev = build_seat_event(
         &state,
         &events,
@@ -370,6 +378,7 @@ pub fn unbind_role(
     if let Ok(mut state) = ro.get_task(&req.task_id) {
         let mut events = ro.get_events(&req.task_id, &EventQuery::default())?;
         state.seats.remove(&role);
+        sync_role_field_on_unbind(&mut state, &role, &removed.session_id);
         let actor = req.session_id.unwrap_or_else(|| removed.session_id.clone());
         let ev = build_seat_event(
             &state,
@@ -571,4 +580,92 @@ fn persist_state_and_hot(
     let hot_md = render_hot_state_md_with_root(root, state, events, 20, 15);
     write_atomic(&hot_path, hot_md.as_bytes())?;
     Ok(())
+}
+
+fn is_placeholder_role_value(val: &str) -> bool {
+    let trimmed = val.trim();
+    trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("(unassigned)")
+        || trimmed.eq_ignore_ascii_case("(optional)")
+}
+
+fn sync_role_field_on_bind(
+    state: &mut TaskStateV5,
+    role: &str,
+    session_id: &str,
+    previous_session: Option<&str>,
+) {
+    match role {
+        "executor" => {
+            if is_placeholder_role_value(&state.executors) {
+                state.executors = session_id.to_string();
+            } else {
+                let mut parts: Vec<String> = state
+                    .executors
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && !is_placeholder_role_value(s))
+                    .map(str::to_string)
+                    .collect();
+                if let Some(prev) = previous_session {
+                    parts.retain(|p| p != prev);
+                }
+                if !parts.iter().any(|p| p == session_id) {
+                    parts.push(session_id.to_string());
+                }
+                state.executors = parts.join(", ");
+            }
+        }
+        "planner" => {
+            if is_placeholder_role_value(&state.planner)
+                || state.planner.trim() == "planner"
+                || previous_session.is_some_and(|prev| state.planner.trim() == prev)
+            {
+                state.planner = session_id.to_string();
+            }
+        }
+        "reviewer" => {
+            if is_placeholder_role_value(&state.reviewer)
+                || previous_session.is_some_and(|prev| state.reviewer.trim() == prev)
+            {
+                state.reviewer = session_id.to_string();
+            }
+        }
+        "solo"
+            if is_placeholder_role_value(&state.owner)
+                || previous_session.is_some_and(|prev| state.owner.trim() == prev) =>
+        {
+            state.owner = session_id.to_string();
+        }
+        _ => {}
+    }
+}
+
+fn sync_role_field_on_unbind(state: &mut TaskStateV5, role: &str, removed_session: &str) {
+    match role {
+        "executor" => {
+            let parts: Vec<String> = state
+                .executors
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && *s != removed_session)
+                .map(str::to_string)
+                .collect();
+            state.executors = parts.join(", ");
+        }
+        "planner" => {
+            if state.planner.trim() == removed_session {
+                state.planner.clear();
+            }
+        }
+        "reviewer" => {
+            if state.reviewer.trim() == removed_session {
+                state.reviewer.clear();
+            }
+        }
+        "solo" if state.owner.trim() == removed_session => {
+            state.owner.clear();
+        }
+        _ => {}
+    }
 }
