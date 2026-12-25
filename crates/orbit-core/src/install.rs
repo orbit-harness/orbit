@@ -171,6 +171,27 @@ impl AcpHarnessProfile {
     }
 }
 
+/// Display preferences for the `Live` tab and `orbit acp logs`.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LiveDisplayConfig {
+    /// Maximum rendered lines retained in memory in the `Live` TUI tab (default `500`).
+    pub history_lines: usize,
+    /// Whether `[THOUGHT]` blocks are shown by default across all roles (default `true`).
+    pub show_thoughts: bool,
+}
+
+pub const DEFAULT_LIVE_HISTORY_LINES: usize = 500;
+pub const DEFAULT_LIVE_SHOW_THOUGHTS: bool = true;
+
+impl Default for LiveDisplayConfig {
+    fn default() -> Self {
+        Self {
+            history_lines: DEFAULT_LIVE_HISTORY_LINES,
+            show_thoughts: DEFAULT_LIVE_SHOW_THOUGHTS,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct GlobalSettingsV5 {
     pub schema_version: u32,
@@ -182,6 +203,12 @@ pub struct GlobalSettingsV5 {
     /// Optional per-harness default ACP model & thinking profiles.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub acp_profiles: BTreeMap<String, AcpHarnessProfile>,
+    /// Optional max lines retained in the `Live` TUI viewport (default `500`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_history_lines: Option<usize>,
+    /// Optional toggle for showing `[THOUGHT]` blocks across roles in `Live` / `acp logs` (default `true`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_show_thoughts: Option<bool>,
     pub skills: Vec<String>,
     #[serde(default)]
     pub enable_tui_popup: bool,
@@ -232,6 +259,12 @@ pub struct RepoSettingsV5 {
     /// Optional repo-local per-harness ACP model & thinking overrides.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub acp_profiles: BTreeMap<String, AcpHarnessProfile>,
+    /// Optional repo-local `Live` history line cap override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_history_lines: Option<usize>,
+    /// Optional repo-local `[THOUGHT]` visibility override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_show_thoughts: Option<bool>,
     #[serde(default = "default_true")]
     pub autoload: bool,
 }
@@ -243,6 +276,8 @@ impl Default for RepoSettingsV5 {
             skills: Vec::new(),
             acp_harnesses: Vec::new(),
             acp_profiles: BTreeMap::new(),
+            live_history_lines: None,
+            live_show_thoughts: None,
             autoload: true,
         }
     }
@@ -306,6 +341,8 @@ pub fn save_acp_harnesses(
         harnesses: Vec::new(),
         acp_harnesses: Vec::new(),
         acp_profiles: BTreeMap::new(),
+        live_history_lines: None,
+        live_show_thoughts: None,
         skills: Vec::new(),
         enable_tui_popup: false,
         enable_global_router: false,
@@ -387,6 +424,8 @@ pub fn save_acp_profile(
         harnesses: Vec::new(),
         acp_harnesses: Vec::new(),
         acp_profiles: BTreeMap::new(),
+        live_history_lines: None,
+        live_show_thoughts: None,
         skills: Vec::new(),
         enable_tui_popup: false,
         enable_global_router: false,
@@ -400,6 +439,89 @@ pub fn save_acp_profile(
         _ => {
             settings.acp_profiles.remove(harness);
         }
+    }
+    settings.updated_at = now_board_timestamp();
+    write_atomic_json(&paths.settings_file, &settings)?;
+    Ok(paths.settings_file)
+}
+
+/// Resolve `Live` tab / `orbit acp logs` display config (env > repo > global > default).
+pub fn resolve_live_display_config(root: Option<&Path>) -> LiveDisplayConfig {
+    let mut cfg = LiveDisplayConfig::default();
+    if let Some(g) = load_global_settings() {
+        if let Some(n) = g.live_history_lines {
+            cfg.history_lines = n.clamp(50, 10_000);
+        }
+        if let Some(show) = g.live_show_thoughts {
+            cfg.show_thoughts = show;
+        }
+    }
+    if let Some(root) = root
+        && let Some(r) = load_repo_settings(root)
+    {
+        if let Some(n) = r.live_history_lines {
+            cfg.history_lines = n.clamp(50, 10_000);
+        }
+        if let Some(show) = r.live_show_thoughts {
+            cfg.show_thoughts = show;
+        }
+    }
+    if let Ok(raw) = std::env::var("ORBIT_LIVE_HISTORY_LINES")
+        && let Ok(n) = raw.trim().parse::<usize>()
+    {
+        cfg.history_lines = n.clamp(50, 10_000);
+    }
+    if let Ok(raw) = std::env::var("ORBIT_LIVE_SHOW_THOUGHTS") {
+        let lower = raw.trim().to_ascii_lowercase();
+        if matches!(lower.as_str(), "0" | "false" | "off" | "no") {
+            cfg.show_thoughts = false;
+        } else if matches!(lower.as_str(), "1" | "true" | "on" | "yes") {
+            cfg.show_thoughts = true;
+        }
+    }
+    cfg
+}
+
+/// Persist `live_history_lines` and/or `live_show_thoughts` into `<root>/.orbit/settings.json`
+/// (`repo_root = Some`) or `~/.config/orbit/settings.json` (`None`).
+pub fn save_live_display_config(
+    history_lines: Option<Option<usize>>,
+    show_thoughts: Option<Option<bool>>,
+    repo_root: Option<&Path>,
+) -> Result<PathBuf, OrbitError> {
+    if let Some(root) = repo_root {
+        let canonical = validate_canonical_root(root)?;
+        let path = canonical.join(".orbit").join("settings.json");
+        let mut settings = load_repo_settings(&canonical).unwrap_or_default();
+        if let Some(h) = history_lines {
+            settings.live_history_lines = h.map(|n| n.clamp(50, 10_000));
+        }
+        if let Some(s) = show_thoughts {
+            settings.live_show_thoughts = s;
+        }
+        write_atomic_json(&path, &settings)?;
+        return Ok(path);
+    }
+    let paths = OrbitGlobalPaths::resolve(None);
+    let mut settings = load_global_settings().unwrap_or_else(|| GlobalSettingsV5 {
+        schema_version: 1,
+        orbit_version: env!("CARGO_PKG_VERSION").to_string(),
+        harnesses: Vec::new(),
+        acp_harnesses: Vec::new(),
+        acp_profiles: BTreeMap::new(),
+        live_history_lines: None,
+        live_show_thoughts: None,
+        skills: Vec::new(),
+        enable_tui_popup: false,
+        enable_global_router: false,
+        enable_local_index: true,
+        updated_at: now_board_timestamp(),
+    });
+    if let Some(h) = history_lines {
+        settings.live_history_lines = h.map(|n| n.clamp(50, 10_000));
+    }
+    if let Some(s) = show_thoughts {
+        settings.live_show_thoughts = s;
     }
     settings.updated_at = now_board_timestamp();
     write_atomic_json(&paths.settings_file, &settings)?;
@@ -581,13 +703,20 @@ pub fn install_global(req: InstallGlobalRequest) -> Result<InstallGlobalReport, 
         .as_ref()
         .map(|g| g.acp_harnesses.clone())
         .unwrap_or_default();
-    let preserved_acp_profiles = existing_global.map(|g| g.acp_profiles).unwrap_or_default();
+    let preserved_acp_profiles = existing_global
+        .as_ref()
+        .map(|g| g.acp_profiles.clone())
+        .unwrap_or_default();
+    let preserved_live_history = existing_global.as_ref().and_then(|g| g.live_history_lines);
+    let preserved_live_thoughts = existing_global.and_then(|g| g.live_show_thoughts);
     let settings = GlobalSettingsV5 {
         schema_version: 1,
         orbit_version: req.orbit_version.clone(),
         harnesses: harnesses.clone(),
         acp_harnesses: preserved_acp_harnesses,
         acp_profiles: preserved_acp_profiles,
+        live_history_lines: preserved_live_history,
+        live_show_thoughts: preserved_live_thoughts,
         skills: skills.clone(),
         enable_tui_popup: req.enable_tui_popup,
         enable_global_router: req.enable_global_router,
@@ -1163,9 +1292,7 @@ mod tests {
                 "-dream-reflect".to_string(),
                 "+learn-from-target".to_string(),
             ],
-            acp_harnesses: Vec::new(),
-            acp_profiles: BTreeMap::new(),
-            autoload: true,
+            ..RepoSettingsV5::default()
         };
         let eff = resolve_effective_skills(&global, &overrides);
         assert_eq!(

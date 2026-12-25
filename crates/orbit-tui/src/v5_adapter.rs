@@ -122,6 +122,11 @@ pub fn load_task_sessions(root: &Path, task_id: &str) -> Vec<SessionRecord> {
     list_sessions(root, Some(task_id)).unwrap_or_default()
 }
 
+/// Strictly read-only listing of all bound `.orbit/sessions.json` seats across tasks.
+pub fn load_all_sessions(root: &Path) -> Vec<SessionRecord> {
+    list_sessions(root, None).unwrap_or_default()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RoleActivity {
     Working,

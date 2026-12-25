@@ -321,8 +321,8 @@ fn rail_explores_stages_and_assets_and_single_sidebar_hides_rail_in_files_and_di
     assert!(asset_screen.contains("hello orbit"));
     assert!(!asset_screen.contains("Role Seat Roster"));
 
-    // Single-sidebar mode: `2 Files` hides Board rail and starts Files Tree at x = 0.
-    state.reduce(key(KeyCode::Char('2')));
+    // Single-sidebar mode: `3 Files` hides Board rail and starts Files Tree at x = 0.
+    state.reduce(key(KeyCode::Char('3')));
     assert_eq!(state.active_mode, ViewMode::Files);
     let files_ui = compute_layout(&state, Rect::new(0, 0, 140, 36));
     assert!(files_ui.rail_area.is_none());
@@ -334,8 +334,8 @@ fn rail_explores_stages_and_assets_and_single_sidebar_hides_rail_in_files_and_di
     state.reduce(key(KeyCode::Tab));
     assert!(!state.files.focus_code);
 
-    // `3 Diff` also hides Board rail for full width.
-    state.reduce(key(KeyCode::Char('3')));
+    // `4 Diff` also hides Board rail for full width.
+    state.reduce(key(KeyCode::Char('4')));
     assert_eq!(state.active_mode, ViewMode::Diff);
     let diff_ui = compute_layout(&state, Rect::new(0, 0, 140, 36));
     assert!(diff_ui.rail_area.is_none());

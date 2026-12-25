@@ -322,9 +322,9 @@ fn render_top_bar(state: &AppState, frame: &mut Frame, ui: &layout::UiLayout) {
     let live_has_running = state.live.has_running_role();
     let modes = [
         (ViewMode::Board, "Board"),
+        (ViewMode::Live, "Live"),
         (ViewMode::Files, "Files"),
         (ViewMode::Diff, "Diff"),
-        (ViewMode::Live, "Live"),
     ];
     let mut right_spans = Vec::new();
     for (idx, (mode, label)) in modes.iter().enumerate() {
@@ -447,37 +447,37 @@ fn render_status_bar(state: &AppState, frame: &mut Frame, area: Rect) {
         CasBadge::Error(e) => (sym.error, format!("ERR {e}"), theme.error),
     };
 
-    // Left zone: in Live mode, show concise per-role status + connected ACP count;
+    // Left zone: in Live mode, show multi-task summary (`orbit_opt: 2 running │ orbit_dev: idle │ acp: 3 connected`);
     // otherwise show context + task state + CAS badge.
     let mut left_spans: Vec<Span<'static>> = Vec::new();
     if state.active_mode == ViewMode::Live && state.focus == FocusPane::Main {
         left_spans.push(Span::styled(" ", theme.bar_style()));
-        if state.live.roles.is_empty() {
+        let summaries = state.live.task_footer_summaries();
+        if summaries.is_empty() {
             left_spans.push(Span::styled(
                 "Live · acp: 0 connected",
                 Style::default().fg(theme.muted).bg(theme.bar_bg),
             ));
         } else {
-            for (i, entry) in state.live.roles.iter().take(3).enumerate() {
+            for (i, (tid, active_n, waiting_perm)) in summaries.iter().take(3).enumerate() {
                 if i > 0 {
                     left_spans.push(Span::styled(
                         format!(" {} ", sym.separator),
                         Style::default().fg(theme.muted).bg(theme.bar_bg),
                     ));
                 }
-                let col = if entry.status.is_active() {
-                    theme.accent
+                let (label, col, bold) = if *waiting_perm {
+                    (format!("{tid}: waiting perm"), theme.warning, true)
+                } else if *active_n > 0 {
+                    (format!("{tid}: {active_n} running"), theme.accent, true)
                 } else {
-                    theme.muted
+                    (format!("{tid}: idle"), theme.muted, false)
                 };
                 let mut st = Style::default().fg(col).bg(theme.bar_bg);
-                if entry.status.is_active() {
+                if bold {
                     st = st.add_modifier(Modifier::BOLD);
                 }
-                left_spans.push(Span::styled(
-                    format!("{}: {}", entry.role, entry.status.short_label()),
-                    st,
-                ));
+                left_spans.push(Span::styled(label, st));
             }
             left_spans.push(Span::styled(
                 format!(" {} ", sym.separator),
@@ -559,10 +559,26 @@ fn render_status_bar(state: &AppState, frame: &mut Frame, area: Rect) {
         "m mouse:off"
     };
     let theme_chip = format!("T {}", theme.kind.as_str());
-    let full_hints = format!(
-        "q quit{sep}h handoff{sep}{mouse_chip}{sep}{theme_chip}{sep}Ctrl-P palette{sep}? help "
-    );
-    let compact_hints = format!("{mouse_chip}{sep}{theme_chip}{sep}Ctrl-P palette{sep}? help ");
+    let (full_hints, compact_hints) = if state.active_mode == ViewMode::Live {
+        let thoughts_lbl = if state.live.show_thoughts {
+            "v thoughts:on"
+        } else {
+            "v thoughts:off"
+        };
+        (
+            format!(
+                "m view{sep}{thoughts_lbl}{sep}t tools{sep}f follow{sep}End bottom{sep}? help "
+            ),
+            format!("m view{sep}{thoughts_lbl}{sep}? help "),
+        )
+    } else {
+        (
+            format!(
+                "q quit{sep}h handoff{sep}{mouse_chip}{sep}{theme_chip}{sep}Ctrl-P palette{sep}? help "
+            ),
+            format!("{mouse_chip}{sep}{theme_chip}{sep}Ctrl-P palette{sep}? help "),
+        )
+    };
     let short_hints = format!("q quit{sep}? help ");
 
     let left_w: usize = left_spans

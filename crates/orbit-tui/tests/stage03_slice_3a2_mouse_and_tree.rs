@@ -631,7 +631,7 @@ fn collapsible_directory_tree_expands_collapses_and_opens_files() {
     fx.add_task("tree_task", ws.to_string_lossy().as_ref(), "ready");
 
     let mut state = fx.app("tree_task", 120, 34);
-    assert!(state.reduce(key(KeyCode::Char('2'))).is_empty());
+    assert!(state.reduce(key(KeyCode::Char('3'))).is_empty());
     assert_eq!(state.active_mode, ViewMode::Files);
     let rows = state.files.tree_rows.clone();
     assert!(rows.iter().any(|r| r.is_dir && r.path == "src"));

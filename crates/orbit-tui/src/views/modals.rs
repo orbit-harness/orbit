@@ -300,7 +300,7 @@ pub fn render(state: &AppState, modal: &ModalState, frame: &mut Frame, area: Rec
                         .add_modifier(Modifier::BOLD),
                 ),
                 Line::default(),
-                Line::raw("  1 / 2 / 3        Switch Board / Files / Diff mode"),
+                Line::raw("  1 / 2 / 3 / 4    Switch Board / Live / Files / Diff mode"),
                 Line::raw("  Tab / Shift-Tab  Cycle focus pane / cycle open task tabs"),
                 Line::raw("  j / k / ↑ / ↓    Move cursor or scroll focused pane"),
                 Line::raw("  Enter / Space    Select task / fold or unfold section"),
@@ -309,8 +309,11 @@ pub fn render(state: &AppState, modal: &ModalState, frame: &mut Frame, area: Rec
                 Line::raw("  s / w            Cycle task docs / toggle line wrap"),
                 Line::raw("  l                Toggle live runs/*.log tail split"),
                 Line::raw(
-                    "  T / m            Cycle theme (dark/light/terminal) / toggle mouse capture",
+                    "  T / m            Cycle theme / toggle mouse capture (Live: Single/Merged)",
                 ),
+                Line::raw("  Live: m / v / t  Single/Merged · show/hide [THOUGHT] · fold tools"),
+                Line::raw("  Live: f / End / R  Auto-scroll · bottom · Merged role filter"),
+                Line::raw("  Live: a / y / n  Inline [PERM] choose / allow once / cancel"),
                 Line::raw("  h / D / S        Floating Handoff / Decide / Set-State modal"),
                 Line::raw("  a                Answer pending Decision Card (v5)"),
                 Line::raw(
@@ -319,11 +322,11 @@ pub fn render(state: &AppState, modal: &ModalState, frame: &mut Frame, area: Rec
                 Line::raw("  x                Confirm release of selected claim"),
                 Line::raw("  p                Copy canonical pickup prompt (OSC 52)"),
                 Line::raw("  e                Open editable doc in $EDITOR (guards protected)"),
-                Line::raw("  r                Force refresh board"),
+                Line::raw("  r                Force refresh board (Live: reload stream)"),
                 Line::raw("  Ctrl-P           Command Palette"),
                 Line::raw("  f / F            Fuzzy find files / live workspace grep"),
                 Line::raw("  v / g / ]c / [c  Diff: Side-by-Side / scope / next & prev hunk"),
-                Line::raw("  V then h         Visual line-range Quote -> Handoff (Views 2 & 3)"),
+                Line::raw("  V then h         Visual line-range Quote -> Handoff (Files & Diff)"),
                 Line::raw("  ? / Esc / q / Q  Help / close modal / quit cockpit"),
             ];
             let help_len = help_text.len();

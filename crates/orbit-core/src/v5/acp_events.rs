@@ -80,6 +80,9 @@ pub struct AcpLiveEvent {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AcpTranscriptBlock {
     pub ts: String,
+    pub epoch_ms: u64,
+    pub role: String,
+    pub session_id: Option<String>,
     pub kind: AcpLiveEventKind,
     pub text: String,
     pub tool_id: Option<String>,
@@ -201,9 +204,9 @@ pub fn read_all_acp_events(path: &Path) -> Vec<AcpLiveEvent> {
 }
 
 /// Coalesce a stream of fine-grained `AcpLiveEvent`s into display blocks:
-/// - Consecutive `Thought` chunks merge into one `[THOUGHT]` block.
-/// - Consecutive `Agent` chunks merge into one `[AGENT]` block (preserving newlines).
-/// - `Tool` updates sharing `tool_id` update the existing `[TOOL]` block in-place.
+/// - Consecutive `Thought` chunks from the same `(role, session_id)` merge into one `[THOUGHT]` block.
+/// - Consecutive `Agent` chunks from the same `(role, session_id)` merge into one `[AGENT]` block (preserving newlines).
+/// - `Tool` updates sharing `(role, session_id, tool_id)` update the existing `[TOOL]` block in-place.
 /// - `Perm` updates sharing `card_id` update the existing `[PERM]` block in-place.
 pub fn coalesce_acp_events(events: &[AcpLiveEvent]) -> Vec<AcpTranscriptBlock> {
     let mut blocks: Vec<AcpTranscriptBlock> = Vec::new();
@@ -216,12 +219,17 @@ pub fn coalesce_acp_events(events: &[AcpLiveEvent]) -> Vec<AcpTranscriptBlock> {
                 }
                 if let Some(last) = blocks.last_mut()
                     && last.kind == ev.kind
+                    && last.role == ev.role
+                    && last.session_id == ev.session_id
                 {
                     last.text.push_str(chunk);
                     continue;
                 }
                 blocks.push(AcpTranscriptBlock {
                     ts: ev.ts.clone(),
+                    epoch_ms: ev.epoch_ms,
+                    role: ev.role.clone(),
+                    session_id: ev.session_id.clone(),
                     kind: ev.kind,
                     text: chunk.to_string(),
                     tool_id: None,
@@ -235,7 +243,10 @@ pub fn coalesce_acp_events(events: &[AcpLiveEvent]) -> Vec<AcpTranscriptBlock> {
             AcpLiveEventKind::Tool => {
                 if let Some(tid) = ev.tool_id.as_deref().filter(|s| !s.is_empty())
                     && let Some(existing) = blocks.iter_mut().rev().find(|b| {
-                        b.kind == AcpLiveEventKind::Tool && b.tool_id.as_deref() == Some(tid)
+                        b.kind == AcpLiveEventKind::Tool
+                            && b.tool_id.as_deref() == Some(tid)
+                            && b.role == ev.role
+                            && b.session_id == ev.session_id
                     })
                 {
                     if let Some(name) = ev.tool_name.as_deref().filter(|n| !n.is_empty())
@@ -261,6 +272,9 @@ pub fn coalesce_acp_events(events: &[AcpLiveEvent]) -> Vec<AcpTranscriptBlock> {
                 }
                 blocks.push(AcpTranscriptBlock {
                     ts: ev.ts.clone(),
+                    epoch_ms: ev.epoch_ms,
+                    role: ev.role.clone(),
+                    session_id: ev.session_id.clone(),
                     kind: AcpLiveEventKind::Tool,
                     text: ev.text.clone().unwrap_or_default(),
                     tool_id: ev.tool_id.clone(),
@@ -291,6 +305,9 @@ pub fn coalesce_acp_events(events: &[AcpLiveEvent]) -> Vec<AcpTranscriptBlock> {
                 }
                 blocks.push(AcpTranscriptBlock {
                     ts: ev.ts.clone(),
+                    epoch_ms: ev.epoch_ms,
+                    role: ev.role.clone(),
+                    session_id: ev.session_id.clone(),
                     kind: AcpLiveEventKind::Perm,
                     text: ev.text.clone().unwrap_or_default(),
                     tool_id: None,
@@ -304,6 +321,9 @@ pub fn coalesce_acp_events(events: &[AcpLiveEvent]) -> Vec<AcpTranscriptBlock> {
             other => {
                 blocks.push(AcpTranscriptBlock {
                     ts: ev.ts.clone(),
+                    epoch_ms: ev.epoch_ms,
+                    role: ev.role.clone(),
+                    session_id: ev.session_id.clone(),
                     kind: other,
                     text: ev.text.clone().unwrap_or_default(),
                     tool_id: ev.tool_id.clone(),
@@ -317,6 +337,28 @@ pub fn coalesce_acp_events(events: &[AcpLiveEvent]) -> Vec<AcpTranscriptBlock> {
         }
     }
     blocks
+}
+
+/// Merge and coalesce ACP events from multiple seats/roles in chronological `epoch_ms` order.
+pub fn coalesce_acp_events_merged(events: &[AcpLiveEvent]) -> Vec<AcpTranscriptBlock> {
+    let mut sorted: Vec<AcpLiveEvent> = events.to_vec();
+    sorted.sort_by_key(|ev| ev.epoch_ms);
+    coalesce_acp_events(&sorted)
+}
+
+/// Discover all ACP structured runs for `task_id` sorted chronologically (oldest -> newest).
+pub fn discover_task_runs(root: &Path, task_id: &str) -> Vec<AcpRoleRunRef> {
+    let mut out: Vec<AcpRoleRunRef> = discover_role_runs(root, task_id)
+        .into_values()
+        .flatten()
+        .collect();
+    out.sort_by(|a, b| {
+        a.started_ms
+            .unwrap_or(a.mtime_ms)
+            .cmp(&b.started_ms.unwrap_or(b.mtime_ms))
+            .then_with(|| a.ticket_id.cmp(&b.ticket_id))
+    });
+    out
 }
 
 /// Discover all ACP structured runs for `task_id` grouped by role (oldest -> newest per role).

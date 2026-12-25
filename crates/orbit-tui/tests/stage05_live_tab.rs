@@ -309,17 +309,23 @@ fn live_tab_top_bar_indicator_roles_sidebar_and_coalesced_transcript() {
         "{board_screen}"
     );
 
-    // Press `4` -> switches to Live tab, hides Task Rail, auto-selects running `planner`.
-    app.reduce(key(KeyCode::Char('4')));
+    // Press `2` -> switches to Live tab (2nd tab: Board / Live / Files / Diff), hides Task Rail, auto-selects running `planner`.
+    app.reduce(key(KeyCode::Char('2')));
     assert_eq!(app.active_mode, ViewMode::Live);
     assert_eq!(app.live.selected_role.as_deref(), Some("planner"));
 
     let live_screen = render_text(&app, 120, 34);
-    assert!(live_screen.contains("Roles"), "{live_screen}");
     assert!(
-        live_screen.contains("Transcript · planner (antigravity)"),
+        live_screen.contains("Board   Live ●   Files   Diff"),
         "{live_screen}"
     );
+    assert!(live_screen.contains("Tasks"), "{live_screen}");
+    assert!(
+        live_screen.contains("live_demo / planner / agy-acp"),
+        "{live_screen}"
+    );
+    assert!(live_screen.contains("[Single]"), "{live_screen}");
+    assert!(live_screen.contains("[auto-scroll]"), "{live_screen}");
     assert!(live_screen.contains("[THOUGHT]"), "{live_screen}");
     assert!(
         live_screen.contains("analyzing current stage..."),
@@ -369,7 +375,7 @@ fn live_tab_top_bar_indicator_roles_sidebar_and_coalesced_transcript() {
     // Press `c` -> clears view non-destructively; `r` reloads it!
     app.reduce(key(KeyCode::Char('c')));
     let cleared_screen = render_text(&app, 120, 34);
-    assert!(cleared_screen.contains("view cleared"), "{cleared_screen}");
+    assert!(cleared_screen.contains("View cleared"), "{cleared_screen}");
     app.reduce(key(KeyCode::Char('r')));
     let reloaded_screen = render_text(&app, 120, 34);
     assert!(
@@ -402,7 +408,7 @@ fn live_tab_empty_non_acp_and_ascii_fallback_and_zero_hardcoded_colors() {
         true, // --ascii mode
         (100, 30),
     );
-    app.reduce(key(KeyCode::Char('4')));
+    app.reduce(key(KeyCode::Char('2')));
     let screen = render_text(&app, 100, 30);
     assert!(screen.contains("No active ACP sessions"), "{screen}");
     assert!(screen.contains("acp: 0 connected"), "{screen}");
@@ -473,7 +479,7 @@ fn live_tool_details_fold_toggle_enter_space_and_header_click() {
         false,
         (120, 36),
     );
-    app.reduce(key(KeyCode::Char('4')));
+    app.reduce(key(KeyCode::Char('2')));
     let screen = render_text(&app, 120, 36);
     assert!(screen.contains("[TOOL] read_file"), "{screen}");
     assert!(
@@ -675,7 +681,7 @@ fn live_inline_perm_quick_actions_a_y_and_n_use_exact_card_id() {
         false,
         (120, 36),
     );
-    app.reduce(key(KeyCode::Char('4')));
+    app.reduce(key(KeyCode::Char('2')));
     let screen = render_text(&app, 120, 36);
     assert!(screen.contains("[PERM] edit src/lib.rs"), "{screen}");
     assert!(
@@ -726,7 +732,7 @@ fn live_inline_perm_quick_actions_a_y_and_n_use_exact_card_id() {
         false,
         (120, 36),
     );
-    app2.reduce(key(KeyCode::Char('4')));
+    app2.reduce(key(KeyCode::Char('2')));
     let actions = app2.reduce(key(KeyCode::Char('n')));
     assert_eq!(actions.len(), 1, "{actions:?}");
     let action2 = match &actions[0] {
@@ -821,11 +827,333 @@ fn board_role_roster_row_click_jumps_to_live_with_selected_role() {
     assert_eq!(app.live.selected_role.as_deref(), Some("executor"));
     let live_screen = render_text(&app, 130, 40);
     assert!(
-        live_screen.contains("Transcript · executor (pi)"),
+        live_screen.contains("jump_task / executor / pi-acp"),
         "{live_screen}"
     );
     assert!(
         live_screen.contains("executor live transcript marker"),
         "{live_screen}"
+    );
+}
+
+#[test]
+fn live_v2_multi_task_tree_merged_timeline_and_role_filter() {
+    let repo = TempRepo::new("multi_merged");
+    let mut rw = JsonlDirStorage::open(&repo.dir, OpenMode::ReadWrite).unwrap();
+    let mut r1 = CreateTaskRequest::simple("orbit_opt", "Active task", "planner/agy-acp");
+    r1.workspace = repo.dir.display().to_string();
+    rw.create_task(r1).unwrap();
+    let mut r2 = CreateTaskRequest::simple("orbit_dev", "Idle task", "planner/p2");
+    r2.workspace = repo.dir.display().to_string();
+    rw.create_task(r2).unwrap();
+    drop(rw);
+
+    for (task, role, session, harness, sid) in [
+        (
+            "orbit_opt",
+            "planner",
+            "planner/agy-acp",
+            "antigravity",
+            "sess_opt_p",
+        ),
+        ("orbit_opt", "executor", "executor/pi-1", "pi", "sess_opt_e"),
+        (
+            "orbit_dev",
+            "planner",
+            "planner/agy-dev",
+            "antigravity",
+            "sess_dev_p",
+        ),
+    ] {
+        bind_role(
+            &repo.dir,
+            BindRoleRequest {
+                task_id: task.into(),
+                role: role.into(),
+                session_id: session.into(),
+                harness: Some(harness.into()),
+                transport: TransportKind::Acp,
+                handle: None,
+                acp_session_id: Some(sid.into()),
+                cwd: Some(repo.dir.display().to_string()),
+                model: None,
+                thinking: None,
+                host: None,
+                pid: None,
+                replace: true,
+                liveness_override: None,
+            },
+            5.0,
+        )
+        .unwrap();
+    }
+
+    let now = now_epoch_ms();
+    // Planner running event at t-4s, Executor running event at t-2s, Planner reply at t-1s.
+    let mut p_ev1 = mk_ev(
+        "planner",
+        "antigravity",
+        "wk_p1",
+        "14:30:01",
+        now.saturating_sub(4000),
+        AcpLiveEventKind::Agent,
+    );
+    p_ev1.session_id = Some("planner/agy-acp".into());
+    p_ev1.text = Some("Phase B plan ready.".into());
+    append_acp_live_event(&repo.dir, "orbit_opt", &p_ev1);
+
+    let mut e_ev1 = mk_ev(
+        "executor",
+        "pi",
+        "wk_e1",
+        "14:32:05",
+        now.saturating_sub(2000),
+        AcpLiveEventKind::Tool,
+    );
+    e_ev1.session_id = Some("executor/pi-1".into());
+    e_ev1.tool_id = Some("tc_w".into());
+    e_ev1.tool_name = Some("write_file".into());
+    e_ev1.status = Some("completed".into());
+    e_ev1.args = Some("src/main.rs".into());
+    append_acp_live_event(&repo.dir, "orbit_opt", &e_ev1);
+
+    let mut p_ev2 = mk_ev(
+        "planner",
+        "antigravity",
+        "wk_p1",
+        "14:35:12",
+        now.saturating_sub(1000),
+        AcpLiveEventKind::Agent,
+    );
+    p_ev2.session_id = Some("planner/agy-acp".into());
+    p_ev2.text = Some("Reviewing executor output...".into());
+    append_acp_live_event(&repo.dir, "orbit_opt", &p_ev2);
+
+    let status = read_global_status(&repo.dir, true, false).unwrap();
+    let mut app = AppState::new(
+        repo.dir.clone(),
+        status,
+        Some("orbit_opt".into()),
+        false,
+        false,
+        (130, 38),
+    );
+    app.reduce(key(KeyCode::Char('2')));
+    let single_screen = render_text(&app, 130, 38);
+    // Multi-task Task -> Role -> Seat tree & multi-task footer!
+    assert!(single_screen.contains("orbit_opt"), "{single_screen}");
+    assert!(single_screen.contains("orbit_dev"), "{single_screen}");
+    assert!(single_screen.contains("planner ×1"), "{single_screen}");
+    assert!(single_screen.contains("agy-acp"), "{single_screen}");
+    assert!(single_screen.contains("pi-1"), "{single_screen}");
+    assert!(
+        single_screen.contains("orbit_opt: 2 running"),
+        "{single_screen}"
+    );
+    assert!(single_screen.contains("orbit_dev: idle"), "{single_screen}");
+    assert!(
+        single_screen.contains("acp: 3 connected"),
+        "{single_screen}"
+    );
+
+    // Press `m` -> switches to Merged chronological timeline showing both roles in order!
+    app.reduce(key(KeyCode::Char('m')));
+    let merged_screen = render_text(&app, 130, 38);
+    assert!(merged_screen.contains("[Merged]"), "{merged_screen}");
+    assert!(merged_screen.contains("2 running"), "{merged_screen}");
+    assert!(merged_screen.contains("planner/agy-acp"), "{merged_screen}");
+    assert!(merged_screen.contains("executor/pi-1"), "{merged_screen}");
+    let p1_pos = merged_screen.find("Phase B plan ready.").expect("p1");
+    let e1_pos = merged_screen.find("write_file").expect("e1");
+    let p2_pos = merged_screen
+        .find("Reviewing executor output...")
+        .expect("p2");
+    assert!(p1_pos < e1_pos && e1_pos < p2_pos, "{merged_screen}");
+
+    // Press `R` -> filters Merged timeline to `planner` only, hiding `executor/pi-1`.
+    app.reduce(key(KeyCode::Char('R')));
+    let filtered = render_text(&app, 130, 38);
+    assert!(filtered.contains("role:planner"), "{filtered}");
+    assert!(filtered.contains("Phase B plan ready."), "{filtered}");
+    assert!(!filtered.contains("write_file"), "{filtered}");
+}
+
+#[test]
+fn live_v2_thought_visibility_shortcut_and_repo_settings() {
+    let repo = TempRepo::new("thoughts_cfg");
+    let mut rw = JsonlDirStorage::open(&repo.dir, OpenMode::ReadWrite).unwrap();
+    let mut req = CreateTaskRequest::simple("th_task", "Thoughts config test", "planner/p1");
+    req.workspace = repo.dir.display().to_string();
+    rw.create_task(req).unwrap();
+    drop(rw);
+
+    // Repo-local settings.json disables `[THOUGHT]` by default!
+    fs::write(
+        repo.dir.join(".orbit").join("settings.json"),
+        r#"{"schema_version":1,"live_show_thoughts":false}"#,
+    )
+    .unwrap();
+
+    let now = now_epoch_ms();
+    let mut th = mk_ev(
+        "planner",
+        "antigravity",
+        "wk_th",
+        "14:32:01",
+        now.saturating_sub(3000),
+        AcpLiveEventKind::Thought,
+    );
+    th.text = Some("SECRET_THOUGHT_CHAIN".into());
+    append_acp_live_event(&repo.dir, "th_task", &th);
+
+    let mut ag = mk_ev(
+        "planner",
+        "antigravity",
+        "wk_th",
+        "14:32:02",
+        now.saturating_sub(2000),
+        AcpLiveEventKind::Agent,
+    );
+    ag.text = Some("VISIBLE_AGENT_REPLY".into());
+    append_acp_live_event(&repo.dir, "th_task", &ag);
+
+    let status = read_global_status(&repo.dir, true, false).unwrap();
+    let mut app = AppState::new(
+        repo.dir.clone(),
+        status,
+        Some("th_task".into()),
+        false,
+        false,
+        (120, 34),
+    );
+    app.reduce(key(KeyCode::Char('2')));
+    assert!(!app.live.show_thoughts);
+    let hidden_screen = render_text(&app, 120, 34);
+    assert!(hidden_screen.contains("[thoughts:off]"), "{hidden_screen}");
+    assert!(
+        !hidden_screen.contains("SECRET_THOUGHT_CHAIN"),
+        "{hidden_screen}"
+    );
+    assert!(
+        hidden_screen.contains("VISIBLE_AGENT_REPLY"),
+        "{hidden_screen}"
+    );
+
+    // Press `v` -> toggles `[THOUGHT]` ON immediately!
+    app.reduce(key(KeyCode::Char('v')));
+    assert!(app.live.show_thoughts);
+    let shown_screen = render_text(&app, 120, 34);
+    assert!(
+        shown_screen.contains("SECRET_THOUGHT_CHAIN"),
+        "{shown_screen}"
+    );
+    assert!(!shown_screen.contains("[thoughts:off]"), "{shown_screen}");
+}
+
+#[test]
+fn live_v2_unseen_badge_end_resume_and_history_cap_truncation() {
+    let repo = TempRepo::new("cap_and_new");
+    let mut rw = JsonlDirStorage::open(&repo.dir, OpenMode::ReadWrite).unwrap();
+    let mut req = CreateTaskRequest::simple("cap_task", "Cap & unseen test", "planner/p1");
+    req.workspace = repo.dir.display().to_string();
+    rw.create_task(req).unwrap();
+    drop(rw);
+    bind_role(
+        &repo.dir,
+        BindRoleRequest {
+            task_id: "cap_task".into(),
+            role: "planner".into(),
+            session_id: "planner/agy-acp".into(),
+            harness: Some("antigravity".into()),
+            transport: TransportKind::Acp,
+            handle: None,
+            acp_session_id: Some("sess_cap_99".into()),
+            cwd: Some(repo.dir.display().to_string()),
+            model: None,
+            thinking: None,
+            host: None,
+            pid: None,
+            replace: true,
+            liveness_override: None,
+        },
+        5.0,
+    )
+    .unwrap();
+    fs::write(
+        repo.dir.join(".orbit").join("settings.json"),
+        r#"{"schema_version":1,"live_history_lines":50}"#,
+    )
+    .unwrap();
+
+    let now = now_epoch_ms();
+    // Write 30 distinct agent blocks (> 50 lines) to exercise the 50-line cap.
+    for i in 0..30u64 {
+        let mut t = mk_ev(
+            "planner",
+            "antigravity",
+            "wk_cap",
+            &format!("14:32:{:02}", i % 60),
+            now.saturating_sub((40 - i) * 1000),
+            AcpLiveEventKind::Tool,
+        );
+        t.session_id = Some("planner/agy-acp".into());
+        t.tool_id = Some(format!("tc_{i}"));
+        t.tool_name = Some(format!("step_{i}"));
+        t.status = Some("completed".into());
+        t.args = Some(format!("arg_line_{i}"));
+        append_acp_live_event(&repo.dir, "cap_task", &t);
+    }
+
+    let status = read_global_status(&repo.dir, true, false).unwrap();
+    let mut app = AppState::new(
+        repo.dir.clone(),
+        status,
+        Some("cap_task".into()),
+        false,
+        false,
+        (120, 26),
+    );
+    app.reduce(key(KeyCode::Char('2')));
+    assert_eq!(app.live.history_lines, 50);
+
+    // Scroll up -> pauses auto-scroll; top of buffer shows truncation banner + `agy --resume sess_cap_99`!
+    app.reduce(key(KeyCode::PageUp));
+    app.reduce(key(KeyCode::PageUp));
+    app.reduce(key(KeyCode::PageUp));
+    assert!(!app.live.follow);
+    let top_screen = render_text(&app, 120, 26);
+    assert!(top_screen.contains("truncated"), "{top_screen}");
+    assert!(
+        top_screen.contains("agy --resume sess_cap_99"),
+        "{top_screen}"
+    );
+
+    // Append 2 new events while paused -> TickLog shows `↓ N new` badge!
+    let mut fresh1 = mk_ev(
+        "planner",
+        "antigravity",
+        "wk_cap",
+        "14:33:01",
+        now.saturating_sub(500),
+        AcpLiveEventKind::Agent,
+    );
+    fresh1.session_id = Some("planner/agy-acp".into());
+    fresh1.text = Some("NEW_EVENT_WHILE_PAUSED".into());
+    append_acp_live_event(&repo.dir, "cap_task", &fresh1);
+    app.reduce(orbit_tui::app::AppEvent::TickLog);
+    assert!(app.live.new_while_paused >= 1);
+    let paused_new = render_text(&app, 120, 26);
+    assert!(paused_new.contains("↓ "), "{paused_new}");
+    assert!(paused_new.contains(" new"), "{paused_new}");
+
+    // Press `End` -> snaps to bottom, resumes auto-scroll, clears `↓ N new`!
+    app.reduce(key(KeyCode::End));
+    assert!(app.live.follow);
+    assert_eq!(app.live.new_while_paused, 0);
+    let bottom_screen = render_text(&app, 120, 26);
+    assert!(bottom_screen.contains("[auto-scroll]"), "{bottom_screen}");
+    assert!(
+        bottom_screen.contains("NEW_EVENT_WHILE_PAUSED"),
+        "{bottom_screen}"
     );
 }

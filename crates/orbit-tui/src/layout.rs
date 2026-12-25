@@ -169,9 +169,6 @@ pub struct UiLayout {
     pub doc_tabs: Vec<(Rect, usize)>,
     pub seats_strip: Option<Rect>,
     pub board_seat_rows: Vec<(Rect, String)>,
-    pub seat_rows: Vec<(Rect, String)>,
-    pub roster_rows: Vec<(Rect, String)>,
-    pub seats_rows: Vec<(Rect, String)>,
     pub cards_strip: Option<Rect>,
     pub slices_strip: Option<Rect>,
     pub strip_chips: Vec<(Rect, StripChipAction)>,
@@ -189,8 +186,11 @@ pub struct UiLayout {
     pub diff_scrollbar: Option<ScrollbarHit>,
     pub live_roles_area: Option<Rect>,
     pub live_roles_rows: Vec<(Rect, String)>,
+    pub live_nav_rows: Vec<(Rect, crate::views::live::LiveNavTarget)>,
     pub live_transcript_area: Option<Rect>,
     pub live_transcript_scrollbar: Option<ScrollbarHit>,
+    pub live_mode_badge: Option<Rect>,
+    pub live_new_badge: Option<Rect>,
     pub logs_area: Option<Rect>,
     pub logs_divider_y: Option<u16>,
     pub logs_scrollbar: Option<ScrollbarHit>,
@@ -248,7 +248,7 @@ pub fn compute_layout(state: &AppState, area: Rect) -> UiLayout {
         x = x.saturating_add(w).saturating_add(3);
     }
 
-    // Top bar view mode tabs (right, bracketless: `Board   Files   Diff   Live`)
+    // Top bar view mode tabs (right, bracketless: `Board   Live   Files   Diff`)
     let live_label = if state.live.has_running_role() {
         format!("Live {}", sym.dot_on)
     } else {
@@ -256,9 +256,9 @@ pub fn compute_layout(state: &AppState, area: Rect) -> UiLayout {
     };
     let modes: [(ViewMode, &str); 4] = [
         (ViewMode::Board, "Board"),
+        (ViewMode::Live, live_label.as_str()),
         (ViewMode::Files, "Files"),
         (ViewMode::Diff, "Diff"),
-        (ViewMode::Live, live_label.as_str()),
     ];
     let gap: u16 = 3;
     let total_modes_w: u16 = modes
@@ -495,14 +495,10 @@ fn compute_board_sublayout(state: &AppState, ui: &mut UiLayout) {
         for (i, role) in roles.iter().enumerate() {
             let y = roster_area.y.saturating_add(1).saturating_add(i as u16);
             if y < roster_area.bottom() {
-                let row = (
+                ui.board_seat_rows.push((
                     Rect::new(roster_area.x, y, roster_area.width, 1),
                     role.to_string(),
-                );
-                ui.board_seat_rows.push(row.clone());
-                ui.seat_rows.push(row.clone());
-                ui.roster_rows.push(row.clone());
-                ui.seats_rows.push(row);
+                ));
             }
         }
         idx += 1;
@@ -675,15 +671,19 @@ fn compute_live_sublayout(state: &AppState, ui: &mut UiLayout) {
         }
         if let Some(roles_area) = ui.live_roles_area {
             let inner = pane_inner_rect(roles_area, bordered);
-            let mut ry = inner.y;
-            for entry in &state.live.roles {
+            let nav_rows = state.live.build_nav_rows();
+            let vp = inner.height as usize;
+            let start = state.live.nav_scroll.min(nav_rows.len().saturating_sub(vp));
+            for (i, nav) in nav_rows.iter().skip(start).take(vp).enumerate() {
+                let ry = inner.y.saturating_add(i as u16);
                 if ry >= inner.bottom() {
                     break;
                 }
-                let h = 3u16.min(inner.bottom().saturating_sub(ry));
-                ui.live_roles_rows
-                    .push((Rect::new(inner.x, ry, inner.width, h), entry.role.clone()));
-                ry = ry.saturating_add(4);
+                let rect = Rect::new(inner.x, ry, inner.width, 1);
+                if let crate::views::live::LiveNavTarget::Seat { role, .. } = &nav.target {
+                    ui.live_roles_rows.push((rect, role.clone()));
+                }
+                ui.live_nav_rows.push((rect, nav.target.clone()));
             }
         }
     } else {
@@ -691,7 +691,29 @@ fn compute_live_sublayout(state: &AppState, ui: &mut UiLayout) {
         ui.live_transcript_area = Some(area);
     }
     if let Some(tr_area) = ui.live_transcript_area {
-        ui.live_transcript_scrollbar = ScrollbarHit::from_inner(pane_inner_rect(tr_area, bordered));
+        let inner = pane_inner_rect(tr_area, bordered);
+        let search_open =
+            state.search.open && state.search.pane == Some(crate::app::SearchPane::Live);
+        let areas = crate::views::live::split_transcript_inner(inner, search_open);
+        ui.live_transcript_scrollbar = ScrollbarHit::from_inner(areas.body);
+        if areas.header_line1.height > 0 && areas.header_line1.width >= 10 {
+            let pill_w = 10u16.min(areas.header_line1.width);
+            ui.live_mode_badge = Some(Rect::new(
+                areas.header_line1.right().saturating_sub(pill_w),
+                areas.header_line1.y,
+                pill_w,
+                1,
+            ));
+        }
+        if areas.header_line2.height > 0 && areas.header_line2.width >= 12 {
+            let pill_w = 14u16.min(areas.header_line2.width);
+            ui.live_new_badge = Some(Rect::new(
+                areas.header_line2.right().saturating_sub(pill_w),
+                areas.header_line2.y,
+                pill_w,
+                1,
+            ));
+        }
     }
 }
 

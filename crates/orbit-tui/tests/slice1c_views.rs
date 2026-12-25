@@ -261,7 +261,7 @@ fn scenario_01_view2_files_tree_code_viewer_and_editor_guard() {
     fx.add_task("files_task", "code_ws", "ready");
 
     let mut state = fx.app("files_task", false, 140, 40);
-    assert!(press(&mut state, KeyCode::Char('2')).is_empty());
+    assert!(press(&mut state, KeyCode::Char('3')).is_empty());
     assert_eq!(state.active_mode, ViewMode::Files);
     assert_eq!(state.focus, FocusPane::Main);
     assert!(state.files.entries.iter().any(|e| e == "src/main.rs"));
@@ -311,7 +311,7 @@ fn scenario_01_view2_files_tree_code_viewer_and_editor_guard() {
     }
 
     let mut readonly = fx.app("files_task", true, 140, 40);
-    assert!(press(&mut readonly, KeyCode::Char('2')).is_empty());
+    assert!(press(&mut readonly, KeyCode::Char('3')).is_empty());
     open_file_via_tree(&mut readonly, "src/main.rs");
     let actions = press(&mut readonly, KeyCode::Char('e'));
     assert!(actions.is_empty(), "readonly must refuse $EDITOR");
@@ -462,7 +462,7 @@ fn scenario_04_git_diff_layout_scopes_and_hunks() {
     fx.add_task("diff_task", "diff_repo", "running");
 
     let mut state = fx.app("diff_task", false, 140, 40);
-    assert!(press(&mut state, KeyCode::Char('3')).is_empty());
+    assert!(press(&mut state, KeyCode::Char('4')).is_empty());
     assert_eq!(state.active_mode, ViewMode::Diff);
     assert_eq!(state.diff.scope, DiffScope::Unstaged);
     assert_eq!(state.diff.hunk_indices.len(), 2);
@@ -585,7 +585,7 @@ fn scenario_05_visual_quote_to_handoff_in_files_and_diff() {
         .expect("selected task")
         .board_revision
         .clone();
-    assert!(press(&mut state, KeyCode::Char('2')).is_empty());
+    assert!(press(&mut state, KeyCode::Char('3')).is_empty());
     open_file_via_tree(&mut state, "src/main.rs");
     assert!(press(&mut state, KeyCode::Char('j')).is_empty());
     assert_eq!(state.files.code_cursor, 1);
@@ -622,7 +622,7 @@ fn scenario_05_visual_quote_to_handoff_in_files_and_diff() {
     assert_eq!(req.expected.as_deref(), Some(expected_rev.as_str()));
 
     let mut single = fx.app("quote_task", false, 140, 40);
-    assert!(press(&mut single, KeyCode::Char('2')).is_empty());
+    assert!(press(&mut single, KeyCode::Char('3')).is_empty());
     open_file_via_tree(&mut single, "src/main.rs");
     assert!(press(&mut single, KeyCode::Char('j')).is_empty());
     assert!(press(&mut single, KeyCode::Char('V')).is_empty());
@@ -648,7 +648,7 @@ fn scenario_05_visual_quote_to_handoff_in_files_and_diff() {
     fx.add_task("diff_quote_task", "quote_repo", "ready");
 
     let mut diff_state = fx.app("diff_quote_task", false, 140, 40);
-    assert!(press(&mut diff_state, KeyCode::Char('3')).is_empty());
+    assert!(press(&mut diff_state, KeyCode::Char('4')).is_empty());
     let line2 = find_diff_row(&diff_state, "src/lib.rs", 2);
     diff_state.diff.cursor = line2;
     assert!(press(&mut diff_state, KeyCode::Char('V')).is_empty());

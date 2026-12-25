@@ -972,4 +972,55 @@ fn orbit_acp_logs_prints_coalesced_events_json_and_acp_log_fallback() {
     let follow_txt = String::from_utf8_lossy(&output.stdout);
     assert!(follow_txt.contains("Phase B done"), "{follow_txt}");
     assert!(follow_txt.contains("FOLLOW_TAIL_UPDATE"), "{follow_txt}");
+
+    // `orbit acp config --live-thoughts off --live-history 250 --local` persists Live display config
+    // and `orbit acp logs` respects it by default (with `--thoughts` overriding it back on).
+    let set_live = orbit_root(
+        &area,
+        &[
+            "acp",
+            "config",
+            "--live-thoughts",
+            "off",
+            "--live-history",
+            "250",
+            "--local",
+            "--format",
+            "json",
+        ],
+    );
+    assert_exit(&set_live, 0);
+    let set_val: Value = serde_json::from_slice(&set_live.stdout).expect("live config json");
+    assert_eq!(set_val["live"]["show_thoughts"], false);
+    assert_eq!(set_val["live"]["history_lines"], 250);
+
+    let hidden = orbit_root(
+        &area,
+        &[
+            "acp", "logs", "--task", "log_task", "--role", "planner", "--format", "text",
+        ],
+    );
+    assert_exit(&hidden, 0);
+    let hidden_txt = String::from_utf8_lossy(&hidden.stdout);
+    assert!(!hidden_txt.contains("[THOUGHT]"), "{hidden_txt}");
+    assert!(hidden_txt.contains("Phase B done"), "{hidden_txt}");
+
+    let forced_on = orbit_root(
+        &area,
+        &[
+            "acp",
+            "logs",
+            "--task",
+            "log_task",
+            "--role",
+            "planner",
+            "--thoughts",
+            "--format",
+            "text",
+        ],
+    );
+    assert_exit(&forced_on, 0);
+    let forced_txt = String::from_utf8_lossy(&forced_on.stdout);
+    assert!(forced_txt.contains("[THOUGHT]"), "{forced_txt}");
+    assert!(forced_txt.contains("analyzing stage state"), "{forced_txt}");
 }

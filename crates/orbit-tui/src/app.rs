@@ -27,12 +27,12 @@ use crate::layout::{
 use crate::theme::{BorderMode, Theme, ThemeKind};
 use crate::v5_adapter::{
     CardAnswerAction, LiveRuntimeState, ToggleModeAction, UnbindSeatAction, WakeRoleAction,
-    compute_watch_signature, is_v5_repo, load_live_runtime, load_repo_trusted, load_task_sessions,
-    load_v5_task_detail,
+    compute_watch_signature, is_v5_repo, load_all_sessions, load_live_runtime, load_repo_trusted,
+    load_task_sessions, load_v5_task_detail,
 };
 use crate::views::diff::{DiffScope, DiffState, workspace_path_for};
 use crate::views::files::{FilesState, GrepHit, fuzzy_filter_files, grep_workspace};
-use crate::views::live::{LiveFocus, LiveState};
+use crate::views::live::{LiveFocus, LiveState, LiveViewMode, split_transcript_inner};
 
 pub const MAX_MSG_CHARS: usize = 1024;
 pub const MAX_OPEN_TABS: usize = 6;
@@ -557,6 +557,9 @@ impl AppState {
             toast: None,
             should_quit: false,
         };
+        let live_cfg = orbit_core::install::resolve_live_display_config(Some(&app.root));
+        app.live.show_thoughts = live_cfg.show_thoughts;
+        app.live.history_lines = live_cfg.history_lines;
         app.diff.sync_auto_layout(terminal_size.0);
         app.seed_tabs_and_selection(initial_task);
         app.reload_active_doc();
@@ -1254,12 +1257,8 @@ impl AppState {
         let area = ui.live_transcript_area.unwrap_or(ui.main_area);
         let inner = pane_inner_rect(area, ui.bordered);
         let search_open = self.search.open && self.search.pane == Some(SearchPane::Live);
-        let body_h = if search_open && inner.height >= 2 {
-            inner.height - 1
-        } else {
-            inner.height
-        };
-        if row < inner.y || row >= inner.y.saturating_add(body_h) {
+        let body = split_transcript_inner(inner, search_open).body;
+        if row < body.y || row >= body.bottom() {
             return None;
         }
         let content_w = self.live_transcript_content_width(ui);
@@ -1272,14 +1271,14 @@ impl AppState {
             self.live_transcript_query(),
         );
         let total = lines.len();
-        let vp = body_h as usize;
+        let vp = body.height as usize;
         let max_scroll = total.saturating_sub(vp);
         let scroll = if self.live.follow {
             max_scroll
         } else {
             self.live.scroll.min(max_scroll)
         };
-        let idx = scroll + (row - inner.y) as usize;
+        let idx = scroll + (row - body.y) as usize;
         (idx < total).then_some(idx)
     }
 
@@ -1374,10 +1373,30 @@ impl AppState {
     }
 
     pub fn refresh_live_state(&mut self) {
-        self.live.refresh(
+        let mut task_ids: Vec<String> = self
+            .status
+            .tasks
+            .iter()
+            .filter(|t| {
+                !t.archived_only.unwrap_or(false)
+                    && !matches!(t.state.as_str(), "done" | "cancelled")
+            })
+            .map(|t| t.task.clone())
+            .collect();
+        if let Some(sel) = self.selected_task.as_ref()
+            && !task_ids.iter().any(|t| t == sel)
+        {
+            task_ids.insert(0, sel.clone());
+        }
+        let mut all_sessions = load_all_sessions(&self.root);
+        if all_sessions.is_empty() && !self.selected_task_sessions.is_empty() {
+            all_sessions = self.selected_task_sessions.clone();
+        }
+        self.live.refresh_multi(
             &self.root,
             self.selected_task.as_deref(),
-            &self.selected_task_sessions,
+            &task_ids,
+            &all_sessions,
             &self.live_runtime,
         );
     }
@@ -1388,12 +1407,9 @@ impl AppState {
             .map(|r| pane_inner_rect(r, ui.bordered))
             .unwrap_or(ui.main_inner);
         let search_open = self.search.open && self.search.pane == Some(SearchPane::Live);
-        let vp = if search_open && inner.height >= 2 {
-            (inner.height - 1) as usize
-        } else {
-            inner.height as usize
-        };
-        let content_w = (inner.width as usize).saturating_sub(1).max(16);
+        let body = split_transcript_inner(inner, search_open).body;
+        let vp = body.height as usize;
+        let content_w = (body.width as usize).saturating_sub(1).max(16);
         let sym = crate::symbols::SymbolSet::for_ascii(self.ascii);
         let total = self
             .live
@@ -1442,6 +1458,7 @@ impl AppState {
             self.live.scroll = next;
             if next >= max_scroll {
                 self.live.follow = true;
+                self.live.new_while_paused = 0;
             }
         }
     }
@@ -1779,9 +1796,11 @@ impl AppState {
                     }
                     let prev_running = self.live.has_running_role();
                     let prev_events = self.live.events.len();
+                    let prev_merged = self.live.merged_events.len();
                     self.refresh_live_state();
                     if self.live.has_running_role() != prev_running
                         || self.live.events.len() != prev_events
+                        || self.live.merged_events.len() != prev_merged
                     {
                         self.dirty = true;
                     }
@@ -1805,10 +1824,12 @@ impl AppState {
                 }
                 if self.active_mode == ViewMode::Live {
                     let prev_events = self.live.events.len();
+                    let prev_merged = self.live.merged_events.len();
                     let was_active = self.live.has_running_role();
                     self.refresh_live_state();
                     self.sync_live_viewport_scroll();
                     if self.live.events.len() != prev_events
+                        || self.live.merged_events.len() != prev_merged
                         || was_active
                         || self.live.has_running_role()
                     {
@@ -1950,7 +1971,8 @@ impl AppState {
                 ViewMode::Diff => self.scroll_diff_by(delta),
                 ViewMode::Live => {
                     if self.live.focus == LiveFocus::Roles {
-                        self.live.step_role(if delta >= 0 { 1 } else { -1 });
+                        self.live.step_nav(if delta >= 0 { 1 } else { -1 });
+                        self.refresh_live_state();
                         self.sync_live_viewport_scroll();
                     } else {
                         self.scroll_live_transcript_by(delta);
@@ -2380,11 +2402,37 @@ impl AppState {
                 }
             }
             ViewMode::Live => {
-                for (r, role_name) in &ui.live_roles_rows {
+                if let Some(mode_rect) = ui.live_mode_badge
+                    && rect_contains(mode_rect, col, row)
+                {
+                    self.focus = FocusPane::Main;
+                    self.live.focus = LiveFocus::Transcript;
+                    self.live.toggle_view_mode();
+                    self.refresh_live_state();
+                    self.sync_live_viewport_scroll();
+                    return Vec::new();
+                }
+                if let Some(new_rect) = ui.live_new_badge
+                    && rect_contains(new_rect, col, row)
+                {
+                    self.focus = FocusPane::Main;
+                    self.live.focus = LiveFocus::Transcript;
+                    self.sync_live_viewport_scroll();
+                    if self.live.follow {
+                        self.live.toggle_follow();
+                    } else {
+                        self.live.jump_to_bottom();
+                    }
+                    return Vec::new();
+                }
+                for (idx, (r, target)) in ui.live_nav_rows.iter().enumerate() {
                     if rect_contains(*r, col, row) {
                         self.focus = FocusPane::Main;
                         self.live.focus = LiveFocus::Roles;
-                        self.live.select_role(role_name);
+                        self.live.nav_cursor = self.live.nav_scroll + idx;
+                        let target_cloned = target.clone();
+                        self.live.activate_nav_target(&target_cloned);
+                        self.refresh_live_state();
                         self.sync_live_viewport_scroll();
                         return Vec::new();
                     }
@@ -3029,15 +3077,15 @@ impl AppState {
                 Vec::new()
             }
             KeyCode::Char('2') => {
-                self.switch_view_mode(ViewMode::Files);
+                self.enter_live_mode();
                 Vec::new()
             }
             KeyCode::Char('3') => {
-                self.enter_diff_mode();
+                self.switch_view_mode(ViewMode::Files);
                 Vec::new()
             }
             KeyCode::Char('4') => {
-                self.enter_live_mode();
+                self.enter_diff_mode();
                 Vec::new()
             }
             KeyCode::Tab => {
@@ -3249,6 +3297,12 @@ impl AppState {
                 self.live.cleared_count = 0;
                 self.live.loaded_path = None;
                 self.live.loaded_offset = 0;
+                self.live.merged_cleared_count = 0;
+                self.live.merged_task_id = None;
+                self.live.merged_offsets.clear();
+                self.live.merged_events.clear();
+                self.live.merged_blocks.clear();
+                self.live.new_while_paused = 0;
                 self.refresh_live_state();
                 self.sync_live_viewport_scroll();
                 self.set_toast(ToastLevel::Info, "Refreshed Live ACP stream");
@@ -3288,6 +3342,43 @@ impl AppState {
                 let next = self.theme.kind.next();
                 self.set_theme_kind(next);
                 self.set_toast(ToastLevel::Info, format!("Theme: {}", next.as_str()));
+                Vec::new()
+            }
+            KeyCode::Char('m') if self.active_mode == ViewMode::Live => {
+                self.live.toggle_view_mode();
+                self.refresh_live_state();
+                self.sync_live_viewport_scroll();
+                self.set_toast(
+                    ToastLevel::Info,
+                    format!("Live view: {}", self.live.view_mode.label()),
+                );
+                Vec::new()
+            }
+            KeyCode::Char('v') if self.active_mode == ViewMode::Live => {
+                self.live.toggle_thoughts();
+                self.sync_live_viewport_scroll();
+                self.set_toast(
+                    ToastLevel::Info,
+                    if self.live.show_thoughts {
+                        "Live [THOUGHT]: shown"
+                    } else {
+                        "Live [THOUGHT]: hidden"
+                    },
+                );
+                Vec::new()
+            }
+            KeyCode::Char('R')
+                if self.active_mode == ViewMode::Live
+                    && self.live.view_mode == LiveViewMode::Merged =>
+            {
+                self.live.cycle_merged_role_filter();
+                self.sync_live_viewport_scroll();
+                let lbl = self
+                    .live
+                    .merged_role_filter
+                    .as_deref()
+                    .unwrap_or("all roles");
+                self.set_toast(ToastLevel::Info, format!("Live Merged filter: {lbl}"));
                 Vec::new()
             }
             KeyCode::Char('m') => {
@@ -3531,11 +3622,21 @@ impl AppState {
                 }
                 Vec::new()
             }
+            KeyCode::End if self.active_mode == ViewMode::Live && self.focus == FocusPane::Main => {
+                self.sync_live_viewport_scroll();
+                self.live.jump_to_bottom();
+                Vec::new()
+            }
             KeyCode::Char('G') => {
                 match self.focus {
                     FocusPane::Main => {
-                        self.main_scroll =
-                            self.doc_content.lines().count().min(u16::MAX as usize) as u16;
+                        if self.active_mode == ViewMode::Live {
+                            self.sync_live_viewport_scroll();
+                            self.live.jump_to_bottom();
+                        } else {
+                            self.main_scroll =
+                                self.doc_content.lines().count().min(u16::MAX as usize) as u16;
+                        }
                     }
                     FocusPane::Logs => {
                         self.logs.follow = true;
@@ -3545,6 +3646,28 @@ impl AppState {
                         let len = self.build_rail_rows().len();
                         self.rail_cursor = len.saturating_sub(1);
                     }
+                }
+                Vec::new()
+            }
+            KeyCode::Enter | KeyCode::Char(' ')
+                if self.active_mode == ViewMode::Live
+                    && self.focus == FocusPane::Main
+                    && self.live.focus == LiveFocus::Roles =>
+            {
+                let rows = self.live.build_nav_rows();
+                if let Some(row) = rows.get(self.live.nav_cursor) {
+                    match &row.target {
+                        crate::views::live::LiveNavTarget::Task { task_id } => {
+                            let tid = task_id.clone();
+                            self.live.toggle_task_fold(&tid);
+                        }
+                        other => {
+                            let cloned = other.clone();
+                            self.live.activate_nav_target(&cloned);
+                            self.refresh_live_state();
+                        }
+                    }
+                    self.sync_live_viewport_scroll();
                 }
                 Vec::new()
             }

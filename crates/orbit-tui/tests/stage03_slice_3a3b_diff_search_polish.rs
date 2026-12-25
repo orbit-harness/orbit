@@ -244,7 +244,7 @@ fn diff_panel_side_by_side_filler_controls_and_scope_keys() {
 
     let mut state = fx.app("diff_task", 140, 36);
     state.set_theme_kind(orbit_tui::theme::ThemeKind::Dark);
-    assert!(state.reduce(key(KeyCode::Char('3'))).is_empty());
+    assert!(state.reduce(key(KeyCode::Char('4'))).is_empty());
     assert_eq!(state.active_mode, ViewMode::Diff);
     assert_eq!(state.diff.scope, DiffScope::Unstaged);
     assert!(
@@ -361,7 +361,7 @@ fn diff_panel_side_by_side_filler_controls_and_scope_keys() {
     assert!(state.files.focus_code);
 
     // Back to Diff -> v Unified; z full context; w wrap toggle.
-    assert!(state.reduce(key(KeyCode::Char('3'))).is_empty());
+    assert!(state.reduce(key(KeyCode::Char('4'))).is_empty());
     let base_rows = state.diff.rows.len();
     assert!(state.reduce(key(KeyCode::Char('v'))).is_empty());
     assert!(!state.diff.side_by_side);
@@ -403,7 +403,7 @@ fn diff_panel_side_by_side_filler_controls_and_scope_keys() {
 
     // Narrow terminal auto-selects Unified on entering Diff.
     let mut narrow = fx.app("diff_task", 70, 32);
-    assert!(narrow.reduce(key(KeyCode::Char('3'))).is_empty());
+    assert!(narrow.reduce(key(KeyCode::Char('4'))).is_empty());
     assert!(!narrow.diff.side_by_side);
     assert_eq!(narrow.diff.scope, DiffScope::Unstaged);
 }
@@ -434,7 +434,7 @@ fn files_git_badges_and_binary_large_file_guard() {
     fx.add_task("files_task", "repo", "ready");
 
     let mut state = fx.app("files_task", 130, 34);
-    assert!(state.reduce(key(KeyCode::Char('2'))).is_empty());
+    assert!(state.reduce(key(KeyCode::Char('3'))).is_empty());
     assert_eq!(state.files.git_status.get("src/modified.rs"), Some(&'M'));
     assert_eq!(state.files.git_status.get("src/added.rs"), Some(&'A'));
     assert_eq!(state.files.git_status.get("src/removed.rs"), Some(&'D'));
@@ -552,7 +552,7 @@ fn in_pane_search_board_files_diff_logs_and_log_tinting() {
     assert!(!state.search.open);
 
     // Files code search + n/N.
-    assert!(state.reduce(key(KeyCode::Char('2'))).is_empty());
+    assert!(state.reduce(key(KeyCode::Char('3'))).is_empty());
     state.files.open_file("src/main.rs", 0);
     state.files.focus_code = true;
     assert!(state.reduce(key(KeyCode::Char('/'))).is_empty());
@@ -569,7 +569,7 @@ fn in_pane_search_board_files_diff_logs_and_log_tinting() {
     assert!(state.reduce(key(KeyCode::Esc)).is_empty());
 
     // Diff search + n/N.
-    assert!(state.reduce(key(KeyCode::Char('3'))).is_empty());
+    assert!(state.reduce(key(KeyCode::Char('4'))).is_empty());
     assert!(state.reduce(key(KeyCode::Char('/'))).is_empty());
     assert_eq!(state.search.pane, Some(SearchPane::Diff));
     type_text(&mut state, "NEEDLE_DIFF");

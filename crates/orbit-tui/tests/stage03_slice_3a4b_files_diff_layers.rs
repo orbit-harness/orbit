@@ -211,7 +211,7 @@ fn files_small_window_wrap_non_overlap_scrollbar_margin_and_resize_clamp() {
     fx.add_task("files_task", ws.to_string_lossy().as_ref(), "ready");
 
     let mut state = fx.app("files_task", 46, 13);
-    assert!(state.reduce(key(KeyCode::Char('2'))).is_empty());
+    assert!(state.reduce(key(KeyCode::Char('3'))).is_empty());
     state.files.open_file("src/long.rs", 0);
     state.files.focus_code = true;
     state.wrap_lines = true;
@@ -279,7 +279,7 @@ fn default_folded_tree_auto_expands_ancestors_and_expand_collapse_all_keys() {
     fx.add_task("tree_task", ws.to_string_lossy().as_ref(), "ready");
 
     let mut state = fx.app("tree_task", 120, 34);
-    assert!(state.reduce(key(KeyCode::Char('2'))).is_empty());
+    assert!(state.reduce(key(KeyCode::Char('3'))).is_empty());
     assert_eq!(state.active_mode, ViewMode::Files);
     assert!(state.files.collapsed_dirs.contains("alpha"));
     assert!(state.files.collapsed_dirs.contains("alpha/beta"));
@@ -359,7 +359,7 @@ fn files_markdown_renders_table_and_r_toggles_raw() {
     fx.add_task("md_task", ws.to_string_lossy().as_ref(), "ready");
 
     let mut state = fx.app("md_task", 120, 34);
-    assert!(state.reduce(key(KeyCode::Char('2'))).is_empty());
+    assert!(state.reduce(key(KeyCode::Char('3'))).is_empty());
     state.files.open_file("README.md", 0);
     assert!(!state.files.raw_markdown);
     assert!(state.files.is_rendered_markdown());
@@ -433,7 +433,7 @@ fn diff_clickable_multi_layer_bar_switches_all_six_scopes() {
     fx.add_task("layers_task", "repo", "running");
 
     let mut state = fx.app("layers_task", 140, 36);
-    assert!(state.reduce(key(KeyCode::Char('3'))).is_empty());
+    assert!(state.reduce(key(KeyCode::Char('4'))).is_empty());
     let ui = ui_for(&state);
     assert_eq!(ui.diff_scope_tabs.len(), 6);
     assert!(ui.diff_scope_bar.is_some());

@@ -904,6 +904,23 @@ async fn resolve_supervised_permission_via_card(
         tokio::time::sleep(poll).await;
     }
 
+    // Auto-close the expired permission Decision Card so `state.md` never retains
+    // a duplicate dead card alongside the fail-closed wake gate card.
+    if let Ok(mut store) = JsonlDirStorage::open(&ctx.root, OpenMode::ReadWrite) {
+        let _ = store.answer_card(orbit_core::storage::AnswerCardRequest {
+            task_id: ctx.task_id.clone(),
+            card_id: card.id.clone(),
+            actor: "orbitd".to_string(),
+            status: CardStatus::Expired,
+            value: json!("cancel"),
+            note: Some(format!(
+                "Timed out after {:.0}s waiting for ACP permission approval",
+                perm_wait_timeout.as_secs_f64()
+            )),
+            op_id: None,
+        });
+    }
+
     append_acp_run_log(
         &ctx.root,
         &ctx.task_id,

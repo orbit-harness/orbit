@@ -12,8 +12,8 @@ use orbit_core::bundle::{EMBEDDED_SKILLS, SUPPORTED_HARNESSES, skills_for_profil
 use orbit_core::install::{
     InitRepoRequest, InstallGlobalRequest, OrbitGlobalPaths, UpdateGlobalRequest, detect_harnesses,
     init_repo, install_global, normalize_harnesses, normalize_skills, resolve_acp_profile,
-    resolve_all_acp_profiles, resolve_configured_acp_harnesses, save_acp_harnesses,
-    save_acp_profile, update_global,
+    resolve_all_acp_profiles, resolve_configured_acp_harnesses, resolve_live_display_config,
+    save_acp_harnesses, save_acp_profile, save_live_display_config, update_global,
 };
 use orbit_core::storage::{
     AcquireClaimRequest, AnswerCardRequest, CreateTaskRequest, DecisionV5Request, HandoffV5Request,
@@ -776,7 +776,7 @@ enum AcpCommands {
         #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
         format: OutputFormat,
     },
-    /// View or configure default ACP model & thinking profile per harness (global or repo settings.json)
+    /// View or configure default ACP model/thinking profiles and Live display settings (global or repo settings.json)
     Config {
         #[arg(long)]
         harness: Option<String>,
@@ -784,6 +784,12 @@ enum AcpCommands {
         model: Option<String>,
         #[arg(long)]
         thinking: Option<String>,
+        /// Show or hide `[THOUGHT]` blocks across roles in `orbit tui` Live tab & `orbit acp logs` (`on`|`off`)
+        #[arg(long = "live-thoughts")]
+        live_thoughts: Option<String>,
+        /// Max lines retained in memory in `orbit tui` Live tab (default 500, range 50..=10000)
+        #[arg(long = "live-history")]
+        live_history: Option<usize>,
         /// Save to repo-local `.orbit/settings.json` instead of `~/.config/orbit/settings.json`
         #[arg(long)]
         local: bool,
@@ -805,6 +811,12 @@ enum AcpCommands {
         /// Tail live updates as new events are appended
         #[arg(long)]
         follow: bool,
+        /// Force-show `[THOUGHT]` blocks (overrides `live_show_thoughts` config)
+        #[arg(long, conflicts_with = "no_thoughts")]
+        thoughts: bool,
+        /// Hide `[THOUGHT]` blocks (overrides `live_show_thoughts` config)
+        #[arg(long = "no-thoughts", conflicts_with = "thoughts")]
+        no_thoughts: bool,
         #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
         format: OutputFormat,
     },
@@ -2515,17 +2527,40 @@ fn handle_acp_command(
             harness,
             model,
             thinking,
+            live_thoughts,
+            live_history,
             local,
             clear,
             format,
-        } => handle_acp_config(root, harness, model, thinking, local, clear, format),
+        } => handle_acp_config(
+            root,
+            harness,
+            model,
+            thinking,
+            live_thoughts,
+            live_history,
+            local,
+            clear,
+            format,
+        ),
         AcpCommands::Logs {
             task,
             role,
             ticket,
             follow,
+            thoughts,
+            no_thoughts,
             format,
-        } => handle_acp_logs(root, &task, role, ticket, follow, format),
+        } => {
+            let show_thoughts = if thoughts {
+                true
+            } else if no_thoughts {
+                false
+            } else {
+                resolve_live_display_config(Some(root)).show_thoughts
+            };
+            handle_acp_logs(root, &task, role, ticket, follow, show_thoughts, format)
+        }
     }
 }
 
@@ -2718,12 +2753,27 @@ fn selected_log_targets(
     Ok(targets)
 }
 
+fn filter_acp_blocks(
+    blocks: Vec<AcpTranscriptBlock>,
+    show_thoughts: bool,
+) -> Vec<AcpTranscriptBlock> {
+    if show_thoughts {
+        blocks
+    } else {
+        blocks
+            .into_iter()
+            .filter(|b| b.kind != orbit_core::v5::acp_events::AcpLiveEventKind::Thought)
+            .collect()
+    }
+}
+
 fn handle_acp_logs(
     root: &Path,
     task: &str,
     role: Option<String>,
     ticket: Option<String>,
     follow: bool,
+    show_thoughts: bool,
     format: OutputFormat,
 ) -> Result<i32, OrbitError> {
     let targets = selected_log_targets(root, task, role, ticket)?;
@@ -2734,7 +2784,7 @@ fn handle_acp_logs(
             if let Some(ref events_path) = target.events_path {
                 let mut offset = 0u64;
                 let events = read_acp_events_incremental(events_path, &mut offset);
-                let blocks = coalesce_acp_events(&events);
+                let blocks = filter_acp_blocks(coalesce_acp_events(&events), show_thoughts);
                 let arr: Vec<Value> = blocks.iter().map(acp_block_to_json).collect();
                 print_json(&arr)?;
             } else if let Some(ref log_path) = target.log_path {
@@ -2753,7 +2803,7 @@ fn handle_acp_logs(
                 let blocks = if let Some(ref events_path) = target.events_path {
                     let mut offset = 0u64;
                     let events = read_acp_events_incremental(events_path, &mut offset);
-                    coalesce_acp_events(&events)
+                    filter_acp_blocks(coalesce_acp_events(&events), show_thoughts)
                 } else {
                     Vec::new()
                 };
@@ -2777,7 +2827,7 @@ fn handle_acp_logs(
             if let Some(ref events_path) = target.events_path {
                 let mut offset = 0u64;
                 let events = read_acp_events_incremental(events_path, &mut offset);
-                for block in coalesce_acp_events(&events) {
+                for block in filter_acp_blocks(coalesce_acp_events(&events), show_thoughts) {
                     println!("{}", format_acp_block_text(&block));
                 }
             } else if let Some(ref log_path) = target.log_path {
@@ -2797,7 +2847,7 @@ fn handle_acp_logs(
     if let Some(ref events_path) = target.events_path {
         let mut offset = 0u64;
         let mut events: Vec<AcpLiveEvent> = read_acp_events_incremental(events_path, &mut offset);
-        let mut blocks = coalesce_acp_events(&events);
+        let mut blocks = filter_acp_blocks(coalesce_acp_events(&events), show_thoughts);
         let mut printed = if format == OutputFormat::Json {
             0usize
         } else {
@@ -2823,7 +2873,7 @@ fn handle_acp_logs(
                 continue;
             }
             events.extend(new_events);
-            blocks = coalesce_acp_events(&events);
+            blocks = filter_acp_blocks(coalesce_acp_events(&events), show_thoughts);
             if blocks.len() > printed {
                 for block in &blocks[printed..] {
                     if format == OutputFormat::Json {
@@ -2882,17 +2932,71 @@ fn handle_acp_logs(
     Ok(0)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn handle_acp_config(
     root: &std::path::Path,
     harness: Option<String>,
     model: Option<String>,
     thinking: Option<String>,
+    live_thoughts: Option<String>,
+    live_history: Option<usize>,
     local: bool,
     clear: bool,
     format: OutputFormat,
 ) -> Result<i32, OrbitError> {
-    let mutating = clear || model.is_some() || thinking.is_some();
-    if mutating {
+    let target_root = if local { Some(root) } else { None };
+    let scope = if local { "repo" } else { "global" };
+
+    // Handle Live display config (`--live-thoughts` / `--live-history`) when supplied.
+    let parsed_live_thoughts = match live_thoughts.as_deref() {
+        Some(raw) => match raw.trim().to_ascii_lowercase().as_str() {
+            "on" | "true" | "1" | "yes" => Some(true),
+            "off" | "false" | "0" | "no" => Some(false),
+            other => {
+                return Err(OrbitError::invalid(format!(
+                    "invalid --live-thoughts '{other}'; expected on|off"
+                )));
+            }
+        },
+        None => None,
+    };
+    let mutating_live = parsed_live_thoughts.is_some() || live_history.is_some();
+    let mutating_profile = clear || model.is_some() || thinking.is_some();
+
+    if mutating_live && !mutating_profile {
+        let path = save_live_display_config(
+            live_history.map(Some),
+            parsed_live_thoughts.map(Some),
+            target_root,
+        )?;
+        let effective = resolve_live_display_config(Some(root));
+        match format {
+            OutputFormat::Json => print_json(&json!({
+                "scope": scope,
+                "path": path.display().to_string(),
+                "live": effective,
+            }))?,
+            OutputFormat::Text => {
+                println!(
+                    "Saved Live display config ({scope}) in {}: thoughts={} history_lines={}",
+                    path.display(),
+                    if effective.show_thoughts { "on" } else { "off" },
+                    effective.history_lines
+                );
+            }
+        }
+        return Ok(0);
+    }
+
+    if mutating_live {
+        let _ = save_live_display_config(
+            live_history.map(Some),
+            parsed_live_thoughts.map(Some),
+            target_root,
+        )?;
+    }
+
+    if mutating_profile {
         let raw_harness = harness.as_deref().ok_or_else(|| {
             OrbitError::invalid(
                 "`orbit acp config` requires --harness <h> when setting or clearing",
@@ -2908,7 +3012,6 @@ fn handle_acp_config(
                 "pass either --clear or --model/--thinking, not both",
             ));
         }
-        let target_root = if local { Some(root) } else { None };
         let new_profile = if clear {
             None
         } else {
@@ -2933,7 +3036,7 @@ fn handle_acp_config(
         };
         let path = save_acp_profile(&spec.id, new_profile.clone(), target_root)?;
         let effective = resolve_acp_profile(&spec.id, Some(root));
-        let scope = if local { "repo" } else { "global" };
+        let live_cfg = resolve_live_display_config(Some(root));
         match format {
             OutputFormat::Json => print_json(&json!({
                 "harness": spec.id,
@@ -2941,6 +3044,7 @@ fn handle_acp_config(
                 "path": path.display().to_string(),
                 "profile": new_profile.unwrap_or_default(),
                 "effective": effective,
+                "live": live_cfg,
             }))?,
             OutputFormat::Text => {
                 if clear {
