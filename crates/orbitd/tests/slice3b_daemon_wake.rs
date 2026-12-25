@@ -68,10 +68,36 @@ impl Drop for TmuxEnvGuard {
     }
 }
 
+struct ConfigEnvGuard {
+    old: Option<OsString>,
+}
+
+impl ConfigEnvGuard {
+    fn set(path: &Path) -> Self {
+        let old = std::env::var_os("ORBIT_CONFIG_DIR");
+        // SAFETY: all tests in this binary are serialized by TEST_SERIAL.
+        unsafe { std::env::set_var("ORBIT_CONFIG_DIR", path) };
+        Self { old }
+    }
+}
+
+impl Drop for ConfigEnvGuard {
+    fn drop(&mut self) {
+        // SAFETY: all tests in this binary are serialized by TEST_SERIAL.
+        unsafe {
+            match &self.old {
+                Some(val) => std::env::set_var("ORBIT_CONFIG_DIR", val),
+                None => std::env::remove_var("ORBIT_CONFIG_DIR"),
+            }
+        }
+    }
+}
+
 struct TempArea {
     base: PathBuf,
     root: PathBuf,
     trust_file: PathBuf,
+    _config_guard: ConfigEnvGuard,
 }
 
 impl TempArea {
@@ -91,10 +117,14 @@ impl TempArea {
         fs::create_dir_all(&root).expect("create temp root");
         let root = fs::canonicalize(&root).expect("canonical temp root");
         let trust_file = base.join("trust.json");
+        let config_dir = base.join("config");
+        fs::create_dir_all(&config_dir).expect("create temp config dir");
+        let config_guard = ConfigEnvGuard::set(&config_dir);
         Self {
             base,
             root,
             trust_file,
+            _config_guard: config_guard,
         }
     }
 

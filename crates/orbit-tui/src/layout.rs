@@ -168,6 +168,10 @@ pub struct UiLayout {
     pub doc_tab_bar: Option<Rect>,
     pub doc_tabs: Vec<(Rect, usize)>,
     pub seats_strip: Option<Rect>,
+    pub board_seat_rows: Vec<(Rect, String)>,
+    pub seat_rows: Vec<(Rect, String)>,
+    pub roster_rows: Vec<(Rect, String)>,
+    pub seats_rows: Vec<(Rect, String)>,
     pub cards_strip: Option<Rect>,
     pub slices_strip: Option<Rect>,
     pub strip_chips: Vec<(Rect, StripChipAction)>,
@@ -485,7 +489,22 @@ fn compute_board_sublayout(state: &AppState, ui: &mut UiLayout) {
         idx += 1;
     }
     if has_roster {
-        ui.seats_strip = Some(chunks[idx]);
+        let roster_area = chunks[idx];
+        ui.seats_strip = Some(roster_area);
+        let roles = state.displayed_roster_roles();
+        for (i, role) in roles.iter().enumerate() {
+            let y = roster_area.y.saturating_add(1).saturating_add(i as u16);
+            if y < roster_area.bottom() {
+                let row = (
+                    Rect::new(roster_area.x, y, roster_area.width, 1),
+                    role.to_string(),
+                );
+                ui.board_seat_rows.push(row.clone());
+                ui.seat_rows.push(row.clone());
+                ui.roster_rows.push(row.clone());
+                ui.seats_rows.push(row);
+            }
+        }
         idx += 1;
     }
     if has_slices {

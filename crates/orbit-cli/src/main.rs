@@ -4,7 +4,7 @@ mod v5_detect;
 
 use std::fs;
 use std::io::{self, BufRead, IsTerminal, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand, ValueEnum};
@@ -27,6 +27,10 @@ use orbit_core::v4::{
 use orbit_core::v5::acp_catalog::{
     AcpHarnessSpec, find_acp_harness, find_executable_in_path, load_acp_catalog,
     resolve_acp_command,
+};
+use orbit_core::v5::acp_events::{
+    ACP_EVENTS_FILE, ACP_LOG_FILE, AcpLiveEvent, AcpTranscriptBlock, acp_run_dir,
+    coalesce_acp_events, discover_role_runs, read_acp_events_incremental,
 };
 use orbit_core::v5::migrate::{MigrationOptions, migrate_v4_to_v5};
 use orbit_core::v5::now_board_timestamp;
@@ -68,7 +72,7 @@ struct Cli {
     command: Commands,
 }
 
-#[derive(Debug, Clone, Copy, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum OutputFormat {
     Json,
     Text,
@@ -787,6 +791,21 @@ enum AcpCommands {
         #[arg(long)]
         clear: bool,
         #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
+        format: OutputFormat,
+    },
+    /// Print coalesced ACP live transcript blocks from acp_events.jsonl (or acp.log fallback)
+    #[command(visible_alias = "log")]
+    Logs {
+        #[arg(long)]
+        task: String,
+        #[arg(long)]
+        role: Option<String>,
+        #[arg(long)]
+        ticket: Option<String>,
+        /// Tail live updates as new events are appended
+        #[arg(long)]
+        follow: bool,
+        #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
         format: OutputFormat,
     },
 }
@@ -2500,7 +2519,367 @@ fn handle_acp_command(
             clear,
             format,
         } => handle_acp_config(root, harness, model, thinking, local, clear, format),
+        AcpCommands::Logs {
+            task,
+            role,
+            ticket,
+            follow,
+            format,
+        } => handle_acp_logs(root, &task, role, ticket, follow, format),
     }
+}
+
+struct AcpLogTarget {
+    role: String,
+    ticket: String,
+    events_path: Option<PathBuf>,
+    log_path: Option<PathBuf>,
+    origin: &'static str,
+}
+
+fn acp_block_kind_str(kind: orbit_core::v5::acp_events::AcpLiveEventKind) -> String {
+    serde_json::to_value(kind)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_else(|| "event".to_string())
+}
+
+fn acp_block_to_json(block: &AcpTranscriptBlock) -> Value {
+    json!({
+        "ts": block.ts,
+        "kind": acp_block_kind_str(block.kind),
+        "tag": block.kind.tag(),
+        "text": block.text,
+        "tool_id": block.tool_id,
+        "tool_name": block.tool_name,
+        "status": block.status,
+        "args": block.args,
+        "result": block.result,
+        "card_id": block.card_id,
+    })
+}
+
+fn format_acp_block_text(block: &AcpTranscriptBlock) -> String {
+    let tag = block.kind.tag();
+    match block.kind {
+        orbit_core::v5::acp_events::AcpLiveEventKind::Tool => {
+            let name = block.tool_name.as_deref().unwrap_or("tool");
+            let status = block.status.as_deref().unwrap_or("running");
+            let mut out = format!("{}  [TOOL] {}  {}", block.ts, name, status);
+            if !block.text.is_empty() {
+                out.push_str(&format!("  {}", block.text));
+            }
+            if let Some(args) = block.args.as_deref().filter(|s| !s.is_empty()) {
+                out.push_str(&format!(
+                    "
+  args: {args}"
+                ));
+            }
+            if let Some(res) = block.result.as_deref().filter(|s| !s.is_empty()) {
+                out.push_str(&format!(
+                    "
+  result: {res}"
+                ));
+            }
+            out
+        }
+        orbit_core::v5::acp_events::AcpLiveEventKind::Perm => {
+            let status = block.status.as_deref().unwrap_or("pending");
+            let card = block.card_id.as_deref().unwrap_or("-");
+            let mut out = format!(
+                "{}  [PERM] {}  status={} card_id={}",
+                block.ts, block.text, status, card
+            );
+            if let Some(res) = block.result.as_deref().filter(|s| !s.is_empty()) {
+                out.push_str(&format!("  ({res})"));
+            }
+            out
+        }
+        _ => format!("{}  [{}] {}", block.ts, tag, block.text),
+    }
+}
+
+fn selected_log_targets(
+    root: &Path,
+    task: &str,
+    role: Option<String>,
+    ticket: Option<String>,
+) -> Result<Vec<AcpLogTarget>, OrbitError> {
+    let role_filter = role
+        .map(|r| r.trim().to_ascii_lowercase())
+        .filter(|r| !r.is_empty());
+    if let Some(ticket) = ticket {
+        let run_dir = acp_run_dir(root, task, &ticket);
+        let events_path = run_dir.join(ACP_EVENTS_FILE);
+        let log_path = run_dir.join(ACP_LOG_FILE);
+        if !events_path.is_file() && !log_path.is_file() {
+            return Err(OrbitError::invalid(format!(
+                "no ACP transcript (acp_events.jsonl or acp.log) found for task '{task}' ticket '{ticket}'"
+            )));
+        }
+        let mut detected_role = role_filter.clone().unwrap_or_else(|| "acp".to_string());
+        if events_path.is_file() {
+            let events = orbit_core::v5::acp_events::read_all_acp_events(&events_path);
+            if let Some(first) = events.first() {
+                detected_role = first.role.clone();
+                if let Some(ref want) = role_filter
+                    && !want.eq_ignore_ascii_case(&detected_role)
+                {
+                    return Err(OrbitError::invalid(format!(
+                        "ticket '{ticket}' belongs to role '{}', not '{}'",
+                        detected_role, want
+                    )));
+                }
+            }
+        }
+        return Ok(vec![AcpLogTarget {
+            role: detected_role,
+            ticket,
+            events_path: events_path.is_file().then_some(events_path),
+            log_path: log_path.is_file().then_some(log_path),
+            origin: "run",
+        }]);
+    }
+
+    let by_role = discover_role_runs(root, task);
+    let mut targets = Vec::new();
+    let mut roles: Vec<String> = by_role.keys().cloned().collect();
+    roles.sort();
+    for r in roles {
+        if let Some(ref want) = role_filter
+            && !want.eq_ignore_ascii_case(&r)
+        {
+            continue;
+        }
+        if let Some(runs) = by_role.get(&r)
+            && let Some(run) = runs.last()
+        {
+            let log_path = run
+                .events_path
+                .parent()
+                .map(|p| p.join(ACP_LOG_FILE))
+                .filter(|p| p.is_file());
+            targets.push(AcpLogTarget {
+                role: run.role.clone(),
+                ticket: run.ticket_id.clone(),
+                events_path: run.events_path.is_file().then(|| run.events_path.clone()),
+                log_path,
+                origin: "events",
+            });
+        }
+    }
+
+    if targets.is_empty() {
+        // Graceful fallback: scan runs/*/acp.log when no structured acp_events.jsonl exists.
+        let runs_dir = root.join(".orbit").join("tasks").join(task).join("runs");
+        let mut candidates: Vec<(u64, PathBuf)> = Vec::new();
+        if let Ok(entries) = fs::read_dir(&runs_dir) {
+            for entry in entries.flatten() {
+                let dir = entry.path();
+                let log = dir.join(ACP_LOG_FILE);
+                let meta = match fs::symlink_metadata(&log) {
+                    Ok(m) if m.is_file() && !m.file_type().is_symlink() => m,
+                    _ => continue,
+                };
+                let mtime = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_millis() as u64)
+                    .unwrap_or(0);
+                candidates.push((mtime, dir));
+            }
+        }
+        candidates.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        for (_, dir) in candidates.into_iter().take(1) {
+            let ticket = dir
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| "acp_turn".to_string());
+            let log_path = dir.join(ACP_LOG_FILE);
+            targets.push(AcpLogTarget {
+                role: role_filter.clone().unwrap_or_else(|| "acp".to_string()),
+                ticket,
+                events_path: None,
+                log_path: log_path.is_file().then_some(log_path),
+                origin: "log_fallback",
+            });
+        }
+    }
+    if targets.is_empty() {
+        return Err(OrbitError::invalid(format!(
+            "no ACP transcripts found for task '{task}'{}",
+            role_filter
+                .as_deref()
+                .map(|r| format!(" role '{r}'"))
+                .unwrap_or_default()
+        )));
+    }
+    Ok(targets)
+}
+
+fn handle_acp_logs(
+    root: &Path,
+    task: &str,
+    role: Option<String>,
+    ticket: Option<String>,
+    follow: bool,
+    format: OutputFormat,
+) -> Result<i32, OrbitError> {
+    let targets = selected_log_targets(root, task, role, ticket)?;
+    // Standard one-shot output for all selected targets.
+    if !follow {
+        if format == OutputFormat::Json && targets.len() == 1 {
+            let target = &targets[0];
+            if let Some(ref events_path) = target.events_path {
+                let mut offset = 0u64;
+                let events = read_acp_events_incremental(events_path, &mut offset);
+                let blocks = coalesce_acp_events(&events);
+                let arr: Vec<Value> = blocks.iter().map(acp_block_to_json).collect();
+                print_json(&arr)?;
+            } else if let Some(ref log_path) = target.log_path {
+                let lines = fs::read_to_string(log_path).unwrap_or_default();
+                let arr: Vec<Value> = lines
+                    .lines()
+                    .map(|line| json!({"kind": "log", "text": line}))
+                    .collect();
+                print_json(&arr)?;
+            }
+            return Ok(0);
+        }
+        if format == OutputFormat::Json {
+            let mut items = Vec::new();
+            for target in &targets {
+                let blocks = if let Some(ref events_path) = target.events_path {
+                    let mut offset = 0u64;
+                    let events = read_acp_events_incremental(events_path, &mut offset);
+                    coalesce_acp_events(&events)
+                } else {
+                    Vec::new()
+                };
+                items.push(json!({
+                    "role": target.role,
+                    "ticket": target.ticket,
+                    "blocks": blocks.iter().map(acp_block_to_json).collect::<Vec<_>>(),
+                    "origin": target.origin,
+                }));
+            }
+            print_json(&items)?;
+            return Ok(0);
+        }
+        for target in &targets {
+            if targets.len() > 1 {
+                println!(
+                    "== {} · {} ({}) ==",
+                    target.role, target.ticket, target.origin
+                );
+            }
+            if let Some(ref events_path) = target.events_path {
+                let mut offset = 0u64;
+                let events = read_acp_events_incremental(events_path, &mut offset);
+                for block in coalesce_acp_events(&events) {
+                    println!("{}", format_acp_block_text(&block));
+                }
+            } else if let Some(ref log_path) = target.log_path {
+                let content = fs::read_to_string(log_path).unwrap_or_default();
+                print!("{content}");
+                if !content.ends_with('\n') && !content.is_empty() {
+                    println!();
+                }
+            }
+            let _ = io::stdout().flush();
+        }
+        return Ok(0);
+    }
+
+    // --follow: tail first target for new events / log lines until killed.
+    let target = &targets[0];
+    if let Some(ref events_path) = target.events_path {
+        let mut offset = 0u64;
+        let mut events: Vec<AcpLiveEvent> = read_acp_events_incremental(events_path, &mut offset);
+        let mut blocks = coalesce_acp_events(&events);
+        let mut printed = if format == OutputFormat::Json {
+            0usize
+        } else {
+            for block in &blocks {
+                println!("{}", format_acp_block_text(block));
+            }
+            let _ = io::stdout().flush();
+            blocks.len()
+        };
+        if format == OutputFormat::Json {
+            let arr: Vec<Value> = blocks.iter().map(acp_block_to_json).collect();
+            println!(
+                "{}",
+                serde_json::to_string(&arr).map_err(|e| OrbitError::invalid(e.to_string()))?
+            );
+            let _ = io::stdout().flush();
+            printed = blocks.len();
+        }
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            let new_events = read_acp_events_incremental(events_path, &mut offset);
+            if new_events.is_empty() {
+                continue;
+            }
+            events.extend(new_events);
+            blocks = coalesce_acp_events(&events);
+            if blocks.len() > printed {
+                for block in &blocks[printed..] {
+                    if format == OutputFormat::Json {
+                        println!(
+                            "{}",
+                            serde_json::to_string(&acp_block_to_json(block))
+                                .map_err(|e| OrbitError::invalid(e.to_string()))?
+                        );
+                    } else {
+                        println!("{}", format_acp_block_text(block));
+                    }
+                }
+                printed = blocks.len();
+                let _ = io::stdout().flush();
+            } else if !blocks.is_empty() && printed > 0 {
+                // In-place tool/perm update changed the last already-printed block.
+                let last = &blocks[blocks.len() - 1];
+                if format == OutputFormat::Json {
+                    println!(
+                        "{}",
+                        serde_json::to_string(&acp_block_to_json(last))
+                            .map_err(|e| OrbitError::invalid(e.to_string()))?
+                    );
+                } else {
+                    println!("{}", format_acp_block_text(last));
+                }
+                let _ = io::stdout().flush();
+            }
+        }
+    } else if let Some(ref log_path) = target.log_path {
+        let mut offset = 0u64;
+        loop {
+            if let Ok(bytes) = fs::read(log_path)
+                && bytes.len() as u64 > offset
+            {
+                let start = offset as usize;
+                let chunk = String::from_utf8_lossy(&bytes[start..]);
+                if format == OutputFormat::Json {
+                    for line in chunk.lines() {
+                        let val = json!({"kind": "log", "text": line});
+                        println!(
+                            "{}",
+                            serde_json::to_string(&val)
+                                .map_err(|e| OrbitError::invalid(e.to_string()))?
+                        );
+                    }
+                } else {
+                    print!("{chunk}");
+                }
+                let _ = io::stdout().flush();
+                offset = bytes.len() as u64;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
+    Ok(0)
 }
 
 fn handle_acp_config(

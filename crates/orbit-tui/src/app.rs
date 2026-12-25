@@ -1218,6 +1218,161 @@ impl AppState {
         self.sync_live_viewport_scroll();
     }
 
+    pub fn enter_live_mode_for_role(&mut self, role: &str) {
+        self.enter_live_mode();
+        if self.live.roles.iter().any(|r| r.role == role) {
+            self.live.select_role(role);
+        } else {
+            self.live.selected_role = Some(role.to_string());
+            self.live.selected_run_idx = None;
+            self.live.loaded_path = None;
+            self.live.loaded_offset = 0;
+            self.live.events.clear();
+            self.live.blocks.clear();
+            self.live.scroll = 0;
+            self.live.follow = true;
+        }
+        self.live.focus = LiveFocus::Transcript;
+        self.sync_live_viewport_scroll();
+    }
+
+    fn live_transcript_content_width(&self, ui: &UiLayout) -> usize {
+        let area = ui.live_transcript_area.unwrap_or(ui.main_area);
+        let inner = pane_inner_rect(area, ui.bordered);
+        (inner.width as usize).saturating_sub(1).max(16)
+    }
+
+    fn live_transcript_query(&self) -> Option<&str> {
+        if self.search.pane == Some(SearchPane::Live) && !self.search.query.is_empty() {
+            Some(self.search.query.as_str())
+        } else {
+            None
+        }
+    }
+
+    fn live_transcript_line_at_row(&self, ui: &UiLayout, row: u16) -> Option<usize> {
+        let area = ui.live_transcript_area.unwrap_or(ui.main_area);
+        let inner = pane_inner_rect(area, ui.bordered);
+        let search_open = self.search.open && self.search.pane == Some(SearchPane::Live);
+        let body_h = if search_open && inner.height >= 2 {
+            inner.height - 1
+        } else {
+            inner.height
+        };
+        if row < inner.y || row >= inner.y.saturating_add(body_h) {
+            return None;
+        }
+        let content_w = self.live_transcript_content_width(ui);
+        let sym = crate::symbols::SymbolSet::for_ascii(self.ascii);
+        let lines = self.live.build_transcript_lines(
+            &self.theme,
+            &sym,
+            self.ascii,
+            content_w,
+            self.live_transcript_query(),
+        );
+        let total = lines.len();
+        let vp = body_h as usize;
+        let max_scroll = total.saturating_sub(vp);
+        let scroll = if self.live.follow {
+            max_scroll
+        } else {
+            self.live.scroll.min(max_scroll)
+        };
+        let idx = scroll + (row - inner.y) as usize;
+        (idx < total).then_some(idx)
+    }
+
+    fn toggle_live_tool_key(&mut self, key: &str) {
+        if !self.live.collapsed_tools.remove(key) {
+            self.live.collapsed_tools.insert(key.to_string());
+        }
+        self.sync_live_viewport_scroll();
+    }
+
+    fn toggle_live_tool_at_cursor(&mut self) {
+        let ui = compute_layout(
+            self,
+            Rect::new(0, 0, self.terminal_size.0, self.terminal_size.1),
+        );
+        let content_w = self.live_transcript_content_width(&ui);
+        let sym = crate::symbols::SymbolSet::for_ascii(self.ascii);
+        let (lines, tools) = self.live.build_transcript_lines_with_tools(
+            &self.theme,
+            &sym,
+            self.ascii,
+            content_w,
+            self.live_transcript_query(),
+        );
+        if lines.is_empty() {
+            return;
+        }
+        let cur = self.live.transcript_cursor.min(lines.len() - 1);
+        let found = (cur..tools.len())
+            .find_map(|i| tools[i].as_ref().map(|k| (i, k.clone())))
+            .or_else(|| {
+                (0..cur)
+                    .rev()
+                    .find_map(|i| tools[i].as_ref().map(|k| (i, k.clone())))
+            });
+        if let Some((idx, key)) = found {
+            self.live.transcript_cursor = idx;
+            self.toggle_live_tool_key(&key);
+        }
+    }
+
+    fn live_pending_perm_card(&self) -> Option<DecisionCard> {
+        let cid = self.live.pending_perm_card_id()?;
+        let v5 = self.selected_v5_task.as_ref()?;
+        v5.cards
+            .iter()
+            .find(|c| c.id == cid && c.status == CardStatus::Pending)
+            .cloned()
+    }
+
+    fn submit_live_perm_decision(&mut self, allow: bool) -> Vec<AppAction> {
+        let Some(v5) = self.selected_v5_task.as_ref() else {
+            return Vec::new();
+        };
+        let Some(card) = self.live_pending_perm_card() else {
+            self.set_toast(
+                ToastLevel::Info,
+                "No pending ACP permission card for the selected role",
+            );
+            return Vec::new();
+        };
+        let value = if allow {
+            match &card.kind {
+                DecisionCardKind::Select { options, .. } => options
+                    .iter()
+                    .find(|o| {
+                        let label = o.label.to_ascii_lowercase();
+                        o.id == "allow_once"
+                            || label.contains("allow_once")
+                            || label.contains("allow once")
+                    })
+                    .map(|o| o.id.clone())
+                    .unwrap_or_else(|| "allow_once".to_string()),
+                _ => "allow_once".to_string(),
+            }
+        } else {
+            "cancel".to_string()
+        };
+        let action = CardAnswerAction {
+            task_id: v5.task_id.clone(),
+            card_id: card.id.clone(),
+            actor: "solo/orbit-tui".to_string(),
+            status: CardStatus::Answered,
+            value: Value::String(value),
+            note: Some(if allow {
+                "live quick allow once".to_string()
+            } else {
+                "live quick cancel".to_string()
+            }),
+        };
+        vec![AppAction::RunAnswerCard(action)]
+    }
+
     pub fn refresh_live_state(&mut self) {
         self.live.refresh(
             &self.root,
@@ -1257,6 +1412,7 @@ impl AppState {
         self.live.rendered_lines = total;
         self.live.viewport_height = vp.max(1);
         self.live.max_scroll = max_scroll;
+        self.live.transcript_cursor = self.live.transcript_cursor.min(total.saturating_sub(1));
         if self.live.follow {
             self.live.scroll = max_scroll;
         } else {
@@ -2115,6 +2271,13 @@ impl AppState {
         }
         match self.active_mode {
             ViewMode::Board => {
+                for (rect, role) in &ui.board_seat_rows {
+                    if rect_contains(*rect, col, row) {
+                        let role = role.clone();
+                        self.enter_live_mode_for_role(&role);
+                        return Vec::new();
+                    }
+                }
                 for (rect, doc_idx) in &ui.doc_tabs {
                     if rect_contains(*rect, col, row) {
                         if let Some((_, doc)) = self.selected_task_docs().get(*doc_idx).cloned() {
@@ -2238,6 +2401,21 @@ impl AppState {
                 {
                     self.focus = FocusPane::Main;
                     self.live.focus = LiveFocus::Transcript;
+                    if let Some(line_idx) = self.live_transcript_line_at_row(ui, row) {
+                        self.live.transcript_cursor = line_idx;
+                        let content_w = self.live_transcript_content_width(ui);
+                        let sym = crate::symbols::SymbolSet::for_ascii(self.ascii);
+                        let (_, tools) = self.live.build_transcript_lines_with_tools(
+                            &self.theme,
+                            &sym,
+                            self.ascii,
+                            content_w,
+                            self.live_transcript_query(),
+                        );
+                        if let Some(Some(key)) = tools.get(line_idx).cloned() {
+                            self.toggle_live_tool_key(&key);
+                        }
+                    }
                     return Vec::new();
                 }
             }
@@ -3093,6 +3271,19 @@ impl AppState {
                 self.set_toast(ToastLevel::Info, "Refreshing board…");
                 vec![AppAction::FetchStatus]
             }
+            KeyCode::Char('t') if self.active_mode == ViewMode::Live => {
+                self.live.collapse_tool_details = !self.live.collapse_tool_details;
+                self.sync_live_viewport_scroll();
+                self.set_toast(
+                    ToastLevel::Info,
+                    if self.live.collapse_tool_details {
+                        "Live tool details: collapsed"
+                    } else {
+                        "Live tool details: expanded"
+                    },
+                );
+                Vec::new()
+            }
             KeyCode::Char('T') => {
                 let next = self.theme.kind.next();
                 self.set_theme_kind(next);
@@ -3246,8 +3437,26 @@ impl AppState {
                 Vec::new()
             }
             KeyCode::Char('a') => {
+                if self.active_mode == ViewMode::Live
+                    && let Some(card) = self.live_pending_perm_card()
+                {
+                    self.open_answer_card_modal_for(Some(&card.id));
+                    return Vec::new();
+                }
                 self.open_answer_card_modal();
                 Vec::new()
+            }
+            KeyCode::Char('y')
+                if self.active_mode == ViewMode::Live
+                    && self.live.pending_perm_card_id().is_some() =>
+            {
+                self.submit_live_perm_decision(true)
+            }
+            KeyCode::Char('n')
+                if self.active_mode == ViewMode::Live
+                    && self.live.pending_perm_card_id().is_some() =>
+            {
+                self.submit_live_perm_decision(false)
             }
             KeyCode::Char('M') => self.trigger_toggle_mode(),
             KeyCode::Char('W') => {
@@ -3337,6 +3546,14 @@ impl AppState {
                         self.rail_cursor = len.saturating_sub(1);
                     }
                 }
+                Vec::new()
+            }
+            KeyCode::Enter | KeyCode::Char(' ')
+                if self.active_mode == ViewMode::Live
+                    && self.focus == FocusPane::Main
+                    && self.live.focus == LiveFocus::Transcript =>
+            {
+                self.toggle_live_tool_at_cursor();
                 Vec::new()
             }
             KeyCode::Enter | KeyCode::Char(' ') if self.focus == FocusPane::Rail => {
@@ -3654,6 +3871,10 @@ impl AppState {
     }
 
     pub fn open_answer_card_modal(&mut self) {
+        self.open_answer_card_modal_for(None);
+    }
+
+    pub fn open_answer_card_modal_for(&mut self, card_id: Option<&str>) {
         if self.readonly {
             self.set_toast(
                 ToastLevel::Warn,
@@ -3668,12 +3889,19 @@ impl AppState {
             );
             return;
         };
-        let Some(card) = v5
-            .cards
-            .iter()
-            .find(|c| c.status == CardStatus::Pending)
-            .cloned()
-        else {
+        let card = match card_id {
+            Some(cid) => v5
+                .cards
+                .iter()
+                .find(|c| c.id == cid && c.status == CardStatus::Pending)
+                .cloned(),
+            None => v5
+                .cards
+                .iter()
+                .find(|c| c.status == CardStatus::Pending)
+                .cloned(),
+        };
+        let Some(card) = card else {
             self.set_toast(ToastLevel::Info, "No pending decision cards on this task");
             return;
         };

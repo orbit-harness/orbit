@@ -79,6 +79,7 @@ struct TempArea {
     base: PathBuf,
     root: PathBuf,
     trust_file: PathBuf,
+    _config_guard: EnvGuard,
 }
 
 impl TempArea {
@@ -98,6 +99,12 @@ impl TempArea {
         fs::create_dir_all(&root).expect("create temp root");
         let root = fs::canonicalize(&root).expect("canonical temp root");
         let trust_file = base.join("trust.json");
+        let config_dir = base.join("config");
+        fs::create_dir_all(&config_dir).expect("create temp config dir");
+        let config_guard = EnvGuard::set(
+            "ORBIT_CONFIG_DIR",
+            config_dir.to_str().expect("utf8 temp config dir"),
+        );
         trust_root(
             &root,
             Some("stage04 test root".to_string()),
@@ -108,6 +115,7 @@ impl TempArea {
             base,
             root,
             trust_file,
+            _config_guard: config_guard,
         }
     }
 

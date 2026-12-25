@@ -101,6 +101,7 @@ pub struct LiveState {
     pub viewport_height: usize,
     pub collapse_tool_details: bool,
     pub collapsed_tools: HashSet<String>,
+    pub transcript_cursor: usize,
 }
 
 impl Default for LiveState {
@@ -124,6 +125,7 @@ impl Default for LiveState {
             viewport_height: 1,
             collapse_tool_details: false,
             collapsed_tools: HashSet::new(),
+            transcript_cursor: 0,
         }
     }
 }
@@ -419,11 +421,24 @@ impl LiveState {
         content_width: usize,
         search_query: Option<&str>,
     ) -> Vec<Line<'static>> {
+        self.build_transcript_lines_with_tools(theme, sym, ascii, content_width, search_query)
+            .0
+    }
+
+    /// Build rendered transcript lines plus per-line tool keys (Some only on `[TOOL]` header lines).
+    pub fn build_transcript_lines_with_tools(
+        &self,
+        theme: &Theme,
+        sym: &SymbolSet,
+        ascii: bool,
+        content_width: usize,
+        search_query: Option<&str>,
+    ) -> (Vec<Line<'static>>, Vec<Option<String>>) {
         let bg = theme.panel_bg;
         let width = content_width.max(16);
 
         let Some(entry) = self.selected_entry() else {
-            return vec![
+            return lines_without_tools(vec![
                 Line::styled("", Style::default().bg(bg)),
                 Line::from(Span::styled(
                     "  No active ACP sessions",
@@ -441,11 +456,11 @@ impl LiveState {
                     "    orbit bind --task <task> --role planner --session planner/agy-acp --harness antigravity --transport acp --latest --replace",
                     Style::default().fg(theme.accent).bg(bg),
                 )),
-            ];
+            ]);
         };
 
         if !entry.is_acp && entry.runs.is_empty() {
-            return vec![
+            return lines_without_tools(vec![
                 Line::styled("", Style::default().bg(bg)),
                 Line::from(Span::styled(
                     format!(
@@ -463,7 +478,7 @@ impl LiveState {
                     "  Live transcripts stream for ACP-bound seats (`--transport acp`).",
                     Style::default().fg(theme.muted).bg(bg),
                 )),
-            ];
+            ]);
         }
 
         if self.blocks.is_empty() {
@@ -487,16 +502,21 @@ impl LiveState {
                     LiveRoleStatus::NonAcp { detail } => format!("bound via {detail}"),
                 }
             };
-            return vec![
+            return lines_without_tools(vec![
                 Line::styled("", Style::default().bg(bg)),
                 Line::from(Span::styled(
                     format!("  {msg}"),
                     Style::default().fg(theme.muted).bg(bg),
                 )),
-            ];
+            ]);
         }
 
         let mut out: Vec<Line<'static>> = Vec::new();
+        let mut tool_meta: Vec<Option<String>> = Vec::new();
+        let mut push_line = |line: Line<'static>, tool_key: Option<String>| {
+            out.push(line);
+            tool_meta.push(tool_key);
+        };
         for block in &self.blocks {
             match block.kind {
                 AcpLiveEventKind::Start | AcpLiveEventKind::Attach | AcpLiveEventKind::Config => {
@@ -517,7 +537,10 @@ impl LiveState {
                             Style::default().fg(theme.muted).bg(bg),
                         ),
                     ]);
-                    out.push(apply_search_highlight_line(&line, search_query, theme));
+                    push_line(
+                        apply_search_highlight_line(&line, search_query, theme),
+                        None,
+                    );
                 }
                 AcpLiveEventKind::Thought => {
                     let hdr = Line::from(vec![
@@ -533,16 +556,19 @@ impl LiveState {
                                 .add_modifier(Modifier::ITALIC | Modifier::BOLD),
                         ),
                     ]);
-                    out.push(apply_search_highlight_line(&hdr, search_query, theme));
+                    push_line(apply_search_highlight_line(&hdr, search_query, theme), None);
                     let body_style = Style::default()
                         .fg(theme.muted)
                         .bg(bg)
                         .add_modifier(Modifier::ITALIC);
                     for wrapped in wrap_block_text(&block.text, width.saturating_sub(2)) {
                         let line = Line::from(Span::styled(format!("  {wrapped}"), body_style));
-                        out.push(apply_search_highlight_line(&line, search_query, theme));
+                        push_line(
+                            apply_search_highlight_line(&line, search_query, theme),
+                            None,
+                        );
                     }
-                    out.push(Line::styled("", Style::default().bg(bg)));
+                    push_line(Line::styled("", Style::default().bg(bg)), None);
                 }
                 AcpLiveEventKind::Tool => {
                     let st = block.status.as_deref().unwrap_or("running");
@@ -576,9 +602,11 @@ impl LiveState {
                             Style::default().fg(st_color).bg(bg),
                         ),
                     ]);
-                    out.push(apply_search_highlight_line(&hdr, search_query, theme));
-
                     let tool_key = block.tool_id.as_deref().unwrap_or(name);
+                    push_line(
+                        apply_search_highlight_line(&hdr, search_query, theme),
+                        Some(tool_key.to_string()),
+                    );
                     let details_hidden =
                         self.collapse_tool_details || self.collapsed_tools.contains(tool_key);
                     if !details_hidden {
@@ -588,7 +616,10 @@ impl LiveState {
                                     format!("  {wrapped}"),
                                     Style::default().fg(theme.muted).bg(bg),
                                 ));
-                                out.push(apply_search_highlight_line(&line, search_query, theme));
+                                push_line(
+                                    apply_search_highlight_line(&line, search_query, theme),
+                                    None,
+                                );
                             }
                         }
                         if let Some(res) = block.result.as_deref().filter(|s| !s.is_empty()) {
@@ -598,11 +629,14 @@ impl LiveState {
                                     format!("  {arrow} {wrapped}"),
                                     Style::default().fg(st_color).bg(bg),
                                 ));
-                                out.push(apply_search_highlight_line(&line, search_query, theme));
+                                push_line(
+                                    apply_search_highlight_line(&line, search_query, theme),
+                                    None,
+                                );
                             }
                         }
                     }
-                    out.push(Line::styled("", Style::default().bg(bg)));
+                    push_line(Line::styled("", Style::default().bg(bg)), None);
                 }
                 AcpLiveEventKind::Agent => {
                     let hdr = Line::from(vec![
@@ -618,13 +652,16 @@ impl LiveState {
                                 .add_modifier(Modifier::BOLD),
                         ),
                     ]);
-                    out.push(apply_search_highlight_line(&hdr, search_query, theme));
+                    push_line(apply_search_highlight_line(&hdr, search_query, theme), None);
                     let body_style = Style::default().fg(theme.fg).bg(bg);
                     for wrapped in wrap_block_text(&block.text, width.saturating_sub(2)) {
                         let line = Line::from(Span::styled(format!("  {wrapped}"), body_style));
-                        out.push(apply_search_highlight_line(&line, search_query, theme));
+                        push_line(
+                            apply_search_highlight_line(&line, search_query, theme),
+                            None,
+                        );
                     }
-                    out.push(Line::styled("", Style::default().bg(bg)));
+                    push_line(Line::styled("", Style::default().bg(bg)), None);
                 }
                 AcpLiveEventKind::Plan => {
                     let hdr = Line::from(vec![
@@ -640,15 +677,18 @@ impl LiveState {
                                 .add_modifier(Modifier::BOLD),
                         ),
                     ]);
-                    out.push(apply_search_highlight_line(&hdr, search_query, theme));
+                    push_line(apply_search_highlight_line(&hdr, search_query, theme), None);
                     for wrapped in wrap_block_text(&block.text, width.saturating_sub(2)) {
                         let line = Line::from(Span::styled(
                             format!("  {wrapped}"),
                             Style::default().fg(theme.warning).bg(bg),
                         ));
-                        out.push(apply_search_highlight_line(&line, search_query, theme));
+                        push_line(
+                            apply_search_highlight_line(&line, search_query, theme),
+                            None,
+                        );
                     }
-                    out.push(Line::styled("", Style::default().bg(bg)));
+                    push_line(Line::styled("", Style::default().bg(bg)), None);
                 }
                 AcpLiveEventKind::Perm => {
                     let st = block.status.as_deref().unwrap_or("pending");
@@ -680,10 +720,19 @@ impl LiveState {
                                 .add_modifier(Modifier::BOLD),
                         ),
                     ]);
-                    out.push(apply_search_highlight_line(&hdr, search_query, theme));
+                    push_line(apply_search_highlight_line(&hdr, search_query, theme), None);
+                    let pending_perm = self.pending_perm_card_id();
+                    let has_pending_perm = st == "pending"
+                        && block.card_id.as_deref().is_some()
+                        && block.card_id.as_deref() == pending_perm;
+                    let hint = if has_pending_perm {
+                        "  ·  a choose · y allow once · n cancel"
+                    } else {
+                        ""
+                    };
                     let detail_text = match block.result.as_deref() {
-                        Some(res) if !res.is_empty() => format!("  {suffix} ({res})"),
-                        _ => format!("  {suffix}"),
+                        Some(res) if !res.is_empty() => format!("  {suffix} ({res}){hint}"),
+                        _ => format!("  {suffix}{hint}"),
                     };
                     let detail = Line::from(Span::styled(
                         detail_text,
@@ -692,8 +741,11 @@ impl LiveState {
                             .bg(bg)
                             .add_modifier(Modifier::BOLD),
                     ));
-                    out.push(apply_search_highlight_line(&detail, search_query, theme));
-                    out.push(Line::styled("", Style::default().bg(bg)));
+                    push_line(
+                        apply_search_highlight_line(&detail, search_query, theme),
+                        None,
+                    );
+                    push_line(Line::styled("", Style::default().bg(bg)), None);
                 }
                 AcpLiveEventKind::End | AcpLiveEventKind::Error => {
                     let is_err = block.kind == AcpLiveEventKind::Error;
@@ -719,13 +771,19 @@ impl LiveState {
                             Style::default().fg(color).bg(bg),
                         ),
                     ]);
-                    out.push(apply_search_highlight_line(&hdr, search_query, theme));
-                    out.push(Line::styled("", Style::default().bg(bg)));
+                    push_line(apply_search_highlight_line(&hdr, search_query, theme), None);
+                    push_line(Line::styled("", Style::default().bg(bg)), None);
                 }
             }
         }
-        out
+        drop(push_line);
+        (out, tool_meta)
     }
+}
+
+fn lines_without_tools(lines: Vec<Line<'static>>) -> (Vec<Line<'static>>, Vec<Option<String>>) {
+    let meta = vec![None; lines.len()];
+    (lines, meta)
 }
 
 /// Word/char-safe text wrapping preserving explicit newlines.

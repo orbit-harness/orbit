@@ -3,13 +3,14 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use orbit_core::storage::{CreateTaskRequest, JsonlDirStorage, OpenMode, Storage};
+use orbit_core::storage::{CreateTaskRequest, JsonlDirStorage, OpenCardRequest, OpenMode, Storage};
 use orbit_core::v4::read_global_status;
 use orbit_core::v5::acp_events::{
     AcpLiveEvent, AcpLiveEventKind, append_acp_live_event, now_epoch_ms,
 };
+use orbit_core::v5::schema::{CardOption, CardStatus, DecisionCardKind};
 use orbit_core::v5::sessions::{BindRoleRequest, TransportKind, bind_role};
-use orbit_tui::app::{AppEvent, AppState, ViewMode};
+use orbit_tui::app::{AppAction, AppEvent, AppState, ModalState, ViewMode};
 use orbit_tui::layout::compute_layout;
 use orbit_tui::views;
 use ratatui::Terminal;
@@ -19,6 +20,7 @@ use ratatui::crossterm::event::{
     MouseEventKind,
 };
 use ratatui::layout::Rect;
+use serde_json::json;
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
@@ -410,5 +412,420 @@ fn live_tab_empty_non_acp_and_ascii_fallback_and_zero_hardcoded_colors() {
     assert!(
         !live_src.contains("Color::"),
         "views/live.rs must use Theme tokens only (zero hardcoded Color::)"
+    );
+}
+
+#[test]
+fn live_tool_details_fold_toggle_enter_space_and_header_click() {
+    let repo = TempRepo::new("tool_fold");
+    let mut rw = JsonlDirStorage::open(&repo.dir, OpenMode::ReadWrite).unwrap();
+    let mut req = CreateTaskRequest::simple("fold_demo", "Tool fold Live test", "planner/p1");
+    req.workspace = repo.dir.display().to_string();
+    rw.create_task(req).unwrap();
+    drop(rw);
+    let now = now_epoch_ms();
+    let mut start = mk_ev(
+        "planner",
+        "antigravity",
+        "wk_fold",
+        "14:32:00",
+        now.saturating_sub(5000),
+        AcpLiveEventKind::Start,
+    );
+    start.text = Some("spawning agy acp --stdio".into());
+    append_acp_live_event(&repo.dir, "fold_demo", &start);
+
+    let mut t1 = mk_ev(
+        "planner",
+        "antigravity",
+        "wk_fold",
+        "14:32:01",
+        now.saturating_sub(4000),
+        AcpLiveEventKind::Tool,
+    );
+    t1.tool_id = Some("tc_read".into());
+    t1.tool_name = Some("read_file".into());
+    t1.status = Some("completed".into());
+    t1.args = Some("path: .orbit/tasks/fold_demo/state.md".into());
+    t1.result = Some("2.1KB".into());
+    append_acp_live_event(&repo.dir, "fold_demo", &t1);
+
+    let mut t2 = mk_ev(
+        "planner",
+        "antigravity",
+        "wk_fold",
+        "14:32:02",
+        now.saturating_sub(3000),
+        AcpLiveEventKind::Tool,
+    );
+    t2.tool_id = Some("tc_shell".into());
+    t2.tool_name = Some("run_cmd".into());
+    t2.status = Some("running".into());
+    t2.args = Some("cmd: cargo test --offline".into());
+    append_acp_live_event(&repo.dir, "fold_demo", &t2);
+
+    let status = read_global_status(&repo.dir, true, false).unwrap();
+    let mut app = AppState::new(
+        repo.dir.clone(),
+        status,
+        Some("fold_demo".into()),
+        false,
+        false,
+        (120, 36),
+    );
+    app.reduce(key(KeyCode::Char('4')));
+    let screen = render_text(&app, 120, 36);
+    assert!(screen.contains("[TOOL] read_file"), "{screen}");
+    assert!(
+        screen.contains("path: .orbit/tasks/fold_demo/state.md"),
+        "{screen}"
+    );
+    assert!(screen.contains("2.1KB"), "{screen}");
+    assert!(screen.contains("[TOOL] run_cmd"), "{screen}");
+    assert!(screen.contains("cmd: cargo test --offline"), "{screen}");
+
+    // `t` folds all tool arguments/results.
+    app.reduce(key(KeyCode::Char('t')));
+    assert!(app.live.collapse_tool_details);
+    let folded = render_text(&app, 120, 36);
+    assert!(folded.contains("[TOOL] read_file"), "{folded}");
+    assert!(
+        !folded.contains("path: .orbit/tasks/fold_demo/state.md"),
+        "{folded}"
+    );
+    assert!(!folded.contains("cmd: cargo test --offline"), "{folded}");
+    app.reduce(key(KeyCode::Char('t')));
+    assert!(!app.live.collapse_tool_details);
+    let expanded = render_text(&app, 120, 36);
+    assert!(
+        expanded.contains("path: .orbit/tasks/fold_demo/state.md"),
+        "{expanded}"
+    );
+
+    // Enter/Space toggles the nearest individual tool block at the transcript cursor.
+    app.reduce(key(KeyCode::Enter));
+    assert!(
+        app.live.collapsed_tools.contains("tc_read"),
+        "{:?}",
+        app.live.collapsed_tools
+    );
+    let no_read_args = render_text(&app, 120, 36);
+    assert!(
+        !no_read_args.contains("path: .orbit/tasks/fold_demo/state.md"),
+        "{no_read_args}"
+    );
+    assert!(
+        no_read_args.contains("cmd: cargo test --offline"),
+        "{no_read_args}"
+    );
+    app.reduce(key(KeyCode::Char(' ')));
+    assert!(!app.live.collapsed_tools.contains("tc_read"));
+    assert!(render_text(&app, 120, 36).contains("path: .orbit/tasks/fold_demo/state.md"));
+
+    // Clicking a `[TOOL]` header line toggles that exact tool block.
+    let before = render_text(&app, 120, 36);
+    let row = before
+        .lines()
+        .position(|line| line.contains("[TOOL] run_cmd"))
+        .expect("run_cmd header row") as u16;
+    let ui = compute_layout(&app, Rect::new(0, 0, 120, 36));
+    let tr_area = ui.live_transcript_area.expect("transcript area");
+    app.reduce(click(tr_area.x + 5, row));
+    assert!(app.live.collapsed_tools.contains("tc_shell"));
+    let no_shell_args = render_text(&app, 120, 36);
+    assert!(
+        !no_shell_args.contains("cmd: cargo test --offline"),
+        "{no_shell_args}"
+    );
+    assert!(
+        no_shell_args.contains("path: .orbit/tasks/fold_demo/state.md"),
+        "{no_shell_args}"
+    );
+    let ui = compute_layout(&app, Rect::new(0, 0, 120, 36));
+    let tr_area = ui.live_transcript_area.expect("transcript area");
+    let row = render_text(&app, 120, 36)
+        .lines()
+        .position(|line| line.contains("[TOOL] run_cmd"))
+        .expect("run_cmd header row after collapse") as u16;
+    app.reduce(click(tr_area.x + 5, row));
+    assert!(!app.live.collapsed_tools.contains("tc_shell"));
+    assert!(render_text(&app, 120, 36).contains("cmd: cargo test --offline"));
+}
+
+fn seed_permission_live(
+    repo: &TempRepo,
+    task: &str,
+    ticket: &str,
+    tool_title: &str,
+) -> (String, String) {
+    let mut rw = JsonlDirStorage::open(&repo.dir, OpenMode::ReadWrite).unwrap();
+    let mut req = CreateTaskRequest::simple(task, "Permission Live test", "planner/p1");
+    req.workspace = repo.dir.display().to_string();
+    rw.create_task(req).unwrap();
+    // Unrelated pending card first: pressing `a` must open the exact ACP perm card_id.
+    let (_, other_card) = rw
+        .open_card(OpenCardRequest {
+            task_id: task.to_string(),
+            actor: "planner/p1".to_string(),
+            slice_id: None,
+            title: "Unrelated first card".to_string(),
+            prompt: "Should not be selected by Live [PERM] a".to_string(),
+            context_refs: Vec::new(),
+            kind: DecisionCardKind::Confirm {
+                default: Some(true),
+                confirm_label: Some("Yes".to_string()),
+                cancel_label: Some("No".to_string()),
+            },
+            timeout_at: None,
+            op_id: None,
+        })
+        .unwrap();
+    let (_, perm_card) = rw
+        .open_card(OpenCardRequest {
+            task_id: task.to_string(),
+            actor: "orbitd".to_string(),
+            slice_id: None,
+            title: format!("ACP permission (planner): {tool_title}"),
+            prompt: "Approve tool call?".to_string(),
+            context_refs: vec![format!("acp_permission:{ticket}")],
+            kind: DecisionCardKind::Select {
+                options: vec![
+                    CardOption {
+                        id: "allow_once".to_string(),
+                        label: "Allow once (allow_once)".to_string(),
+                        description: None,
+                    },
+                    CardOption {
+                        id: "reject_once".to_string(),
+                        label: "Reject (reject_once)".to_string(),
+                        description: None,
+                    },
+                    CardOption {
+                        id: "cancel".to_string(),
+                        label: "Cancel permission request".to_string(),
+                        description: None,
+                    },
+                ],
+                recommended: Some("allow_once".to_string()),
+                multi: false,
+            },
+            timeout_at: None,
+            op_id: None,
+        })
+        .unwrap();
+    drop(rw);
+    bind_role(
+        &repo.dir,
+        BindRoleRequest {
+            task_id: task.into(),
+            role: "planner".into(),
+            session_id: "planner/agy-acp".into(),
+            harness: Some("antigravity".into()),
+            transport: TransportKind::Acp,
+            handle: None,
+            acp_session_id: Some("sess_perm_live".into()),
+            cwd: Some(repo.dir.display().to_string()),
+            model: None,
+            thinking: None,
+            host: None,
+            pid: None,
+            replace: true,
+            liveness_override: None,
+        },
+        5.0,
+    )
+    .unwrap();
+    let now = now_epoch_ms();
+    let mut start = mk_ev(
+        "planner",
+        "antigravity",
+        ticket,
+        "14:35:00",
+        now.saturating_sub(5000),
+        AcpLiveEventKind::Start,
+    );
+    start.text = Some("spawning agy acp --stdio".into());
+    append_acp_live_event(&repo.dir, task, &start);
+    let mut perm = mk_ev(
+        "planner",
+        "antigravity",
+        ticket,
+        "14:35:02",
+        now.saturating_sub(3000),
+        AcpLiveEventKind::Perm,
+    );
+    perm.text = Some(tool_title.to_string());
+    perm.tool_name = Some(tool_title.to_string());
+    perm.status = Some("pending".into());
+    perm.card_id = Some(perm_card.id.clone());
+    append_acp_live_event(&repo.dir, task, &perm);
+    (perm_card.id, other_card.id)
+}
+
+#[test]
+fn live_inline_perm_quick_actions_a_y_and_n_use_exact_card_id() {
+    let repo = TempRepo::new("perm_y");
+    let (perm_card_id, _) = seed_permission_live(&repo, "perm_task", "wk_perm", "edit src/lib.rs");
+    let status = read_global_status(&repo.dir, true, false).unwrap();
+    let mut app = AppState::new(
+        repo.dir.clone(),
+        status,
+        Some("perm_task".into()),
+        false,
+        false,
+        (120, 36),
+    );
+    app.reduce(key(KeyCode::Char('4')));
+    let screen = render_text(&app, 120, 36);
+    assert!(screen.contains("[PERM] edit src/lib.rs"), "{screen}");
+    assert!(
+        screen.contains("a choose · y allow once · n cancel"),
+        "missing inline PERM quick-action hint: {screen}"
+    );
+
+    // `a` opens the AnswerCard modal for the exact pending acp_permission card.
+    app.reduce(key(KeyCode::Char('a')));
+    match &app.modal {
+        Some(ModalState::AnswerCard(cm)) => assert_eq!(cm.card.id, perm_card_id),
+        other => panic!("expected AnswerCard modal, got {other:?}"),
+    }
+    app.reduce(key(KeyCode::Esc));
+    assert!(app.modal.is_none());
+
+    // `y` submits the first allow_once option through existing CardAnswerAction flow.
+    let actions = app.reduce(key(KeyCode::Char('y')));
+    assert_eq!(actions.len(), 1, "{actions:?}");
+    let action = match &actions[0] {
+        AppAction::RunAnswerCard(a) => a.clone(),
+        other => panic!("expected RunAnswerCard, got {other:?}"),
+    };
+    assert_eq!(action.card_id, perm_card_id);
+    assert_eq!(action.status, CardStatus::Answered);
+    assert_eq!(action.value, json!("allow_once"));
+    let outcome = orbit_tui::v5_adapter::execute_answer_card(&repo.dir, &action);
+    assert!(outcome.ok, "{outcome:?}");
+    let ro = JsonlDirStorage::open(&repo.dir, OpenMode::ReadOnly).unwrap();
+    let stored = ro.get_task("perm_task").unwrap();
+    let stored_card = stored.cards.iter().find(|c| c.id == perm_card_id).unwrap();
+    assert_eq!(stored_card.status, CardStatus::Answered);
+    assert_eq!(
+        stored_card.response.as_ref().unwrap().value,
+        json!("allow_once")
+    );
+
+    // `n` submits cancel via a separate pending permission card.
+    let repo2 = TempRepo::new("perm_n");
+    let (perm_card_id2, _) =
+        seed_permission_live(&repo2, "perm_cancel", "wk_perm2", "run cargo test");
+    let status2 = read_global_status(&repo2.dir, true, false).unwrap();
+    let mut app2 = AppState::new(
+        repo2.dir.clone(),
+        status2,
+        Some("perm_cancel".into()),
+        false,
+        false,
+        (120, 36),
+    );
+    app2.reduce(key(KeyCode::Char('4')));
+    let actions = app2.reduce(key(KeyCode::Char('n')));
+    assert_eq!(actions.len(), 1, "{actions:?}");
+    let action2 = match &actions[0] {
+        AppAction::RunAnswerCard(a) => a.clone(),
+        other => panic!("expected RunAnswerCard, got {other:?}"),
+    };
+    assert_eq!(action2.card_id, perm_card_id2);
+    assert_eq!(action2.value, json!("cancel"));
+    let outcome2 = orbit_tui::v5_adapter::execute_answer_card(&repo2.dir, &action2);
+    assert!(outcome2.ok);
+    let ro2 = JsonlDirStorage::open(&repo2.dir, OpenMode::ReadOnly).unwrap();
+    let stored2 = ro2.get_task("perm_cancel").unwrap();
+    let card2 = stored2
+        .cards
+        .iter()
+        .find(|c| c.id == perm_card_id2)
+        .unwrap();
+    assert_eq!(card2.status, CardStatus::Answered);
+    assert_eq!(card2.response.as_ref().unwrap().value, json!("cancel"));
+}
+
+#[test]
+fn board_role_roster_row_click_jumps_to_live_with_selected_role() {
+    let repo = TempRepo::new("roster_jump");
+    let mut rw = JsonlDirStorage::open(&repo.dir, OpenMode::ReadWrite).unwrap();
+    let mut req = CreateTaskRequest::simple("jump_task", "Roster jump to Live", "planner/p1");
+    req.workspace = repo.dir.display().to_string();
+    rw.create_task(req).unwrap();
+    drop(rw);
+    for (role, session, harness, sid) in [
+        ("planner", "planner/agy-acp", "antigravity", "sess_p"),
+        ("executor", "executor/pi-acp", "pi", "sess_e"),
+    ] {
+        bind_role(
+            &repo.dir,
+            BindRoleRequest {
+                task_id: "jump_task".into(),
+                role: role.into(),
+                session_id: session.into(),
+                harness: Some(harness.into()),
+                transport: TransportKind::Acp,
+                handle: None,
+                acp_session_id: Some(sid.into()),
+                cwd: Some(repo.dir.display().to_string()),
+                model: None,
+                thinking: None,
+                host: None,
+                pid: None,
+                replace: true,
+                liveness_override: None,
+            },
+            5.0,
+        )
+        .unwrap();
+    }
+    let now = now_epoch_ms();
+    let mut ev = mk_ev(
+        "executor",
+        "pi",
+        "wk_exec",
+        "14:40:00",
+        now.saturating_sub(2000),
+        AcpLiveEventKind::Agent,
+    );
+    ev.text = Some("executor live transcript marker".into());
+    append_acp_live_event(&repo.dir, "jump_task", &ev);
+
+    let status = read_global_status(&repo.dir, true, false).unwrap();
+    let mut app = AppState::new(
+        repo.dir.clone(),
+        status,
+        Some("jump_task".into()),
+        false,
+        false,
+        (130, 40),
+    );
+    assert_eq!(app.active_mode, ViewMode::Board);
+    let ui = compute_layout(&app, Rect::new(0, 0, 130, 40));
+    assert!(
+        !ui.board_seat_rows.is_empty(),
+        "roster rows must be registered in UiLayout"
+    );
+    let (row_rect, role) = ui
+        .board_seat_rows
+        .iter()
+        .find(|(_, r)| r == "executor")
+        .cloned()
+        .expect("executor roster row rect");
+    assert_eq!(role, "executor");
+    app.reduce(click(row_rect.x + 4, row_rect.y));
+    assert_eq!(app.active_mode, ViewMode::Live);
+    assert_eq!(app.live.selected_role.as_deref(), Some("executor"));
+    let live_screen = render_text(&app, 130, 40);
+    assert!(
+        live_screen.contains("Transcript · executor (pi)"),
+        "{live_screen}"
+    );
+    assert!(
+        live_screen.contains("executor live transcript marker"),
+        "{live_screen}"
     );
 }

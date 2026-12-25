@@ -13,6 +13,9 @@ use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use orbit_core::v5::acp_events::{
+    AcpLiveEvent, AcpLiveEventKind, append_acp_live_event, now_epoch_ms,
+};
 use serde_json::Value;
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
@@ -793,4 +796,180 @@ fn acp_models_config_and_bind_model_thinking_round_trip() {
     ));
     assert_eq!(cleared["effective"]["model"], "mock-pro");
     assert_eq!(cleared["effective"]["thinking"], "high");
+}
+
+#[test]
+fn orbit_acp_logs_prints_coalesced_events_json_and_acp_log_fallback() {
+    let area = TempArea::new("acp-logs");
+    let now = now_epoch_ms();
+    let mut events: Vec<AcpLiveEvent> = Vec::new();
+    let mk = |ticket: &str, kind: AcpLiveEventKind| AcpLiveEvent {
+        ts: "14:32:00".into(),
+        epoch_ms: now,
+        role: "planner".into(),
+        harness: Some("antigravity".into()),
+        ticket_id: ticket.into(),
+        session_id: Some("planner/agy-acp".into()),
+        acp_session_id: Some("sess_planner".into()),
+        kind,
+        text: None,
+        tool_id: None,
+        tool_name: None,
+        status: None,
+        args: None,
+        result: None,
+        card_id: None,
+    };
+    let mut ev = mk("wk_live_1", AcpLiveEventKind::Start);
+    ev.text = Some("spawning agy acp --stdio".into());
+    events.push(ev);
+    let mut ev = mk("wk_live_1", AcpLiveEventKind::Thought);
+    ev.text = Some("analyzing ".into());
+    events.push(ev);
+    let mut ev = mk("wk_live_1", AcpLiveEventKind::Thought);
+    ev.text = Some("stage state".into());
+    events.push(ev);
+    let mut ev = mk("wk_live_1", AcpLiveEventKind::Tool);
+    ev.tool_id = Some("tc_read".into());
+    ev.tool_name = Some("read_file".into());
+    ev.status = Some("running".into());
+    ev.args = Some("path: state.md".into());
+    events.push(ev);
+    let mut ev = mk("wk_live_1", AcpLiveEventKind::Tool);
+    ev.tool_id = Some("tc_read".into());
+    ev.tool_name = Some("read_file".into());
+    ev.status = Some("completed".into());
+    ev.args = Some("path: state.md".into());
+    ev.result = Some("2.1KB".into());
+    events.push(ev);
+    let mut ev = mk("wk_live_1", AcpLiveEventKind::Agent);
+    ev.text = Some("Phase ".into());
+    events.push(ev);
+    let mut ev = mk("wk_live_1", AcpLiveEventKind::Agent);
+    ev.text = Some("B done".into());
+    events.push(ev);
+    let mut ev = mk("wk_live_1", AcpLiveEventKind::End);
+    ev.text = Some("end_turn".into());
+    events.push(ev);
+    for ev in &events {
+        append_acp_live_event(area.root(), "log_task", ev);
+    }
+
+    let text_out = orbit_root(
+        &area,
+        &[
+            "acp", "logs", "--task", "log_task", "--role", "planner", "--format", "text",
+        ],
+    );
+    assert_exit(&text_out, 0);
+    let txt = String::from_utf8_lossy(&text_out.stdout);
+    assert!(txt.contains("analyzing stage state"), "{txt}");
+    assert!(txt.contains("[TOOL] read_file  completed"), "{txt}");
+    assert!(txt.contains("path: state.md"), "{txt}");
+    assert!(txt.contains("2.1KB"), "{txt}");
+    assert!(txt.contains("Phase B done"), "{txt}");
+    assert!(txt.contains("[END] end_turn"), "{txt}");
+
+    let ticket_out = orbit_root(
+        &area,
+        &[
+            "acp",
+            "logs",
+            "--task",
+            "log_task",
+            "--ticket",
+            "wk_live_1",
+            "--format",
+            "text",
+        ],
+    );
+    assert_exit(&ticket_out, 0);
+    assert!(String::from_utf8_lossy(&ticket_out.stdout).contains("Phase B done"));
+
+    let json_out = orbit_root(
+        &area,
+        &[
+            "acp", "logs", "--task", "log_task", "--role", "planner", "--format", "json",
+        ],
+    );
+    assert_exit(&json_out, 0);
+    let blocks = stdout_json(&json_out);
+    let arr = blocks.as_array().expect("JSON array of coalesced blocks");
+    let thought = arr
+        .iter()
+        .find(|b| b["kind"] == "thought")
+        .expect("coalesced thought block");
+    assert_eq!(thought["text"], "analyzing stage state");
+    let tool = arr
+        .iter()
+        .find(|b| b["kind"] == "tool")
+        .expect("coalesced tool block");
+    assert_eq!(tool["tool_name"], "read_file");
+    assert_eq!(tool["status"], "completed");
+    assert_eq!(tool["args"], "path: state.md");
+    assert_eq!(tool["result"], "2.1KB");
+    let agent = arr
+        .iter()
+        .find(|b| b["kind"] == "agent")
+        .expect("coalesced agent block");
+    assert_eq!(agent["text"], "Phase B done");
+
+    // Legacy acp.log fallback when a run has no acp_events.jsonl.
+    let log_dir = area.root().join(".orbit/tasks/log_fallback/runs/wk_log_1");
+    fs::create_dir_all(&log_dir).unwrap();
+    fs::write(
+        log_dir.join("acp.log"),
+        "2026-01-01T00:00:00Z [START] spawning agy\n2026-01-01T00:00:01Z [AGENT] fallback transcript line\n",
+    )
+    .unwrap();
+    let fb = orbit_root(
+        &area,
+        &[
+            "acp",
+            "logs",
+            "--task",
+            "log_fallback",
+            "--role",
+            "planner",
+            "--format",
+            "text",
+        ],
+    );
+    assert_exit(&fb, 0);
+    let fb_txt = String::from_utf8_lossy(&fb.stdout);
+    assert!(fb_txt.contains("fallback transcript line"), "{fb_txt}");
+
+    // --follow tails appended structured events and flushes initial output.
+    let mut follow = Command::new(orbit_bin());
+    follow
+        .arg("--root")
+        .arg(area.root())
+        .args([
+            "acp", "logs", "--task", "log_task", "--role", "planner", "--follow", "--format",
+            "text",
+        ])
+        .env("HOME", &area.home)
+        .env("ORBIT_HOME", &area.home)
+        .env("ORBIT_CONFIG_DIR", &area.config_dir)
+        .env("ORBIT_TRUST_FILE", &area.trust_file)
+        .env("ORBIT_CACHE_DIR", &area.cache)
+        .env("ORBIT_COORD_SCRIPT", area.base.join("missing-coord.py"))
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .env_remove("ORBIT_TARGET_ROOT")
+        .env_remove("ORBIT_REPO_DIR")
+        .env_remove("ORBIT_TMUX_BIN")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let child = follow.spawn().expect("spawn orbit acp logs --follow");
+    std::thread::sleep(std::time::Duration::from_millis(450));
+    let mut tail = mk("wk_live_1", AcpLiveEventKind::Agent);
+    tail.text = Some("FOLLOW_TAIL_UPDATE".into());
+    append_acp_live_event(area.root(), "log_task", &tail);
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    let mut child = child;
+    let _ = child.kill();
+    let output = child.wait_with_output().expect("wait follow output");
+    let follow_txt = String::from_utf8_lossy(&output.stdout);
+    assert!(follow_txt.contains("Phase B done"), "{follow_txt}");
+    assert!(follow_txt.contains("FOLLOW_TAIL_UPDATE"), "{follow_txt}");
 }
