@@ -595,24 +595,12 @@ impl LiveState {
     pub fn step_nav(&mut self, delta: isize) {
         let rows = self.build_nav_rows();
         if rows.is_empty() {
+            self.nav_cursor = 0;
             return;
         }
         let cur = self.nav_cursor.min(rows.len() - 1);
         let next = (cur as isize + delta).clamp(0, rows.len() as isize - 1) as usize;
         self.nav_cursor = next;
-        match &rows[next].target {
-            LiveNavTarget::Seat {
-                task_id,
-                role,
-                seat_key,
-            } => {
-                self.select_seat(task_id, role, seat_key);
-            }
-            LiveNavTarget::Task { task_id } => {
-                self.select_task_merged(task_id);
-            }
-            LiveNavTarget::Role { .. } => {}
-        }
     }
 
     pub fn step_role(&mut self, delta: isize) {
@@ -976,7 +964,12 @@ impl LiveState {
         if let Some(tid) = self.selected_task_id.clone() {
             self.sync_merged_stream(root, &tid);
         }
-        self.sync_nav_cursor_to_selection();
+        if self.focus != LiveFocus::Roles {
+            self.sync_nav_cursor_to_selection();
+        } else {
+            let max_idx = self.build_nav_rows().len().saturating_sub(1);
+            self.nav_cursor = self.nav_cursor.min(max_idx);
+        }
     }
 
     pub fn sync_selected_stream(&mut self) {
@@ -1221,15 +1214,12 @@ impl LiveState {
                 .unwrap_or_else(|| format!("tool_{block_idx}"));
             let tool_collapsed =
                 self.collapse_tool_details ^ self.collapsed_tools.contains(&tool_key);
-            let thought_key = format!("thought_{block_idx}");
-            let thought_expanded = self.collapsed_tools.contains(&thought_key);
 
             let is_compact_block = matches!(
                 block.kind,
                 AcpLiveEventKind::Start | AcpLiveEventKind::Attach | AcpLiveEventKind::Config
             ) || is_auto_perm
-                || (block.kind == AcpLiveEventKind::Tool && tool_collapsed)
-                || (block.kind == AcpLiveEventKind::Thought && !thought_expanded);
+                || (block.kind == AcpLiveEventKind::Tool && tool_collapsed);
 
             // In Merged mode, show the role/seat header once per contiguous seat run
             // with a colored left stripe (`▎`) to visually separate roles cleanly.
@@ -1307,65 +1297,35 @@ impl LiveState {
                     last_was_compact = true;
                 }
                 AcpLiveEventKind::Thought => {
+                    // `[THOUGHT]` visibility is controlled solely by `v` / `live_show_thoughts`
+                    // (no per-block mouse or keyboard fold/unfold).
                     let clean_lines = trim_block_lines(wrap_block_text(&block.text, body_wrap_w));
-                    let first_line = block
-                        .text
-                        .lines()
-                        .map(str::trim)
-                        .find(|l| !l.is_empty())
-                        .unwrap_or("");
-                    let multi_line = clean_lines.len() > 1;
-                    let preview = if multi_line && !first_line.is_empty() {
-                        format!("{first_line}{}", if ascii { "..." } else { "…" })
-                    } else {
-                        first_line.to_string()
-                    };
                     let thought_style = Style::default()
                         .fg(theme.muted)
                         .bg(bg)
                         .add_modifier(Modifier::ITALIC);
                     let mut hdr_spans = prefix_spans(true);
-                    let glyph = if thought_expanded {
-                        sym.fold_open
-                    } else {
-                        sym.fold_closed
-                    };
-                    hdr_spans.push(Span::styled(format!("{glyph} [THOUGHT]"), thought_style));
-                    if !thought_expanded && !preview.is_empty() {
-                        hdr_spans.push(Span::styled(" ", Style::default().bg(bg)));
-                        hdr_spans.push(Span::styled(
-                            truncate_display(&preview, width.saturating_sub(26), ascii),
-                            thought_style,
-                        ));
-                    }
+                    hdr_spans.push(Span::styled("[THOUGHT]", thought_style));
                     push_raw(
                         &mut out,
                         &mut tool_meta,
                         &mut last_was_blank,
                         apply_search_highlight_line(&Line::from(hdr_spans), search_query, theme),
-                        Some(thought_key.clone()),
+                        None,
                     );
-                    if thought_expanded {
-                        for wrapped in clean_lines {
-                            let mut bspans = prefix_spans(false);
-                            bspans.push(Span::styled(wrapped, thought_style));
-                            push_raw(
-                                &mut out,
-                                &mut tool_meta,
-                                &mut last_was_blank,
-                                apply_search_highlight_line(
-                                    &Line::from(bspans),
-                                    search_query,
-                                    theme,
-                                ),
-                                None,
-                            );
-                        }
-                        push_blank(&mut out, &mut tool_meta, &mut last_was_blank);
-                        last_was_compact = false;
-                    } else {
-                        last_was_compact = true;
+                    for wrapped in clean_lines {
+                        let mut bspans = prefix_spans(false);
+                        bspans.push(Span::styled(wrapped, thought_style));
+                        push_raw(
+                            &mut out,
+                            &mut tool_meta,
+                            &mut last_was_blank,
+                            apply_search_highlight_line(&Line::from(bspans), search_query, theme),
+                            None,
+                        );
                     }
+                    push_blank(&mut out, &mut tool_meta, &mut last_was_blank);
+                    last_was_compact = false;
                 }
                 AcpLiveEventKind::Tool => {
                     let raw_name = block.tool_name.as_deref().unwrap_or("tool");
@@ -1507,14 +1467,45 @@ impl LiveState {
                 }
                 AcpLiveEventKind::Agent | AcpLiveEventKind::Plan => {
                     let is_plan = block.kind == AcpLiveEventKind::Plan;
-                    let (tag_str, tag_color, body_color) = if is_plan {
-                        ("[PLAN]", theme.warning, theme.warning)
+                    let (tag_str, tag_color) = if is_plan {
+                        ("[PLAN]", theme.warning)
                     } else {
-                        ("[AGENT]", theme.accent, theme.fg)
+                        ("[AGENT]", theme.accent)
                     };
                     let block_key = format!("block_{block_idx}");
-                    let wrapped_all = trim_block_lines(wrap_block_text(&block.text, body_wrap_w));
-                    let needs_trunc = wrapped_all.len() > LONG_OUTPUT_PREVIEW_LINES;
+
+                    // Render `[AGENT]` Markdown cleanly (bold, inline code, links, lists, tables,
+                    // syntax-highlighted code blocks) via Orbit's shared Markdown engine!
+                    let styled_body_lines: Vec<Vec<Span<'static>>> = if !is_plan {
+                        let md = crate::markdown::render_markdown_cached(
+                            block.text.trim(),
+                            body_wrap_w,
+                            true,
+                            theme,
+                            ascii,
+                            crate::highlight::is_ready(),
+                        );
+                        let mut wrapped_md: Vec<Vec<Span<'static>>> = Vec::new();
+                        for line in md.lines {
+                            for chunk in crate::views::wrap_styled_spans(&line.spans, body_wrap_w) {
+                                wrapped_md.push(
+                                    chunk
+                                        .into_iter()
+                                        .map(|s| Span::styled(s.content, s.style.bg(bg)))
+                                        .collect(),
+                                );
+                            }
+                        }
+                        trim_styled_lines(wrapped_md)
+                    } else {
+                        let body_style = Style::default().fg(theme.warning).bg(bg);
+                        trim_block_lines(wrap_block_text(&block.text, body_wrap_w))
+                            .into_iter()
+                            .map(|l| vec![Span::styled(l, body_style)])
+                            .collect()
+                    };
+
+                    let needs_trunc = styled_body_lines.len() > LONG_OUTPUT_PREVIEW_LINES;
                     let expanded = !needs_trunc || self.collapsed_tools.contains(&block_key);
 
                     let mut hdr_spans = prefix_spans(true);
@@ -1547,14 +1538,13 @@ impl LiveState {
                     );
 
                     let visible_count = if expanded {
-                        wrapped_all.len()
+                        styled_body_lines.len()
                     } else {
                         LONG_OUTPUT_PREVIEW_LINES
                     };
-                    let body_style = Style::default().fg(body_color).bg(bg);
-                    for wrapped in wrapped_all.iter().take(visible_count) {
+                    for body_spans in styled_body_lines.iter().take(visible_count) {
                         let mut bspans = prefix_spans(false);
-                        bspans.push(Span::styled(wrapped.clone(), body_style));
+                        bspans.extend(body_spans.iter().cloned());
                         push_raw(
                             &mut out,
                             &mut tool_meta,
@@ -1564,7 +1554,7 @@ impl LiveState {
                         );
                     }
                     if needs_trunc && !expanded {
-                        let hidden_n = wrapped_all.len() - LONG_OUTPUT_PREVIEW_LINES;
+                        let hidden_n = styled_body_lines.len() - LONG_OUTPUT_PREVIEW_LINES;
                         let ellipsis = if ascii { "..." } else { "…" };
                         let mut more_spans = prefix_spans(false);
                         more_spans.push(Span::styled(
@@ -1964,11 +1954,21 @@ pub fn render(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
             } else {
                 let w = inner.width as usize;
                 let vp = inner.height as usize;
-                let start = state.live.nav_scroll.min(nav_rows.len().saturating_sub(vp));
+                let cursor = state.live.nav_cursor.min(nav_rows.len().saturating_sub(1));
+                let start = if vp == 0 || nav_rows.len() <= vp {
+                    0
+                } else if cursor < state.live.nav_scroll {
+                    cursor
+                } else if cursor >= state.live.nav_scroll + vp {
+                    cursor + 1 - vp
+                } else {
+                    state.live.nav_scroll.min(nav_rows.len().saturating_sub(vp))
+                };
                 for (abs_idx, row) in nav_rows.iter().enumerate().skip(start).take(vp) {
-                    let is_selected = is_nav_row_selected(&state.live, &row.target)
-                        || (focused && abs_idx == state.live.nav_cursor);
-                    let row_bg = if is_selected {
+                    let is_cursor = focused && abs_idx == cursor;
+                    let is_active_sel = is_nav_row_selected(&state.live, &row.target);
+                    let highlighted = if focused { is_cursor } else { is_active_sel };
+                    let row_bg = if highlighted {
                         theme.selected_bg
                     } else {
                         theme.panel_bg
@@ -1981,18 +1981,21 @@ pub fn render(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
                         (sym.dot_off, theme.muted)
                     };
                     let indent_str = "  ".repeat(row.indent);
-                    let fg = if is_selected {
+                    let fg = if highlighted {
                         theme.selected_fg
+                    } else if is_active_sel {
+                        theme.accent
                     } else if row.indent == 0 || row.active {
                         theme.fg
                     } else {
                         theme.muted
                     };
                     let mut text_style = Style::default().fg(fg).bg(row_bg);
-                    if row.indent == 0 || is_selected {
+                    if row.indent == 0 || highlighted || is_active_sel {
                         text_style = text_style.add_modifier(Modifier::BOLD);
                     }
-                    let prefix = format!(" {indent_str}{dot} ");
+                    let lead = if is_cursor { sym.cursor } else { " " };
+                    let prefix = format!("{lead}{indent_str}{dot} ");
                     let suffix = row
                         .count_badge
                         .as_deref()
@@ -2274,6 +2277,20 @@ fn trim_block_lines(mut lines: Vec<String>) -> Vec<String> {
     }
     if lines.is_empty() {
         lines.push(String::new());
+    }
+    lines
+}
+
+fn trim_styled_lines(mut lines: Vec<Vec<Span<'static>>>) -> Vec<Vec<Span<'static>>> {
+    let is_blank = |line: &Vec<Span<'static>>| line.iter().all(|s| s.content.trim().is_empty());
+    while lines.first().is_some_and(is_blank) {
+        lines.remove(0);
+    }
+    while lines.last().is_some_and(is_blank) {
+        lines.pop();
+    }
+    if lines.is_empty() {
+        lines.push(Vec::new());
     }
     lines
 }

@@ -3633,6 +3633,14 @@ impl AppState {
                                 } else {
                                     self.files.tree_cursor = 0;
                                 }
+                            } else if self.active_mode == ViewMode::Live {
+                                if self.live.focus == LiveFocus::Roles {
+                                    self.live.nav_cursor = 0;
+                                    self.live.nav_scroll = 0;
+                                } else {
+                                    self.live.follow = false;
+                                    self.live.scroll = 0;
+                                }
                             } else {
                                 self.main_scroll = 0;
                             }
@@ -3655,8 +3663,13 @@ impl AppState {
                 match self.focus {
                     FocusPane::Main => {
                         if self.active_mode == ViewMode::Live {
-                            self.sync_live_viewport_scroll();
-                            self.live.jump_to_bottom();
+                            if self.live.focus == LiveFocus::Roles {
+                                let len = self.live.build_nav_rows().len();
+                                self.live.nav_cursor = len.saturating_sub(1);
+                            } else {
+                                self.sync_live_viewport_scroll();
+                                self.live.jump_to_bottom();
+                            }
                         } else {
                             self.main_scroll =
                                 self.doc_content.lines().count().min(u16::MAX as usize) as u16;
@@ -3673,7 +3686,24 @@ impl AppState {
                 }
                 Vec::new()
             }
-            KeyCode::Enter | KeyCode::Char(' ')
+            KeyCode::Enter
+                if self.active_mode == ViewMode::Live
+                    && self.focus == FocusPane::Main
+                    && self.live.focus == LiveFocus::Roles =>
+            {
+                let rows = self.live.build_nav_rows();
+                if let Some(row) = rows.get(self.live.nav_cursor) {
+                    let target = row.target.clone();
+                    if let crate::views::live::LiveNavTarget::Task { ref task_id } = target {
+                        self.live.collapsed_tasks.remove(task_id);
+                    }
+                    self.live.activate_nav_target(&target);
+                    self.refresh_live_state();
+                    self.sync_live_viewport_scroll();
+                }
+                Vec::new()
+            }
+            KeyCode::Char(' ')
                 if self.active_mode == ViewMode::Live
                     && self.focus == FocusPane::Main
                     && self.live.focus == LiveFocus::Roles =>
@@ -3727,6 +3757,22 @@ impl AppState {
                         self.files.focus_code = true;
                     }
                 }
+                Vec::new()
+            }
+            KeyCode::Left
+                if self.focus == FocusPane::Main
+                    && self.active_mode == ViewMode::Live
+                    && self.live.sidebar_visible =>
+            {
+                self.live.focus = LiveFocus::Roles;
+                Vec::new()
+            }
+            KeyCode::Right
+                if self.focus == FocusPane::Main
+                    && self.active_mode == ViewMode::Live
+                    && self.live.sidebar_visible =>
+            {
+                self.live.focus = LiveFocus::Transcript;
                 Vec::new()
             }
             KeyCode::Left

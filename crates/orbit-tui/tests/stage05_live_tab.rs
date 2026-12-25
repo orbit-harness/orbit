@@ -1336,7 +1336,10 @@ fn live_merged_visual_hierarchy_long_output_truncation_and_pretty_json_tools() {
         now.saturating_sub(2000),
         AcpLiveEventKind::Agent,
     );
-    long_agent.text = Some("Line 1\nLine 2\nLine 3\nLine 4 hidden\nLine 5 hidden\n\n".into());
+    long_agent.text = Some(
+        "**Bold summary** with `code` and [README](file:///tmp/README.md)\n\n- Line 2 item\n- Line 3 item\n- Line 4 hidden\n- Line 5 hidden\n\n"
+            .into(),
+    );
     append_acp_live_event(&repo.dir, "hier_task", &long_agent);
 
     let status = read_global_status(&repo.dir, true, false).unwrap();
@@ -1351,20 +1354,56 @@ fn live_merged_visual_hierarchy_long_output_truncation_and_pretty_json_tools() {
     app.reduce(key(KeyCode::Char('2')));
     app.reduce(key(KeyCode::Char('m')));
     let merged = render_text(&app, 120, 36);
-    // Colored role left bar `▎`, quiet workspace_auto perm, collapsed thought preview,
-    // and >3-line agent output truncated with expandable prompt!
-    assert!(merged.contains("▎ "), "{merged}");
+    // Colored role left bar `▎`, quiet workspace_auto perm, `[THOUGHT]` shown cleanly without
+    // per-block fold arrows (controlled solely by `v`), and `[AGENT]` rendered as Markdown (no raw `**`)
+    // truncated to 3 lines with expandable prompt!
+    assert!(merged.contains(" ▎ "), "{merged}");
     assert!(merged.contains("auto-approved File README.md"), "{merged}");
-    assert!(merged.contains("▸ [THOUGHT] Thought line 1"), "{merged}");
-    assert!(!merged.contains("Thought line 2"), "{merged}");
-    assert!(merged.contains("Line 3"), "{merged}");
+    assert!(merged.contains("[THOUGHT]"), "{merged}");
+    assert!(merged.contains("Thought line 1"), "{merged}");
+    assert!(merged.contains("Thought line 2"), "{merged}");
+    assert!(!merged.contains("▸ [THOUGHT]"), "{merged}");
+    assert!(merged.contains("Bold summary"), "{merged}");
+    assert!(
+        !merged.contains("**Bold summary**"),
+        "raw markdown stars should be rendered: {merged}"
+    );
     assert!(!merged.contains("Line 4 hidden"), "{merged}");
-    assert!(merged.contains("+2 more lines"), "{merged}");
+    assert!(merged.contains("more lines"), "{merged}");
 
-    // Click the `+2 more lines` row -> expands full agent output!
-    let more_row = merged
+    // Clicking `[THOUGHT]` does NOT fold it; only `v` hides `[THOUGHT]`!
+    let th_row = merged
         .lines()
-        .position(|l| l.contains("+2 more lines"))
+        .position(|l| l.contains("[THOUGHT]"))
+        .expect("thought row") as u16;
+    let ui = compute_layout(&app, Rect::new(0, 0, 120, 36));
+    let tr = ui.live_transcript_area.expect("tr");
+    app.reduce(click(tr.x + 6, th_row));
+    assert!(render_text(&app, 120, 36).contains("Thought line 2"));
+    app.reduce(key(KeyCode::Char('v')));
+    let hidden_th = render_text(&app, 120, 36);
+    assert!(!hidden_th.contains("Thought line 1"), "{hidden_th}");
+    assert!(!hidden_th.contains("Thought line 2"), "{hidden_th}");
+    assert!(hidden_th.contains("[thoughts:off]"), "{hidden_th}");
+    app.reduce(key(KeyCode::Char('v')));
+
+    // Left sidebar ↑/↓ moves cursor only (matching Board Rail), Enter activates selection!
+    app.reduce(key(KeyCode::Left));
+    assert_eq!(app.live.focus, orbit_tui::views::live::LiveFocus::Roles);
+    let mode_before = app.live.view_mode;
+    let cur_before = app.live.nav_cursor;
+    app.reduce(key(KeyCode::Down));
+    assert_eq!(app.live.nav_cursor, cur_before + 1);
+    assert_eq!(
+        app.live.view_mode, mode_before,
+        "up/down in left sidebar must move cursor only like Board Rail"
+    );
+
+    // Click the `more lines` row -> expands full agent output!
+    let merged_now = render_text(&app, 120, 36);
+    let more_row = merged_now
+        .lines()
+        .position(|l| l.contains("more lines"))
         .expect("expand row") as u16;
     let ui = compute_layout(&app, Rect::new(0, 0, 120, 36));
     let tr = ui.live_transcript_area.expect("tr");
