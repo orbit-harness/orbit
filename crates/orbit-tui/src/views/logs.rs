@@ -52,4 +52,9 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect) {
             .block(block),
         area,
     );
+    if let Some(hit) = crate::layout::ScrollbarHit::from_inner(crate::layout::inner_rect(area)) {
+        crate::views::render_scrollbar_track(
+            frame, hit.track, state, total, inner_h, start, focused,
+        );
+    }
 }

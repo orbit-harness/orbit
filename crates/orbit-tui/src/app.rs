@@ -13,12 +13,17 @@ use orbit_core::v5::schema::{
 };
 use orbit_core::v5::sessions::SessionRecord;
 use ratatui::crossterm::event::{
-    KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind,
+    KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
+use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use serde_json::Value;
+use unicode_width::UnicodeWidthStr;
 
 use crate::graphics::GraphicsProtocol;
-use crate::layout::Divider;
+use crate::layout::{
+    Divider, LOGS_LIMITS, RAIL_LIMITS, UiLayout, compute_layout, inner_rect, rect_contains,
+    scrollbar_click_to_offset,
+};
 use crate::theme::{Theme, ThemeKind};
 use crate::v5_adapter::{
     CardAnswerAction, ToggleModeAction, UnbindSeatAction, WakeRoleAction, compute_watch_signature,
@@ -44,6 +49,16 @@ pub enum ViewMode {
 pub enum FocusPane {
     Rail,
     Main,
+    Logs,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScrollbarPane {
+    Rail,
+    Board,
+    FilesTree,
+    FilesCode,
+    Diff,
     Logs,
 }
 
@@ -402,6 +417,7 @@ pub struct AppState {
     pub rail_cursor: usize,
     pub rail_divider: Divider,
     pub logs_divider: Divider,
+    pub dragging_scrollbar: Option<ScrollbarPane>,
     pub show_closed: bool,
     pub show_claims: bool,
     pub expanded_tasks: HashSet<String>,
@@ -463,6 +479,7 @@ impl AppState {
             rail_cursor: 0,
             rail_divider: Divider::default(),
             logs_divider: Divider::default(),
+            dragging_scrollbar: None,
             show_closed: false,
             show_claims: false,
             expanded_tasks: HashSet::new(),
@@ -1134,12 +1151,7 @@ impl AppState {
             }
             AppEvent::Mouse(m) => {
                 self.dirty = true;
-                match m.kind {
-                    MouseEventKind::ScrollDown => self.scroll_focused(3),
-                    MouseEventKind::ScrollUp => self.scroll_focused(-3),
-                    _ => {}
-                }
-                Vec::new()
+                self.handle_mouse(m)
             }
             AppEvent::Key(key) => {
                 if key.kind == KeyEventKind::Release {
@@ -1181,69 +1193,87 @@ impl AppState {
 
     fn scroll_focused(&mut self, delta: isize) {
         match self.focus {
-            FocusPane::Rail => self.move_rail_cursor(if delta >= 0 { 1 } else { -1 }),
+            FocusPane::Rail => self.scroll_rail_by(delta),
             FocusPane::Main => match self.active_mode {
-                ViewMode::Board => {
-                    if delta >= 0 {
-                        self.main_scroll = self.main_scroll.saturating_add(delta as u16);
-                    } else {
-                        self.main_scroll = self.main_scroll.saturating_sub((-delta) as u16);
-                    }
-                }
+                ViewMode::Board => self.scroll_board_by(delta),
                 ViewMode::Files => {
                     if self.files.focus_code {
-                        let total = self.files.open_content.lines().count();
-                        if total > 0 {
-                            let next = if delta >= 0 {
-                                (self.files.code_cursor + delta as usize).min(total - 1)
-                            } else {
-                                self.files.code_cursor.saturating_sub((-delta) as usize)
-                            };
-                            self.files.code_cursor = next;
-                            if next < self.files.code_scroll {
-                                self.files.code_scroll = next;
-                            } else if next >= self.files.code_scroll + 20 {
-                                self.files.code_scroll = next.saturating_sub(15);
-                            }
-                        }
-                    } else if !self.files.entries.is_empty() {
-                        let max_idx = self.files.entries.len() - 1;
-                        self.files.tree_cursor = if delta >= 0 {
-                            (self.files.tree_cursor + delta as usize).min(max_idx)
-                        } else {
-                            self.files.tree_cursor.saturating_sub((-delta) as usize)
-                        };
+                        self.scroll_files_code_by(delta);
+                    } else {
+                        self.scroll_files_tree_by(delta);
                     }
                 }
-                ViewMode::Diff => {
-                    let total = self.diff.rows.len();
-                    if total > 0 {
-                        let next = if delta >= 0 {
-                            (self.diff.cursor + delta as usize).min(total - 1)
-                        } else {
-                            self.diff.cursor.saturating_sub((-delta) as usize)
-                        };
-                        self.diff.cursor = next;
-                        if next < self.diff.scroll {
-                            self.diff.scroll = next;
-                        } else if next >= self.diff.scroll + 20 {
-                            self.diff.scroll = next.saturating_sub(15);
-                        }
-                    }
-                }
+                ViewMode::Diff => self.scroll_diff_by(delta),
             },
-            FocusPane::Logs => {
-                if delta >= 0 {
-                    let max_idx = self.logs.lines.len().saturating_sub(1);
-                    self.logs.scroll = (self.logs.scroll + delta as usize).min(max_idx);
-                    if self.logs.scroll >= max_idx {
-                        self.logs.follow = true;
-                    }
-                } else {
-                    self.logs.follow = false;
-                    self.logs.scroll = self.logs.scroll.saturating_sub((-delta) as usize);
-                }
+            FocusPane::Logs => self.scroll_logs_by(delta),
+        }
+    }
+
+    fn scroll_rail_by(&mut self, delta: isize) {
+        self.move_rail_cursor(if delta >= 0 { 1 } else { -1 });
+    }
+
+    fn scroll_board_by(&mut self, delta: isize) {
+        if delta >= 0 {
+            self.main_scroll = self.main_scroll.saturating_add(delta as u16);
+        } else {
+            self.main_scroll = self.main_scroll.saturating_sub((-delta) as u16);
+        }
+    }
+
+    fn scroll_files_tree_by(&mut self, delta: isize) {
+        if self.files.tree_rows.is_empty() && !self.files.entries.is_empty() {
+            self.files.rebuild_tree_rows();
+        }
+        self.files.move_tree_cursor(delta);
+    }
+
+    fn scroll_files_code_by(&mut self, delta: isize) {
+        let total = self.files.open_content.lines().count();
+        if total == 0 {
+            return;
+        }
+        let next = if delta >= 0 {
+            (self.files.code_cursor + delta as usize).min(total - 1)
+        } else {
+            self.files.code_cursor.saturating_sub((-delta) as usize)
+        };
+        self.files.code_cursor = next;
+        if next < self.files.code_scroll {
+            self.files.code_scroll = next;
+        } else if next >= self.files.code_scroll + 20 {
+            self.files.code_scroll = next.saturating_sub(15);
+        }
+    }
+
+    fn scroll_diff_by(&mut self, delta: isize) {
+        let total = self.diff.rows.len();
+        if total == 0 {
+            return;
+        }
+        let next = if delta >= 0 {
+            (self.diff.cursor + delta as usize).min(total - 1)
+        } else {
+            self.diff.cursor.saturating_sub((-delta) as usize)
+        };
+        self.diff.cursor = next;
+        if next < self.diff.scroll {
+            self.diff.scroll = next;
+        } else if next >= self.diff.scroll + 20 {
+            self.diff.scroll = next.saturating_sub(15);
+        }
+    }
+
+    fn scroll_logs_by(&mut self, delta: isize) {
+        if delta >= 0 {
+            let max_idx = self.logs.lines.len().saturating_sub(1);
+            self.logs.scroll = (self.logs.scroll + delta as usize).min(max_idx);
+            if self.logs.scroll >= max_idx {
+                self.logs.follow = true;
             }
+        } else {
+            self.logs.follow = false;
+            self.logs.scroll = self.logs.scroll.saturating_sub((-delta) as usize);
         }
     }
 
@@ -1255,6 +1285,711 @@ impl AppState {
             self.main_h_scroll = self.main_h_scroll.saturating_add(delta as u16);
         } else {
             self.main_h_scroll = self.main_h_scroll.saturating_sub((-delta) as u16);
+        }
+    }
+
+    fn handle_mouse(&mut self, m: MouseEvent) -> Vec<AppAction> {
+        let area = Rect::new(0, 0, self.terminal_size.0, self.terminal_size.1);
+        let ui = compute_layout(self, area);
+        match m.kind {
+            MouseEventKind::ScrollDown => self.handle_mouse_wheel(m, &ui, 3),
+            MouseEventKind::ScrollUp => self.handle_mouse_wheel(m, &ui, -3),
+            MouseEventKind::ScrollLeft => {
+                self.handle_mouse_horizontal_wheel(m.column, m.row, &ui, -4)
+            }
+            MouseEventKind::ScrollRight => {
+                self.handle_mouse_horizontal_wheel(m.column, m.row, &ui, 4)
+            }
+            MouseEventKind::Down(MouseButton::Left) => self.handle_left_down(m, &ui),
+            MouseEventKind::Drag(MouseButton::Left) => {
+                self.handle_left_drag(m, &ui);
+                Vec::new()
+            }
+            MouseEventKind::Up(MouseButton::Left) => {
+                self.rail_divider.end_drag();
+                self.logs_divider.end_drag();
+                self.dragging_scrollbar = None;
+                Vec::new()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn handle_mouse_horizontal_wheel(
+        &mut self,
+        col: u16,
+        row: u16,
+        ui: &UiLayout,
+        delta: isize,
+    ) -> Vec<AppAction> {
+        if self.modal.is_some() {
+            return Vec::new();
+        }
+        if self.active_mode == ViewMode::Board
+            && rect_contains(ui.main_area, col, row)
+            && !self.wrap_lines
+        {
+            self.scroll_board_horizontal(delta);
+        }
+        Vec::new()
+    }
+
+    fn handle_mouse_wheel(&mut self, m: MouseEvent, ui: &UiLayout, delta: isize) -> Vec<AppAction> {
+        let col = m.column;
+        let row = m.row;
+        if self.modal.is_some() {
+            if ui
+                .modal_popup
+                .is_some_and(|popup| rect_contains(popup, col, row))
+            {
+                self.scroll_modal_by(delta);
+            }
+            return Vec::new();
+        }
+        if m.modifiers.contains(KeyModifiers::SHIFT)
+            && self.active_mode == ViewMode::Board
+            && rect_contains(ui.main_area, col, row)
+        {
+            self.scroll_board_horizontal(if delta >= 0 { 4 } else { -4 });
+            return Vec::new();
+        }
+        if let Some(rail) = ui.rail_area
+            && rect_contains(rail, col, row)
+        {
+            self.scroll_rail_by(delta);
+            return Vec::new();
+        }
+        if let Some(logs) = ui.logs_area
+            && rect_contains(logs, col, row)
+        {
+            self.scroll_logs_by(delta);
+            return Vec::new();
+        }
+        if rect_contains(ui.main_area, col, row) {
+            match self.active_mode {
+                ViewMode::Board => self.scroll_board_by(delta),
+                ViewMode::Files => {
+                    if let Some(tree) = ui.files_tree_area
+                        && rect_contains(tree, col, row)
+                    {
+                        self.scroll_files_tree_by(delta);
+                    } else if ui
+                        .files_code_area
+                        .is_some_and(|code| rect_contains(code, col, row))
+                    {
+                        self.scroll_files_code_by(delta);
+                    }
+                }
+                ViewMode::Diff => self.scroll_diff_by(delta),
+            }
+        }
+        Vec::new()
+    }
+
+    fn handle_left_down(&mut self, m: MouseEvent, ui: &UiLayout) -> Vec<AppAction> {
+        let col = m.column;
+        let row = m.row;
+        if self.modal.is_some() {
+            let Some(popup) = ui.modal_popup else {
+                self.modal = None;
+                return Vec::new();
+            };
+            let on_close = ui
+                .modal_close
+                .is_some_and(|close| rect_contains(close, col, row));
+            if on_close || !rect_contains(popup, col, row) {
+                self.modal = None;
+                return Vec::new();
+            }
+            return self.handle_modal_click(col, row, popup);
+        }
+
+        // Draggable rail divider.
+        if let Some(divider_x) = ui.rail_divider_x {
+            let body_top = ui.top_bar.bottom();
+            let body_bottom = ui.status_bar.y;
+            if col == divider_x && row >= body_top && row < body_bottom {
+                self.rail_divider.start_drag(col, divider_x);
+                return Vec::new();
+            }
+        }
+        // Draggable logs divider.
+        if let Some(divider_y) = ui.logs_divider_y
+            && row == divider_y
+            && col >= ui.right_area.x
+            && col < ui.right_area.right()
+        {
+            self.logs_divider.start_drag(row, divider_y);
+            return Vec::new();
+        }
+        // Native scrollbar grab zones.
+        if let Some(pane) = self.scrollbar_pane_at(ui, col, row) {
+            self.dragging_scrollbar = Some(pane);
+            self.apply_scrollbar_at(pane, row, ui);
+            return Vec::new();
+        }
+        // Top bar task tabs and view mode pills.
+        for (rect, task_id) in &ui.task_tabs {
+            if rect_contains(*rect, col, row) {
+                let tid = task_id.clone();
+                self.select_task(tid);
+                return Vec::new();
+            }
+        }
+        for (rect, mode) in &ui.mode_pills {
+            if rect_contains(*rect, col, row) {
+                self.switch_view_mode(*mode);
+                return Vec::new();
+            }
+        }
+        // Status bar mouse/theme chips.
+        if ui
+            .status_mouse_chip
+            .is_some_and(|r| rect_contains(r, col, row))
+        {
+            return self.toggle_mouse_capture();
+        }
+        if ui
+            .status_theme_chip
+            .is_some_and(|r| rect_contains(r, col, row))
+        {
+            self.cycle_theme();
+            return Vec::new();
+        }
+        // Left rail rows.
+        if let Some(rail_area) = ui.rail_area
+            && rect_contains(rail_area, col, row)
+        {
+            let inner = inner_rect(rail_area);
+            if rect_contains(inner, col, row) {
+                let idx = (row - inner.y) as usize;
+                let rows = self.build_rail_rows();
+                if idx < rows.len() {
+                    self.rail_cursor = idx;
+                    self.focus = FocusPane::Rail;
+                    self.activate_rail_row();
+                }
+            } else {
+                self.focus = FocusPane::Rail;
+            }
+            return Vec::new();
+        }
+        match self.active_mode {
+            ViewMode::Board => {
+                for (rect, doc_idx) in &ui.doc_tabs {
+                    if rect_contains(*rect, col, row) {
+                        if let Some((_, doc)) = self.selected_task_docs().get(*doc_idx).cloned() {
+                            self.select_board_doc(doc);
+                            self.focus = FocusPane::Main;
+                        }
+                        return Vec::new();
+                    }
+                }
+                for (rect, chip) in &ui.strip_chips {
+                    if rect_contains(*rect, col, row) {
+                        return self.activate_strip_chip(*chip);
+                    }
+                }
+                if rect_contains(ui.board_body, col, row) {
+                    self.focus = FocusPane::Main;
+                    return Vec::new();
+                }
+            }
+            ViewMode::Files => {
+                if let Some(tree_area) = ui.files_tree_area
+                    && rect_contains(tree_area, col, row)
+                {
+                    self.focus = FocusPane::Main;
+                    self.files.focus_code = false;
+                    let inner = inner_rect(tree_area);
+                    if rect_contains(inner, col, row) {
+                        let inner_h = inner.height as usize;
+                        let start = self.files.effective_tree_scroll(inner_h);
+                        let idx = start + (row - inner.y) as usize;
+                        if let Some(selected) = self.files.select_tree_row(idx) {
+                            if selected.is_dir {
+                                self.files.toggle_selected_dir();
+                            } else {
+                                self.files.open_file(&selected.path, 0);
+                                self.files.focus_code = false;
+                            }
+                        }
+                    }
+                    return Vec::new();
+                }
+                if let Some(code_area) = ui.files_code_area
+                    && rect_contains(code_area, col, row)
+                {
+                    self.focus = FocusPane::Main;
+                    self.files.focus_code = true;
+                    let inner = inner_rect(code_area);
+                    if rect_contains(inner, col, row) {
+                        let total = self.files.open_content.lines().count();
+                        if total > 0 {
+                            let line = self.files.code_scroll + (row - inner.y) as usize;
+                            self.files.code_cursor = line.min(total - 1);
+                        }
+                    }
+                    return Vec::new();
+                }
+            }
+            ViewMode::Diff => {
+                if let Some(diff_area) = ui.diff_area
+                    && rect_contains(diff_area, col, row)
+                {
+                    self.focus = FocusPane::Main;
+                    let inner = inner_rect(diff_area);
+                    if rect_contains(inner, col, row) && !self.diff.rows.is_empty() {
+                        let idx = self.diff.scroll + (row - inner.y) as usize;
+                        self.diff.cursor = idx.min(self.diff.rows.len() - 1);
+                    }
+                    return Vec::new();
+                }
+            }
+        }
+        if let Some(logs_area) = ui.logs_area
+            && rect_contains(logs_area, col, row)
+        {
+            self.focus = FocusPane::Logs;
+        }
+        Vec::new()
+    }
+
+    fn handle_left_drag(&mut self, m: MouseEvent, ui: &UiLayout) {
+        if self.rail_divider.dragging() {
+            let available = ui.area.width;
+            let default_rail = self.rail_width();
+            self.rail_divider.drag_to(
+                m.column.saturating_add(1),
+                0,
+                available,
+                default_rail,
+                RAIL_LIMITS,
+            );
+            return;
+        }
+        if self.logs_divider.dragging() {
+            let available = ui.right_area.height;
+            let default_main_h = (available * 70) / 100;
+            self.logs_divider.drag_to(
+                m.row,
+                ui.right_area.y,
+                available,
+                default_main_h,
+                LOGS_LIMITS,
+            );
+            return;
+        }
+        if let Some(pane) = self.dragging_scrollbar {
+            self.apply_scrollbar_at(pane, m.row, ui);
+        }
+    }
+
+    fn switch_view_mode(&mut self, mode: ViewMode) {
+        self.active_mode = mode;
+        match mode {
+            ViewMode::Board => self.focus = FocusPane::Main,
+            ViewMode::Files => {
+                self.ensure_files_loaded();
+                self.focus = FocusPane::Main;
+            }
+            ViewMode::Diff => {
+                self.reload_diff();
+                self.focus = FocusPane::Main;
+            }
+        }
+    }
+
+    fn activate_strip_chip(&mut self, action: crate::layout::StripChipAction) -> Vec<AppAction> {
+        match action {
+            crate::layout::StripChipAction::ToggleMode => self.trigger_toggle_mode(),
+            crate::layout::StripChipAction::WakeRole => {
+                self.open_confirm_wake_modal();
+                Vec::new()
+            }
+            crate::layout::StripChipAction::UnbindSeat => {
+                self.open_confirm_unbind_modal();
+                Vec::new()
+            }
+            crate::layout::StripChipAction::AnswerCard => {
+                self.open_answer_card_modal();
+                Vec::new()
+            }
+        }
+    }
+
+    fn toggle_mouse_capture(&mut self) -> Vec<AppAction> {
+        self.mouse_capture = !self.mouse_capture;
+        let lbl = if self.mouse_capture {
+            "Mouse capture ON (press m to release for terminal copy)"
+        } else {
+            "Mouse capture OFF — native terminal selection active (press m to re-enable)"
+        };
+        self.set_toast(ToastLevel::Info, lbl);
+        vec![AppAction::SetMouseCapture(self.mouse_capture)]
+    }
+
+    fn cycle_theme(&mut self) {
+        let next = self.theme.kind.next();
+        self.set_theme_kind(next);
+        self.set_toast(ToastLevel::Info, format!("Theme: {}", next.as_str()));
+    }
+
+    fn board_total_lines(&self, width: u16) -> usize {
+        self.render_document(width).lines.len()
+    }
+
+    fn scrollbar_pane_at(&self, ui: &UiLayout, col: u16, row: u16) -> Option<ScrollbarPane> {
+        if self.active_mode == ViewMode::Board
+            && let Some(hit) = ui.board_scrollbar
+            && hit.contains(col, row)
+            && self.board_total_lines(ui.board_body.width) > hit.track.height as usize
+        {
+            return Some(ScrollbarPane::Board);
+        }
+        if self.active_mode == ViewMode::Files {
+            if let Some(hit) = ui.files_tree_scrollbar
+                && hit.contains(col, row)
+                && self.files.tree_rows.len() > hit.track.height as usize
+            {
+                return Some(ScrollbarPane::FilesTree);
+            }
+            if let Some(hit) = ui.files_code_scrollbar
+                && hit.contains(col, row)
+                && self.files.open_content.lines().count() > hit.track.height as usize
+            {
+                return Some(ScrollbarPane::FilesCode);
+            }
+        }
+        if self.active_mode == ViewMode::Diff
+            && let Some(hit) = ui.diff_scrollbar
+            && hit.contains(col, row)
+            && self.diff.rows.len() > hit.track.height as usize
+        {
+            return Some(ScrollbarPane::Diff);
+        }
+        if let Some(hit) = ui.logs_scrollbar
+            && hit.contains(col, row)
+            && self.logs.lines.len() > hit.track.height as usize
+        {
+            return Some(ScrollbarPane::Logs);
+        }
+        None
+    }
+
+    fn apply_scrollbar_at(&mut self, pane: ScrollbarPane, row: u16, ui: &UiLayout) {
+        match pane {
+            ScrollbarPane::Board => {
+                if let Some(hit) = ui.board_scrollbar {
+                    let total = self.board_total_lines(ui.board_body.width);
+                    let viewport = hit.track.height as usize;
+                    let offset = scrollbar_click_to_offset(row, hit.track, total, viewport);
+                    self.main_scroll = offset.min(u16::MAX as usize) as u16;
+                }
+            }
+            ScrollbarPane::FilesTree => {
+                if let Some(hit) = ui.files_tree_scrollbar {
+                    let total = self.files.tree_rows.len();
+                    let viewport = hit.track.height as usize;
+                    let offset = scrollbar_click_to_offset(row, hit.track, total, viewport);
+                    self.files.tree_scroll = offset;
+                    if total > 0 {
+                        let idx = offset.min(total - 1);
+                        self.files.select_tree_row(idx);
+                    }
+                }
+            }
+            ScrollbarPane::FilesCode => {
+                if let Some(hit) = ui.files_code_scrollbar {
+                    let total = self.files.open_content.lines().count();
+                    let viewport = hit.track.height as usize;
+                    let offset = scrollbar_click_to_offset(row, hit.track, total, viewport);
+                    self.files.code_scroll = offset;
+                    if total > 0 {
+                        self.files.code_cursor = offset.min(total - 1);
+                    }
+                }
+            }
+            ScrollbarPane::Diff => {
+                if let Some(hit) = ui.diff_scrollbar {
+                    let total = self.diff.rows.len();
+                    let viewport = hit.track.height as usize;
+                    let offset = scrollbar_click_to_offset(row, hit.track, total, viewport);
+                    self.diff.scroll = offset;
+                    if total > 0
+                        && (self.diff.cursor < offset
+                            || self.diff.cursor >= offset.saturating_add(viewport))
+                    {
+                        self.diff.cursor = offset.min(total - 1);
+                    }
+                }
+            }
+            ScrollbarPane::Logs => {
+                if let Some(hit) = ui.logs_scrollbar {
+                    let total = self.logs.lines.len();
+                    let viewport = hit.track.height as usize;
+                    let offset = scrollbar_click_to_offset(row, hit.track, total, viewport);
+                    self.logs.scroll = offset;
+                    self.logs.follow = offset >= total.saturating_sub(viewport);
+                }
+            }
+            ScrollbarPane::Rail => {}
+        }
+    }
+
+    fn scroll_modal_by(&mut self, delta: isize) {
+        let Some(modal) = self.modal.take() else {
+            return;
+        };
+        let modal = match modal {
+            ModalState::Help { scroll } => {
+                let next = if delta >= 0 {
+                    scroll.saturating_add(delta as u16)
+                } else {
+                    scroll.saturating_sub((-delta) as u16)
+                };
+                ModalState::Help {
+                    scroll: next.min(64),
+                }
+            }
+            ModalState::CommandPalette { query, selected } => {
+                let count = self.palette_items(&query).len();
+                ModalState::CommandPalette {
+                    query,
+                    selected: stepped_index(selected, delta, count),
+                }
+            }
+            ModalState::FuzzyFiles { query, selected } => {
+                let count = fuzzy_filter_files(&self.files.entries, &query).len();
+                ModalState::FuzzyFiles {
+                    query,
+                    selected: stepped_index(selected, delta, count),
+                }
+            }
+            ModalState::LiveGrep {
+                query,
+                hits,
+                selected,
+                executed,
+            } => {
+                let count = if executed { hits.len() } else { 0 };
+                ModalState::LiveGrep {
+                    query,
+                    hits,
+                    selected: stepped_index(selected, delta, count),
+                    executed,
+                }
+            }
+            ModalState::AnswerCard(mut cm) => {
+                if let DecisionCardKind::Select { options, .. } = &cm.card.kind {
+                    cm.selected_idx = stepped_index(cm.selected_idx, delta, options.len());
+                }
+                ModalState::AnswerCard(cm)
+            }
+            ModalState::ConfirmWake {
+                task_id,
+                roles,
+                selected_idx,
+                summary,
+            } => ModalState::ConfirmWake {
+                task_id,
+                roles: roles.clone(),
+                selected_idx: stepped_index(selected_idx, delta, roles.len()),
+                summary,
+            },
+            ModalState::ConfirmUnbind {
+                task_id,
+                seats,
+                selected_idx,
+            } => ModalState::ConfirmUnbind {
+                task_id,
+                seats: seats.clone(),
+                selected_idx: stepped_index(selected_idx, delta, seats.len()),
+            },
+            other => other,
+        };
+        self.modal = Some(modal);
+    }
+
+    fn handle_modal_click(&mut self, col: u16, row: u16, popup: Rect) -> Vec<AppAction> {
+        let list_area = modal_list_area(popup);
+        let Some(modal) = self.modal.take() else {
+            return Vec::new();
+        };
+        match modal {
+            ModalState::CommandPalette { query, selected } => {
+                if rect_contains(list_area, col, row) {
+                    let idx = (row - list_area.y) as usize;
+                    let items = self.palette_items(&query);
+                    if let Some(item) = items.get(idx).cloned() {
+                        return self.execute_palette_item(&item.id);
+                    }
+                }
+                self.modal = Some(ModalState::CommandPalette { query, selected });
+                Vec::new()
+            }
+            ModalState::FuzzyFiles { query, selected } => {
+                if rect_contains(list_area, col, row) {
+                    let idx = (row - list_area.y) as usize;
+                    let matches = fuzzy_filter_files(&self.files.entries, &query);
+                    if let Some(rel) = matches.get(idx).cloned() {
+                        self.active_mode = ViewMode::Files;
+                        self.focus = FocusPane::Main;
+                        self.files.open_file(&rel, 0);
+                        self.files.focus_code = true;
+                        return Vec::new();
+                    }
+                }
+                self.modal = Some(ModalState::FuzzyFiles { query, selected });
+                Vec::new()
+            }
+            ModalState::LiveGrep {
+                query,
+                hits,
+                mut selected,
+                executed,
+            } => {
+                if rect_contains(list_area, col, row) {
+                    let idx = (row - list_area.y) as usize;
+                    if executed {
+                        if let Some(hit) = hits.get(idx).cloned() {
+                            self.active_mode = ViewMode::Files;
+                            self.focus = FocusPane::Main;
+                            self.files
+                                .open_file(&hit.rel_path, hit.line_num.saturating_sub(1));
+                            self.files.focus_code = true;
+                            return Vec::new();
+                        }
+                    } else if idx < list_area.height as usize {
+                        selected = idx;
+                    }
+                }
+                self.modal = Some(ModalState::LiveGrep {
+                    query,
+                    hits,
+                    selected,
+                    executed,
+                });
+                Vec::new()
+            }
+            ModalState::AnswerCard(mut cm) => {
+                match &cm.card.kind {
+                    DecisionCardKind::Select { options, .. } => {
+                        let inner = inner_rect(popup);
+                        let chunks = Layout::default()
+                            .direction(Direction::Vertical)
+                            .constraints([
+                                Constraint::Length(3),
+                                Constraint::Min(5),
+                                Constraint::Length(2),
+                            ])
+                            .split(inner);
+                        let opt_inner = inner_rect(chunks[1]);
+                        if rect_contains(opt_inner, col, row) {
+                            let idx = (row - opt_inner.y) as usize;
+                            if idx < options.len() {
+                                cm.selected_idx = idx;
+                            }
+                        }
+                    }
+                    DecisionCardKind::Confirm {
+                        confirm_label,
+                        cancel_label,
+                        ..
+                    } => {
+                        let yes_txt = confirm_label.as_deref().unwrap_or("Yes");
+                        let no_txt = cancel_label.as_deref().unwrap_or("No");
+                        let inner = inner_rect(popup);
+                        let chunks = Layout::default()
+                            .direction(Direction::Vertical)
+                            .constraints([
+                                Constraint::Length(3),
+                                Constraint::Min(5),
+                                Constraint::Length(2),
+                            ])
+                            .split(inner);
+                        let ci = inner_rect(chunks[1]);
+                        let btn_y = ci.y.saturating_add(1);
+                        let yes_x = ci.x.saturating_add(2);
+                        let yes_w =
+                            UnicodeWidthStr::width(format!(" [ {yes_txt} ] ").as_str()) as u16;
+                        let no_x = yes_x.saturating_add(yes_w).saturating_add(4);
+                        let no_w =
+                            UnicodeWidthStr::width(format!(" [ {no_txt} ] ").as_str()) as u16;
+                        let clicked =
+                            if row == btn_y && col >= yes_x && col < yes_x.saturating_add(yes_w) {
+                                Some(true)
+                            } else if row == btn_y && col >= no_x && col < no_x.saturating_add(no_w)
+                            {
+                                Some(false)
+                            } else {
+                                None
+                            };
+                        if let Some(value) = clicked {
+                            cm.confirm_value = value;
+                            let action = CardAnswerAction {
+                                task_id: cm.task_id.clone(),
+                                card_id: cm.card.id.clone(),
+                                actor: "solo/orbit-tui".to_string(),
+                                status: CardStatus::Answered,
+                                value: Value::Bool(value),
+                                note: None,
+                            };
+                            self.modal = Some(ModalState::AnswerCard(cm));
+                            return vec![AppAction::RunAnswerCard(action)];
+                        }
+                    }
+                    _ => {}
+                }
+                self.modal = Some(ModalState::AnswerCard(cm));
+                Vec::new()
+            }
+            ModalState::ConfirmWake {
+                task_id,
+                roles,
+                mut selected_idx,
+                summary,
+            } => {
+                let inner = inner_rect(popup);
+                let start_y = inner.y.saturating_add(2);
+                if row >= start_y {
+                    let idx = (row - start_y) as usize;
+                    if idx < roles.len() {
+                        selected_idx = idx;
+                    }
+                }
+                self.modal = Some(ModalState::ConfirmWake {
+                    task_id,
+                    roles,
+                    selected_idx,
+                    summary,
+                });
+                Vec::new()
+            }
+            ModalState::ConfirmUnbind {
+                task_id,
+                seats,
+                mut selected_idx,
+            } => {
+                let inner = inner_rect(popup);
+                let start_y = inner.y.saturating_add(2);
+                if row >= start_y {
+                    let idx = (row - start_y) as usize;
+                    if idx < seats.len() {
+                        selected_idx = idx;
+                    }
+                }
+                self.modal = Some(ModalState::ConfirmUnbind {
+                    task_id,
+                    seats,
+                    selected_idx,
+                });
+                Vec::new()
+            }
+            other => {
+                self.modal = Some(other);
+                Vec::new()
+            }
         }
     }
 
@@ -1458,6 +2193,28 @@ impl AppState {
                 );
                 Vec::new()
             }
+            KeyCode::Char(']') if self.focus == FocusPane::Logs => {
+                let ui = compute_layout(
+                    self,
+                    Rect::new(0, 0, self.terminal_size.0, self.terminal_size.1),
+                );
+                let available = ui.right_area.height;
+                let default_main_h = (available * 70) / 100;
+                self.logs_divider
+                    .move_by(2, available, default_main_h, LOGS_LIMITS);
+                Vec::new()
+            }
+            KeyCode::Char('[') if self.focus == FocusPane::Logs => {
+                let ui = compute_layout(
+                    self,
+                    Rect::new(0, 0, self.terminal_size.0, self.terminal_size.1),
+                );
+                let available = ui.right_area.height;
+                let default_main_h = (available * 70) / 100;
+                self.logs_divider
+                    .move_by(-2, available, default_main_h, LOGS_LIMITS);
+                Vec::new()
+            }
             KeyCode::Char(']') if self.active_mode == ViewMode::Diff => {
                 self.diff.jump_next_hunk();
                 self.pending_bracket = Some(']');
@@ -1598,11 +2355,15 @@ impl AppState {
             KeyCode::Enter
                 if self.focus == FocusPane::Main && self.active_mode == ViewMode::Files =>
             {
-                if !self.files.focus_code
-                    && let Some(rel) = self.files.entries.get(self.files.tree_cursor).cloned()
-                {
-                    self.files.open_file(&rel, 0);
-                    self.files.focus_code = true;
+                if !self.files.focus_code {
+                    if self.files.tree_selected_dir.is_some() {
+                        self.files.toggle_selected_dir();
+                    } else if let Some(rel) =
+                        self.files.entries.get(self.files.tree_cursor).cloned()
+                    {
+                        self.files.open_file(&rel, 0);
+                        self.files.focus_code = true;
+                    }
                 }
                 Vec::new()
             }
@@ -2738,6 +3499,26 @@ impl AppState {
             }
             _ => Vec::new(),
         }
+    }
+}
+
+fn modal_list_area(popup: Rect) -> Rect {
+    let inner = inner_rect(popup);
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(2), Constraint::Min(1)])
+        .split(inner);
+    chunks[1]
+}
+
+fn stepped_index(cur: usize, delta: isize, len: usize) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    if delta >= 0 {
+        (cur + delta as usize).min(len - 1)
+    } else {
+        cur.saturating_sub((-delta) as usize)
     }
 }
 

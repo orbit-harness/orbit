@@ -173,6 +173,7 @@ pub fn render(state: &AppState, modal: &ModalState, frame: &mut Frame, area: Rec
                 .style(theme.surface_style())
                 .highlight_style(theme.selected_row_style());
             frame.render_stateful_widget(list, chunks[1], &mut ls);
+            render_modal_scrollbar(frame, chunks[1], state, items.len(), *selected);
         }
         ModalState::FuzzyFiles { query, selected } => {
             let popup = centered_rect(72, 18, area);
@@ -221,6 +222,7 @@ pub fn render(state: &AppState, modal: &ModalState, frame: &mut Frame, area: Rec
                 .style(theme.surface_style())
                 .highlight_style(theme.selected_row_style());
             frame.render_stateful_widget(list, chunks[1], &mut ls);
+            render_modal_scrollbar(frame, chunks[1], state, matches.len(), *selected);
         }
         ModalState::LiveGrep {
             query,
@@ -283,6 +285,9 @@ pub fn render(state: &AppState, modal: &ModalState, frame: &mut Frame, area: Rec
                 .style(theme.surface_style())
                 .highlight_style(theme.selected_row_style());
             frame.render_stateful_widget(list, chunks[1], &mut ls);
+            if *executed {
+                render_modal_scrollbar(frame, chunks[1], state, hits.len(), *selected);
+            }
         }
         ModalState::Help { scroll } => {
             let popup = centered_rect(74, 22, area);
@@ -321,6 +326,7 @@ pub fn render(state: &AppState, modal: &ModalState, frame: &mut Frame, area: Rec
                 Line::raw("  V then h         Visual line-range Quote -> Handoff (Views 2 & 3)"),
                 Line::raw("  ? / Esc / q / Q  Help / close modal / quit cockpit"),
             ];
+            let help_len = help_text.len();
             let p = Paragraph::new(help_text)
                 .scroll((*scroll, 0))
                 .block(modal_block(
@@ -330,8 +336,10 @@ pub fn render(state: &AppState, modal: &ModalState, frame: &mut Frame, area: Rec
                     &sym,
                 ));
             frame.render_widget(p, popup);
+            let inner = crate::layout::inner_rect(popup);
+            render_modal_scrollbar(frame, inner, state, help_len, *scroll as usize);
         }
-        ModalState::AnswerCard(cm) => render_answer_card_modal(frame, area, cm, theme, &sym),
+        ModalState::AnswerCard(cm) => render_answer_card_modal(frame, area, state, cm),
         ModalState::ConfirmWake {
             task_id,
             roles,
@@ -441,13 +449,31 @@ pub fn render(state: &AppState, modal: &ModalState, frame: &mut Frame, area: Rec
     }
 }
 
-fn render_answer_card_modal(
+fn render_modal_scrollbar(
     frame: &mut Frame,
     area: Rect,
-    cm: &AnswerCardModal,
-    theme: &Theme,
-    sym: &SymbolSet,
+    state: &AppState,
+    total: usize,
+    offset: usize,
 ) {
+    if total <= area.height as usize || area.width == 0 || area.height == 0 {
+        return;
+    }
+    let track = Rect::new(area.right().saturating_sub(1), area.y, 1, area.height);
+    crate::views::render_scrollbar_track(
+        frame,
+        track,
+        state,
+        total,
+        area.height as usize,
+        offset,
+        false,
+    );
+}
+
+fn render_answer_card_modal(frame: &mut Frame, area: Rect, state: &AppState, cm: &AnswerCardModal) {
+    let theme = &state.theme;
+    let sym = SymbolSet::for_ascii(state.ascii);
     let popup = centered_rect(76, 18, area);
     frame.render_widget(Clear, popup);
     let block = modal_block(
@@ -458,7 +484,7 @@ fn render_answer_card_modal(
         ),
         Style::default().fg(theme.warning),
         theme,
-        sym,
+        &sym,
     );
     let inner = block.inner(popup);
     frame.render_widget(block, popup);
@@ -540,6 +566,8 @@ fn render_answer_card_modal(
                 )
                 .highlight_style(theme.selected_row_style());
             frame.render_stateful_widget(list, chunks[1], &mut ls);
+            let opt_inner = crate::layout::inner_rect(chunks[1]);
+            render_modal_scrollbar(frame, opt_inner, state, options.len(), cm.selected_idx);
         }
         DecisionCardKind::Confirm {
             confirm_label,

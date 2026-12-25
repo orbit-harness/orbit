@@ -348,6 +348,7 @@ fn render_document_body(state: &AppState, frame: &mut Frame, area: Rect) {
     frame.render_widget(Paragraph::new(rule).style(theme.base_style()), split[0]);
 
     let rendered = state.render_document(split[1].width);
+    let total_lines = rendered.lines.len();
     let mut para = Paragraph::new(rendered)
         .style(theme.base_style())
         .scroll((state.main_scroll, state.main_h_scroll));
@@ -355,6 +356,17 @@ fn render_document_body(state: &AppState, frame: &mut Frame, area: Rect) {
         para = para.wrap(Wrap { trim: false });
     }
     frame.render_widget(para, split[1]);
+    if let Some(hit) = crate::layout::ScrollbarHit::from_inner(area) {
+        crate::views::render_scrollbar_track(
+            frame,
+            hit.track,
+            state,
+            total_lines,
+            hit.track.height as usize,
+            state.main_scroll as usize,
+            state.focus == crate::app::FocusPane::Main,
+        );
+    }
 }
 
 fn short_path(p: &str) -> String {

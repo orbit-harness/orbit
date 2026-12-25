@@ -617,6 +617,11 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect) {
         }
         frame.render_widget(Paragraph::new(unified).style(theme.base_style()), inner);
     }
+    if let Some(hit) = crate::layout::ScrollbarHit::from_inner(inner) {
+        crate::views::render_scrollbar_track(
+            frame, hit.track, state, total, inner_h, start, focused,
+        );
+    }
 }
 
 /// Resolve workspace directory for a diff/files refresh helper.

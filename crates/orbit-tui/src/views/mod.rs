@@ -9,7 +9,9 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph};
+use ratatui::widgets::{
+    Block, Borders, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState,
+};
 use unicode_width::UnicodeWidthStr;
 
 use crate::app::{AppState, CasBadge, FocusPane, ToastLevel, ViewMode};
@@ -281,6 +283,39 @@ fn render_status_bar(state: &AppState, frame: &mut Frame, area: Rect) {
         Paragraph::new(Line::from(left_spans)).style(theme.bar_style()),
         area,
     );
+}
+
+/// Render a themed native vertical Lazy/Ratatui scrollbar on `track` only when content overflows.
+pub fn render_scrollbar_track(
+    frame: &mut Frame,
+    track: Rect,
+    state: &AppState,
+    total: usize,
+    viewport: usize,
+    offset: usize,
+    focused: bool,
+) {
+    if total <= viewport || viewport == 0 || track.width == 0 || track.height == 0 {
+        return;
+    }
+    let theme = &state.theme;
+    let sym = SymbolSet::for_ascii(state.ascii);
+    let (thumb, track_symbol) = if state.ascii {
+        ("#", "|")
+    } else {
+        ("█", sym.table.v)
+    };
+    let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight)
+        .thumb_symbol(thumb)
+        .track_symbol(Some(track_symbol))
+        .begin_symbol(None)
+        .end_symbol(None)
+        .track_style(Style::default().fg(theme.border))
+        .thumb_style(Style::default().fg(if focused { theme.accent } else { theme.muted }));
+    let mut scroll_state = ScrollbarState::new(total)
+        .position(offset.min(total.saturating_sub(1)))
+        .viewport_content_length(viewport);
+    frame.render_stateful_widget(scrollbar, track, &mut scroll_state);
 }
 
 pub fn truncate_display(text: &str, max_width: usize, ascii: bool) -> String {
