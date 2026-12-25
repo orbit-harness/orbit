@@ -13,11 +13,12 @@ use crate::lock::AdvisoryLock;
 use crate::root::{safe_relative_path, validate_canonical_root};
 use crate::storage::{EventQuery, JsonlDirStorage, OpenMode, Storage};
 use crate::v4::reader::{check_task, sha256_hex};
+use crate::v5::acp_catalog::is_local_host;
 use crate::v5::policy::require_trusted_for_automation;
 use crate::v5::projector::render_hot_state_md_with_root;
 use crate::v5::schema::{
-    EventKind, ExecutionMode, LivenessState, OrbitEvent, RoleSeat, TaskStateV5, V5_EVENTS_FILE,
-    V5_SCHEMA_VERSION, V5_SESSIONS_REL, V5_STATE_FILE, check_actor,
+    AcpPermissionPolicy, EventKind, ExecutionMode, LivenessState, OrbitEvent, RoleSeat,
+    TaskStateV5, V5_EVENTS_FILE, V5_SCHEMA_VERSION, V5_SESSIONS_REL, V5_STATE_FILE, check_actor,
 };
 use crate::v5::{evaluate_pid_liveness, now_board_timestamp};
 
@@ -194,6 +195,31 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), OrbitError> {
     Ok(())
 }
 
+/// Evaluate 3-valued liveness for a bound seat.
+///
+/// For local `TransportKind::Acp` seats bound to a persisted `acp_session_id` without a standing
+/// CLI PID, `orbitd` attaches on-demand via ACP stdio, so the seat is `Live` as long as it targets
+/// the local host (not a remote `remote:` endpoint).
+pub fn evaluate_session_liveness(
+    transport: TransportKind,
+    pid: Option<u32>,
+    host: Option<&str>,
+    acp_session_id: Option<&str>,
+    handle: Option<&str>,
+) -> LivenessState {
+    if pid.is_some() {
+        return evaluate_pid_liveness(pid, host);
+    }
+    if transport == TransportKind::Acp
+        && acp_session_id.is_some_and(|s| !s.trim().is_empty())
+        && is_local_host(host)
+        && !handle.is_some_and(|h| h.trim().starts_with("remote:"))
+    {
+        return LivenessState::Live;
+    }
+    LivenessState::Unverifiable
+}
+
 /// Strictly read-only listing of bound seats with freshly evaluated 3-valued liveness.
 pub fn list_sessions(
     root: &Path,
@@ -211,8 +237,18 @@ pub fn list_sessions(
         {
             continue;
         }
-        if rec.pid.is_some() {
-            rec.liveness = evaluate_pid_liveness(rec.pid, rec.host.as_deref());
+        if rec.pid.is_some()
+            || (rec.transport == TransportKind::Acp
+                && rec.acp_session_id.is_some()
+                && rec.liveness == LivenessState::Unverifiable)
+        {
+            rec.liveness = evaluate_session_liveness(
+                rec.transport,
+                rec.pid,
+                rec.host.as_deref(),
+                rec.acp_session_id.as_deref(),
+                rec.handle.as_deref(),
+            );
         }
         out.push(rec);
     }
@@ -262,9 +298,15 @@ pub fn bind_role(
     }
 
     let now = now_board_timestamp();
-    let liveness = req
-        .liveness_override
-        .unwrap_or_else(|| evaluate_pid_liveness(req.pid, req.host.as_deref()));
+    let liveness = req.liveness_override.unwrap_or_else(|| {
+        evaluate_session_liveness(
+            req.transport,
+            req.pid,
+            req.host.as_deref(),
+            req.acp_session_id.as_deref(),
+            req.handle.as_deref(),
+        )
+    });
 
     let record = SessionRecord {
         task_id: req.task_id.clone(),
@@ -478,6 +520,54 @@ pub fn set_task_execution_policy(
         evidence: Vec::new(),
     };
 
+    state.head_event_id = Some(ev_id);
+    state.updated_at = now;
+    state.rev_seq += 1;
+    state.recompute_revision()?;
+    append_and_persist_task(&canonical, &state, &mut events, &ev)?;
+    Ok(state)
+}
+
+/// Update `acp_permission_policy` (`supervised` | `workspace_auto` | `fail_closed`) on a v5 task.
+pub fn set_task_acp_permission_policy(
+    root: &Path,
+    task_id: &str,
+    actor: &str,
+    policy: AcpPermissionPolicy,
+    timeout_secs: f64,
+) -> Result<TaskStateV5, OrbitError> {
+    let canonical = validate_canonical_root(root)?;
+    check_task(task_id)?;
+    check_actor(actor)?;
+
+    let task_state_rel = format!(".orbit/tasks/{task_id}/{V5_STATE_FILE}");
+    let _task_lock = AdvisoryLock::acquire(&canonical, &task_state_rel, timeout_secs)?;
+
+    let ro = JsonlDirStorage::open(&canonical, OpenMode::ReadOnly)?;
+    let mut state = ro.get_task(task_id)?;
+    let mut events = ro.get_events(task_id, &EventQuery::default())?;
+
+    state.acp_permission_policy = policy;
+    let now = now_board_timestamp();
+    let seq = events.len() as u64 + 1;
+    let seed = format!(
+        "{task_id}:{seq}:{}",
+        events.last().map(|e| e.id.as_str()).unwrap_or("root")
+    );
+    let ev_id = format!("ev_{seq:06}_{}", &sha256_hex(seed.as_bytes())[..6]);
+    let ev = OrbitEvent {
+        id: ev_id.clone(),
+        parent_id: state.head_event_id.clone(),
+        ts: now.clone(),
+        actor: actor.to_string(),
+        op_id: None,
+        kind: EventKind::StateChanged,
+        payload: json!({
+            "msg": format!("acp permission policy -> {}", policy.as_str()),
+            "acp_permission_policy": policy.as_str(),
+        }),
+        evidence: Vec::new(),
+    };
     state.head_event_id = Some(ev_id);
     state.updated_at = now;
     state.rev_seq += 1;

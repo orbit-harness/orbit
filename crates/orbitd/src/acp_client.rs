@@ -1,0 +1,672 @@
+//! Reusable ACP v1 (Agent Client Protocol) JSON-RPC stdio client helpers
+//! shared by `AcpTransport` (`orbitd`) and `orbit acp` CLI subcommands.
+
+use std::path::Path;
+use std::time::Duration;
+
+use orbit_core::OrbitError;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, Command};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AcpAuthMethod {
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AcpProbeReport {
+    pub harness: String,
+    pub argv: Vec<String>,
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol_version: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_version: Option<String>,
+    pub load_session: bool,
+    pub session_resume: bool,
+    pub session_list: bool,
+    pub session_fork: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub auth_methods: Vec<AcpAuthMethod>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AcpSessionInfo {
+    pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AcpPermissionOption {
+    pub option_id: String,
+    pub name: String,
+    pub kind: String,
+}
+
+pub fn build_initialize_request(id: u64) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": 1,
+            "clientCapabilities": {
+                "fs": {
+                    "readTextFile": false,
+                    "writeTextFile": false
+                },
+                "terminal": false
+            },
+            "clientInfo": {
+                "name": "orbitd",
+                "title": "Orbit ACP Client",
+                "version": env!("CARGO_PKG_VERSION")
+            }
+        }
+    })
+}
+
+pub fn response_matches_id(val: &Value, expected_id: u64) -> bool {
+    val.get("id").and_then(Value::as_u64) == Some(expected_id)
+        && (val.get("result").is_some() || val.get("error").is_some())
+}
+
+pub fn supports_load_session(init_result: &Value) -> bool {
+    let caps = &init_result["agentCapabilities"];
+    caps.get("loadSession").and_then(Value::as_bool) == Some(true)
+        || caps.get("load_session").and_then(Value::as_bool) == Some(true)
+        || caps
+            .get("sessionCapabilities")
+            .and_then(|s| s.get("load"))
+            .is_some_and(|v| !v.is_null() && v.as_bool() != Some(false))
+}
+
+pub fn supports_resume_session(init_result: &Value) -> bool {
+    let caps = &init_result["agentCapabilities"];
+    let cap_resume = |key: &str| {
+        caps.get(key)
+            .and_then(|s| s.get("resume"))
+            .is_some_and(|v| !v.is_null() && v.as_bool() != Some(false))
+    };
+    cap_resume("sessionCapabilities")
+        || cap_resume("session_capabilities")
+        || caps.get("resumeSession").and_then(Value::as_bool) == Some(true)
+}
+
+pub fn supports_list_sessions(init_result: &Value) -> bool {
+    let caps = &init_result["agentCapabilities"];
+    let cap_list = |key: &str| {
+        caps.get(key)
+            .and_then(|s| s.get("list"))
+            .is_some_and(|v| !v.is_null() && v.as_bool() != Some(false))
+    };
+    cap_list("sessionCapabilities") || cap_list("session_capabilities")
+}
+
+pub fn supports_fork_session(init_result: &Value) -> bool {
+    let caps = &init_result["agentCapabilities"];
+    let cap_fork = |key: &str| {
+        caps.get(key)
+            .and_then(|s| s.get("fork"))
+            .is_some_and(|v| !v.is_null() && v.as_bool() != Some(false))
+    };
+    cap_fork("sessionCapabilities") || cap_fork("session_capabilities")
+}
+
+pub fn extract_auth_methods(init_result: &Value) -> Vec<AcpAuthMethod> {
+    init_result
+        .get("authMethods")
+        .or_else(|| init_result.get("auth_methods"))
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| {
+                    let id = item.get("id").and_then(Value::as_str)?.to_string();
+                    let name = item
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or(&id)
+                        .to_string();
+                    let description = item
+                        .get("description")
+                        .and_then(Value::as_str)
+                        .map(str::to_string);
+                    Some(AcpAuthMethod {
+                        id,
+                        name,
+                        description,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub fn is_auth_error(err_val: &Value) -> bool {
+    let code = err_val.get("code").and_then(Value::as_i64);
+    if code == Some(-32000) {
+        return true;
+    }
+    let msg = err_val
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    msg.contains("auth_required")
+        || msg.contains("authentication")
+        || msg.contains("unauthenticated")
+        || msg.contains("login required")
+        || msg.contains("not logged in")
+}
+
+pub fn format_auth_hint(auth_methods: &[AcpAuthMethod]) -> String {
+    if auth_methods.is_empty() {
+        return "Authenticate the agent CLI in your terminal, then retry.".to_string();
+    }
+    let hints: Vec<String> = auth_methods
+        .iter()
+        .take(3)
+        .map(|m| match m.description.as_deref() {
+            Some(desc) if !desc.trim().is_empty() => format!("{} ({})", m.name, desc.trim()),
+            _ => m.name.clone(),
+        })
+        .collect();
+    format!("Available auth methods: {}", hints.join("; "))
+}
+
+pub fn extract_permission_options(params: &Value) -> Vec<AcpPermissionOption> {
+    let mut out = Vec::new();
+    if let Some(arr) = params.get("options").and_then(Value::as_array) {
+        for item in arr {
+            let Some(oid) = item
+                .get("optionId")
+                .or_else(|| item.get("id"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let name = item
+                .get("name")
+                .or_else(|| item.get("label"))
+                .and_then(Value::as_str)
+                .unwrap_or(oid)
+                .to_string();
+            let kind = item
+                .get("kind")
+                .and_then(Value::as_str)
+                .unwrap_or("allow_once")
+                .to_string();
+            out.push(AcpPermissionOption {
+                option_id: oid.to_string(),
+                name,
+                kind,
+            });
+        }
+    }
+    out
+}
+
+/// Conservative workspace safety check for opt-in `workspace_auto` permission mode.
+/// Approves ONLY clearly read/edit/test actions scoped inside `root`, and rejects
+/// destructive shell commands, network exfiltration, privilege escalation, or outside paths.
+pub fn is_workspace_safe_permission(params: &Value, root: &Path) -> bool {
+    let tool = params.get("toolCall").unwrap_or(params);
+    let kind = tool
+        .get("kind")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let title = tool
+        .get("title")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let raw_input = tool
+        .get("rawInput")
+        .map(|v| v.to_string().to_ascii_lowercase())
+        .unwrap_or_default();
+    let combined = format!("{title} {raw_input}");
+
+    // Always gate destructive, network, git-push, or privilege-escalation operations via human card.
+    const BLOCKED_PATTERNS: &[&str] = &[
+        "rm -rf",
+        "rm -fr",
+        "sudo ",
+        "git push",
+        "git reset --hard",
+        "git clean -fd",
+        "curl ",
+        "wget ",
+        "chmod ",
+        "chown ",
+        "dd if=",
+        "mkfs",
+        "kill -9",
+        "/etc/",
+        "~/.ssh",
+    ];
+    if BLOCKED_PATTERNS.iter().any(|p| combined.contains(p)) {
+        return false;
+    }
+
+    // If explicit file locations are supplied, every location must stay inside `root`.
+    if let Some(locs) = tool.get("locations").and_then(Value::as_array) {
+        let root_str = root.to_string_lossy();
+        for loc in locs {
+            if let Some(p) = loc.get("path").and_then(Value::as_str) {
+                let path = Path::new(p);
+                if path.is_absolute() && !p.starts_with(root_str.as_ref()) {
+                    return false;
+                }
+                if p.contains("..") {
+                    return false;
+                }
+            }
+        }
+    }
+
+    matches!(
+        kind.as_str(),
+        "read" | "search" | "edit" | "write" | "think" | "fetch" | "test"
+    ) || title.starts_with("read ")
+        || title.starts_with("edit ")
+        || title.starts_with("write ")
+        || title.starts_with("cargo ")
+        || title.starts_with("pytest")
+        || title.starts_with("python3 -m unittest")
+}
+
+/// Format a streaming ACP `session/update` notification into a single readable log line
+/// for `.orbit/tasks/<task>/runs/<ticket_id>/acp.log`.
+pub fn format_session_update_log_line(val: &Value) -> Option<String> {
+    let update = val.get("params")?.get("update")?;
+    let kind = update
+        .get("sessionUpdate")
+        .or_else(|| update.get("type"))
+        .and_then(Value::as_str)
+        .unwrap_or("update");
+    match kind {
+        "agent_message_chunk" | "agent_thought_chunk" => {
+            let text = update
+                .get("content")
+                .and_then(|c| c.get("text"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if text.is_empty() {
+                return None;
+            }
+            let single = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            let prefix = if kind == "agent_thought_chunk" {
+                "THOUGHT"
+            } else {
+                "AGENT"
+            };
+            Some(format!("[{prefix}] {}", truncate_log(&single, 220)))
+        }
+        "tool_call" | "tool_call_update" => {
+            let title = update
+                .get("title")
+                .and_then(Value::as_str)
+                .or_else(|| update.get("toolCallId").and_then(Value::as_str))
+                .unwrap_or("tool");
+            let status = update
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("running");
+            Some(format!("[TOOL:{status}] {}", truncate_log(title, 200)))
+        }
+        "plan" => {
+            let count = update
+                .get("entries")
+                .and_then(Value::as_array)
+                .map(|a| a.len())
+                .unwrap_or(0);
+            Some(format!("[PLAN] updated ({count} steps)"))
+        }
+        _ => None,
+    }
+}
+
+fn truncate_log(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        s.to_string()
+    } else {
+        let mut out: String = s.chars().take(max_chars.saturating_sub(3)).collect();
+        out.push_str("...");
+        out
+    }
+}
+
+pub async fn terminate_child_bounded(child: &mut Child) {
+    if tokio::time::timeout(Duration::from_secs(2), child.wait())
+        .await
+        .is_err()
+    {
+        let _ = child.start_kill();
+        let _ = tokio::time::timeout(Duration::from_secs(1), child.wait()).await;
+    }
+}
+
+async fn spawn_acp_stdio(
+    argv: &[String],
+    cwd: &Path,
+) -> Result<
+    (
+        Child,
+        tokio::process::ChildStdin,
+        BufReader<tokio::process::ChildStdout>,
+    ),
+    OrbitError,
+> {
+    if argv.is_empty() {
+        return Err(OrbitError::invalid("empty ACP adapter argv"));
+    }
+    let mut child = Command::new(&argv[0])
+        .args(&argv[1..])
+        .current_dir(cwd)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| {
+            OrbitError::invalid(format!("failed to spawn ACP adapter '{}': {e}", argv[0]))
+        })?;
+    let stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| OrbitError::invalid("ACP adapter stdin unavailable"))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| OrbitError::invalid("ACP adapter stdout unavailable"))?;
+    Ok((child, stdin, BufReader::new(stdout)))
+}
+
+async fn send_and_read_response(
+    stdin: &mut tokio::process::ChildStdin,
+    reader: &mut BufReader<tokio::process::ChildStdout>,
+    req: &Value,
+    req_id: u64,
+    timeout: Duration,
+) -> Result<Value, OrbitError> {
+    stdin
+        .write_all(format!("{req}\n").as_bytes())
+        .await
+        .map_err(|e| OrbitError::invalid(format!("ACP write failed: {e}")))?;
+    stdin
+        .flush()
+        .await
+        .map_err(|e| OrbitError::invalid(format!("ACP flush failed: {e}")))?;
+
+    let deadline = tokio::time::Instant::now() + timeout;
+    let mut line = String::new();
+    while tokio::time::Instant::now() < deadline {
+        line.clear();
+        let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+        match tokio::time::timeout(rem, reader.read_line(&mut line)).await {
+            Ok(Ok(0)) => {
+                return Err(OrbitError::invalid(
+                    "ACP adapter closed stdout before responding",
+                ));
+            }
+            Ok(Ok(_)) => {
+                if let Ok(val) = serde_json::from_str::<Value>(line.trim())
+                    && response_matches_id(&val, req_id)
+                {
+                    return Ok(val);
+                }
+            }
+            Ok(Err(e)) => return Err(OrbitError::invalid(format!("ACP read error: {e}"))),
+            Err(_) => break,
+        }
+    }
+    Err(OrbitError::invalid(format!(
+        "ACP adapter timed out waiting for response id={req_id}"
+    )))
+}
+
+/// Probe an ACP adapter via `initialize` (zero LLM spend).
+pub async fn probe_acp_adapter(
+    harness: &str,
+    argv: &[String],
+    cwd: &Path,
+    timeout_secs: f64,
+) -> AcpProbeReport {
+    let mut report = AcpProbeReport {
+        harness: harness.to_string(),
+        argv: argv.to_vec(),
+        ok: false,
+        protocol_version: None,
+        agent_name: None,
+        agent_version: None,
+        load_session: false,
+        session_resume: false,
+        session_list: false,
+        session_fork: false,
+        auth_methods: Vec::new(),
+        error: None,
+    };
+
+    let (mut child, mut stdin, mut reader) = match spawn_acp_stdio(argv, cwd).await {
+        Ok(t) => t,
+        Err(e) => {
+            report.error = Some(e.message);
+            return report;
+        }
+    };
+    let timeout = Duration::from_secs_f64(timeout_secs.clamp(1.0, 30.0));
+    let init_req = build_initialize_request(1);
+    let resp = send_and_read_response(&mut stdin, &mut reader, &init_req, 1, timeout).await;
+    drop(stdin);
+    let _ = child.start_kill();
+    let _ = tokio::time::timeout(Duration::from_secs(1), child.wait()).await;
+
+    match resp {
+        Ok(val) => {
+            if let Some(err) = val.get("error") {
+                report.error = Some(format!("initialize error: {err}"));
+                return report;
+            }
+            let res = &val["result"];
+            report.ok = true;
+            report.protocol_version = res.get("protocolVersion").and_then(Value::as_u64);
+            report.agent_name = res
+                .get("agentInfo")
+                .and_then(|a| a.get("name"))
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            report.agent_version = res
+                .get("agentInfo")
+                .and_then(|a| a.get("version"))
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            report.load_session = supports_load_session(res);
+            report.session_resume = supports_resume_session(res);
+            report.session_list = supports_list_sessions(res);
+            report.session_fork = supports_fork_session(res);
+            report.auth_methods = extract_auth_methods(res);
+        }
+        Err(e) => {
+            report.error = Some(e.message);
+        }
+    }
+    report
+}
+
+/// Discover live/persisted sessions on an ACP adapter via `initialize` + `session/list`.
+pub async fn list_acp_sessions(
+    argv: &[String],
+    cwd: &Path,
+    timeout_secs: f64,
+) -> Result<Vec<AcpSessionInfo>, OrbitError> {
+    let (mut child, mut stdin, mut reader) = spawn_acp_stdio(argv, cwd).await?;
+    let timeout = Duration::from_secs_f64(timeout_secs.clamp(1.0, 30.0));
+    let init_val = send_and_read_response(
+        &mut stdin,
+        &mut reader,
+        &build_initialize_request(1),
+        1,
+        timeout,
+    )
+    .await;
+    let init_val = match init_val {
+        Ok(v) => v,
+        Err(e) => {
+            drop(stdin);
+            let _ = child.start_kill();
+            return Err(e);
+        }
+    };
+    if let Some(err) = init_val.get("error") {
+        drop(stdin);
+        let _ = child.start_kill();
+        return Err(OrbitError::invalid(format!("ACP initialize failed: {err}")));
+    }
+    let res = &init_val["result"];
+    if !supports_list_sessions(res) {
+        drop(stdin);
+        let _ = child.start_kill();
+        return Err(OrbitError::invalid(
+            "ACP agent does not advertise session/list capability",
+        ));
+    }
+    let list_req = json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "session/list",
+        "params": {
+            "cwd": cwd.display().to_string()
+        }
+    });
+    let list_val = send_and_read_response(&mut stdin, &mut reader, &list_req, 2, timeout).await;
+    drop(stdin);
+    let _ = child.start_kill();
+    let _ = tokio::time::timeout(Duration::from_secs(1), child.wait()).await;
+
+    let list_val = list_val?;
+    if let Some(err) = list_val.get("error") {
+        let hint = if is_auth_error(err) {
+            format!(" ({})", format_auth_hint(&extract_auth_methods(res)))
+        } else {
+            String::new()
+        };
+        return Err(OrbitError::invalid(format!(
+            "ACP session/list failed: {err}{hint}"
+        )));
+    }
+    let mut sessions: Vec<AcpSessionInfo> = list_val["result"]
+        .get("sessions")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|s| {
+                    let sid = s
+                        .get("sessionId")
+                        .or_else(|| s.get("id"))
+                        .and_then(Value::as_str)?
+                        .to_string();
+                    Some(AcpSessionInfo {
+                        session_id: sid,
+                        cwd: s.get("cwd").and_then(Value::as_str).map(str::to_string),
+                        title: s.get("title").and_then(Value::as_str).map(str::to_string),
+                        updated_at: s
+                            .get("updatedAt")
+                            .or_else(|| s.get("updated_at"))
+                            .and_then(Value::as_str)
+                            .map(str::to_string),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    sessions.sort_by(|a, b| {
+        b.updated_at
+            .as_deref()
+            .unwrap_or("")
+            .cmp(a.updated_at.as_deref().unwrap_or(""))
+            .then_with(|| a.session_id.cmp(&b.session_id))
+    });
+    Ok(sessions)
+}
+
+/// Explicitly create a new ACP session via `initialize` + `session/new`
+/// (ONLY invoked by explicit human CLI `orbit bind --transport acp --new-session`, never by `orbitd`).
+pub async fn create_acp_session(
+    argv: &[String],
+    cwd: &Path,
+    timeout_secs: f64,
+) -> Result<String, OrbitError> {
+    let (mut child, mut stdin, mut reader) = spawn_acp_stdio(argv, cwd).await?;
+    let timeout = Duration::from_secs_f64(timeout_secs.clamp(1.0, 30.0));
+    let init_val = send_and_read_response(
+        &mut stdin,
+        &mut reader,
+        &build_initialize_request(1),
+        1,
+        timeout,
+    )
+    .await;
+    let init_val = match init_val {
+        Ok(v) => v,
+        Err(e) => {
+            drop(stdin);
+            let _ = child.start_kill();
+            return Err(e);
+        }
+    };
+    if let Some(err) = init_val.get("error") {
+        drop(stdin);
+        let _ = child.start_kill();
+        return Err(OrbitError::invalid(format!("ACP initialize failed: {err}")));
+    }
+    let res = &init_val["result"];
+    let new_req = json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "session/new",
+        "params": {
+            "cwd": cwd.display().to_string(),
+            "mcpServers": []
+        }
+    });
+    let new_val = send_and_read_response(&mut stdin, &mut reader, &new_req, 2, timeout).await;
+    drop(stdin);
+    let _ = child.start_kill();
+    let _ = tokio::time::timeout(Duration::from_secs(1), child.wait()).await;
+
+    let new_val = new_val?;
+    if let Some(err) = new_val.get("error") {
+        let hint = if is_auth_error(err) {
+            format!(" ({})", format_auth_hint(&extract_auth_methods(res)))
+        } else {
+            String::new()
+        };
+        return Err(OrbitError::invalid(format!(
+            "ACP session/new failed: {err}{hint}"
+        )));
+    }
+    new_val["result"]
+        .get("sessionId")
+        .or_else(|| new_val["result"].get("id"))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .ok_or_else(|| OrbitError::invalid("ACP session/new response missing sessionId"))
+}

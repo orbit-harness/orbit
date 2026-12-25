@@ -318,6 +318,41 @@ pub struct DecisionCard {
     pub response: Option<CardResponse>,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AcpPermissionPolicy {
+    /// Bridge live `session/request_permission` requests to an Orbit Decision Card so the human
+    /// chooses `allow_once` / `allow_always` / `reject_once` right inside `orbit tui` (default).
+    #[default]
+    Supervised,
+    /// On trusted repos, auto-approve workspace-scoped read/edit/test tool calls (`allow_once`)
+    /// while still gating destructive/out-of-workspace actions via Decision Card.
+    WorkspaceAuto,
+    /// Strictly cancel every `session/request_permission` immediately and raise a Decision Card.
+    FailClosed,
+}
+
+impl AcpPermissionPolicy {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Supervised => "supervised",
+            Self::WorkspaceAuto => "workspace_auto",
+            Self::FailClosed => "fail_closed",
+        }
+    }
+
+    pub fn parse_str(value: &str) -> Result<Self, OrbitError> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "supervised" | "card" | "interactive" => Ok(Self::Supervised),
+            "workspace_auto" | "workspace-auto" | "auto" => Ok(Self::WorkspaceAuto),
+            "fail_closed" | "fail-closed" | "strict" => Ok(Self::FailClosed),
+            other => Err(OrbitError::invalid(format!(
+                "invalid acp permission policy '{other}'; expected supervised, workspace_auto, or fail_closed"
+            ))),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TaskStateV5 {
     pub schema_version: u32,
@@ -327,6 +362,8 @@ pub struct TaskStateV5 {
     pub mode: TaskMode,
     #[serde(default)]
     pub execution_mode: ExecutionMode,
+    #[serde(default)]
+    pub acp_permission_policy: AcpPermissionPolicy,
     #[serde(default = "default_max_hops")]
     pub max_hops: u32,
     #[serde(default = "default_restart_limit")]

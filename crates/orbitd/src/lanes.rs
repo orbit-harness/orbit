@@ -149,6 +149,140 @@ pub fn recover_stranded_effects(
     Ok(retired)
 }
 
+/// Non-blocking per-role worker pool used by the standing `orbitd` daemon loop so a long
+/// ACP turn in one role (e.g. Executor) NEVER blocks wakes for Planner or Reviewer.
+#[derive(Default)]
+pub struct DaemonRuntime {
+    active_roles: BTreeMap<String, tokio::task::JoinHandle<Vec<LaneOutcome>>>,
+    recovered_startup: bool,
+}
+
+impl DaemonRuntime {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Returns the number of role workers currently executing in the background.
+    pub fn active_worker_count(&self) -> usize {
+        self.active_roles.len()
+    }
+
+    /// Execute one non-blocking daemon tick:
+    /// 1. On startup only, recover any stranded `in_flight` effects left by a crashed daemon.
+    /// 2. Harvest outcomes from any background role workers that completed since the last tick.
+    /// 3. Spawn background workers for idle roles that have pending `wake` tickets, returning immediately.
+    pub async fn run_tick_nonblocking(
+        &mut self,
+        cfg: &LaneConfig,
+    ) -> Result<TickReport, OrbitError> {
+        let canonical = validate_canonical_root(&cfg.root)?;
+        let recovered_stranded = if !self.recovered_startup {
+            self.recovered_startup = true;
+            recover_stranded_effects(&canonical, cfg.timeout_secs)?
+        } else {
+            Vec::new()
+        };
+
+        let mut lane_outcomes = Vec::new();
+        let finished_roles: Vec<String> = self
+            .active_roles
+            .iter()
+            .filter(|(_, h)| h.is_finished())
+            .map(|(r, _)| r.clone())
+            .collect();
+        for role in finished_roles {
+            if let Some(handle) = self.active_roles.remove(&role)
+                && let Ok(mut items) = handle.await
+            {
+                lane_outcomes.append(&mut items);
+            }
+        }
+
+        if require_trusted_for_automation(&canonical, cfg.trust_file.as_deref()).is_err() {
+            return Ok(TickReport {
+                root: canonical.display().to_string(),
+                skipped_untrusted: true,
+                recovered_stranded,
+                lane_outcomes,
+            });
+        }
+
+        let ro = JsonlDirStorage::open(&canonical, OpenMode::ReadOnly)?;
+        let all_effects = EffectJournal::read_all(&canonical)?;
+        let latest_effects = EffectJournal::latest_by_ticket(&all_effects);
+        let sessions = list_sessions(&canonical, None)?;
+
+        for role in ROLE_LANES {
+            if self.active_roles.contains_key(role) {
+                continue;
+            }
+            let msgs = ro.read_inbox(role).unwrap_or_default();
+            let pending: Vec<InboxMessage> = msgs
+                .into_iter()
+                .filter(|m| {
+                    m.kind == "wake"
+                        && !EffectJournal::is_ticket_terminal(&latest_effects, &m.id)
+                        && latest_effects
+                            .get(&m.id)
+                            .is_none_or(|rec| rec.status != EffectStatus::InFlight)
+                })
+                .collect();
+            if pending.is_empty() {
+                continue;
+            }
+            let role_name = role.to_string();
+            let lane_cfg = cfg.clone();
+            let lane_root = canonical.clone();
+            let lane_sessions = sessions.clone();
+            let lane_effects = all_effects.clone();
+            let handle = tokio::spawn(async move {
+                process_role_lane(
+                    lane_cfg,
+                    lane_root,
+                    role_name,
+                    pending,
+                    lane_sessions,
+                    lane_effects,
+                )
+                .await
+            });
+            self.active_roles.insert(role.to_string(), handle);
+        }
+
+        Ok(TickReport {
+            root: canonical.display().to_string(),
+            skipped_untrusted: false,
+            recovered_stranded,
+            lane_outcomes,
+        })
+    }
+
+    /// Await all currently running background role workers to completion and return their outcomes.
+    pub async fn drain_active_lanes(&mut self) -> Vec<LaneOutcome> {
+        let handles: Vec<_> = std::mem::take(&mut self.active_roles)
+            .into_values()
+            .collect();
+        let mut out = Vec::new();
+        for handle in handles {
+            if let Ok(mut items) = handle.await {
+                out.append(&mut items);
+            }
+        }
+        out
+    }
+
+    /// Cleanly abort/drain background role workers on daemon shutdown.
+    pub async fn shutdown(&mut self) {
+        let handles: Vec<_> = std::mem::take(&mut self.active_roles)
+            .into_values()
+            .collect();
+        for handle in handles {
+            handle.abort();
+            let _ = handle.await;
+        }
+    }
+}
+
 /// Execute one deterministic `orbitd` cycle:
 /// 1. Recover any stranded `in_flight` effects (`in_flight` -> `unverifiable` + Decision Card).
 /// 2. Enforce explicit `trust.json` gate before dispatching wakes or running hooks.
@@ -512,6 +646,7 @@ async fn process_single_ticket(
         ticket: ticket.clone(),
         session: seat.clone(),
         prompt_text,
+        acp_permission_policy: task.acp_permission_policy,
         restart_limit: task.restart_limit,
         prior_cold_resumes,
         timeout_secs: cfg.timeout_secs,

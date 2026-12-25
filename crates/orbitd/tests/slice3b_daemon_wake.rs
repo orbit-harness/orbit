@@ -857,9 +857,17 @@ async fn scenario_03_acp_capability_probe_and_fail_closed() {
         "no acp_session_id",
     );
 
-    // 4. Agent requests permission mid-wake -> cancelled fail-closed + Orbit Decision Card.
+    // 4. Agent requests permission mid-wake under strict fail_closed policy -> cancelled + Decision Card.
     create_task(root, "acp_perm_task");
     configure_always_on(&area, "acp_perm_task", 10, 2);
+    orbit_core::v5::sessions::set_task_acp_permission_policy(
+        root,
+        "acp_perm_task",
+        "planner/p1",
+        orbit_core::v5::schema::AcpPermissionPolicy::FailClosed,
+        5.0,
+    )
+    .expect("set fail_closed policy");
     let perm_capture = area.base.join("acp_perm_capture.jsonl");
     bind_seat_with_acp(
         &area,

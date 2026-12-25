@@ -10,6 +10,7 @@
 //! - Agents NEVER spawn other agents: `orbitd` only wakes already human-bound role
 //!   seats from `.orbit/sessions.json` and fails closed to Human Gate Decision Cards.
 
+pub mod acp_client;
 pub mod effect_log;
 pub mod hooks;
 pub mod lanes;
@@ -27,6 +28,10 @@ use orbit_core::v5::schema::LivenessState;
 use orbit_core::v5::{evaluate_pid_liveness, now_board_timestamp};
 use serde::{Deserialize, Serialize};
 
+pub use acp_client::{
+    AcpAuthMethod, AcpPermissionOption, AcpProbeReport, AcpSessionInfo, create_acp_session,
+    list_acp_sessions, probe_acp_adapter,
+};
 pub use effect_log::{
     DaemonPidInfo, EffectJournal, EffectRecord, EffectStatus, V5_DAEMON_DIR, V5_EFFECTS_REL,
     V5_PID_REL,
@@ -36,7 +41,8 @@ pub use hooks::{
     run_transition_hooks,
 };
 pub use lanes::{
-    LaneConfig, LaneOutcome, ROLE_LANES, TickReport, recover_stranded_effects, run_tick,
+    DaemonRuntime, LaneConfig, LaneOutcome, ROLE_LANES, TickReport, recover_stranded_effects,
+    run_tick,
 };
 pub use remote::{
     RemoteWakePayload, RemoteWakeResponse, execute_remote_wake, serve_remote_handshake,
@@ -139,12 +145,17 @@ pub async fn run_daemon_loop(opts: DaemonLoopOptions) -> Result<Vec<TickReport>,
     };
 
     const MAX_RETAINED_UNBOUNDED_REPORTS: usize = 64;
+    let mut runtime = DaemonRuntime::new();
     let mut reports = Vec::new();
     let mut ticks: u64 = 0;
     let poll = Duration::from_millis(opts.poll_ms.max(25));
 
     loop {
-        let report = run_tick(&cfg).await?;
+        let report = if opts.max_ticks.is_some() {
+            run_tick(&cfg).await?
+        } else {
+            runtime.run_tick_nonblocking(&cfg).await?
+        };
         if opts.max_ticks.is_none() && reports.len() >= MAX_RETAINED_UNBOUNDED_REPORTS {
             reports.remove(0);
         }
@@ -163,6 +174,7 @@ pub async fn run_daemon_loop(opts: DaemonLoopOptions) -> Result<Vec<TickReport>,
         }
     }
 
+    runtime.shutdown().await;
     let _ = EffectJournal::remove_pid_file(&canonical);
     Ok(reports)
 }

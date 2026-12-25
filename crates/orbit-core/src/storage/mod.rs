@@ -450,6 +450,7 @@ pub(crate) fn build_created_task(
         goal,
         mode: req.mode,
         execution_mode: req.execution_mode,
+        acp_permission_policy: crate::v5::schema::AcpPermissionPolicy::default(),
         max_hops: crate::v5::schema::default_max_hops(),
         restart_limit: crate::v5::schema::default_restart_limit(),
         confirm_wake: false,
@@ -541,11 +542,18 @@ pub(crate) fn apply_handoff_transition(
             state.blocked_by.clear();
         }
     }
+    let mut stage_changed = false;
     if let Some(stage) = req.stage {
         let cleaned = sanitize_line(&stage, 128);
         if !cleaned.is_empty() {
+            if cleaned != state.stage {
+                stage_changed = true;
+            }
             state.stage = cleaned;
         }
+    }
+    if stage_changed || is_human_actor(&req.actor) {
+        state.hop_count = 0;
     }
     if let Some(next) = req.next {
         state.next = sanitize_line(&next, 512);
@@ -634,6 +642,8 @@ pub(crate) fn apply_decision_transition(
 
     state.head_event_id = Some(ev_id);
     state.decision_count += 1;
+    // Human-approved decision resets the continuous unsupervised wake chain counter.
+    state.hop_count = 0;
     state.updated_at = now;
     state.rev_seq += 1;
     state.recompute_revision()?;
@@ -975,6 +985,10 @@ pub(crate) fn apply_answer_card_transition(
     };
 
     state.head_event_id = Some(ev_id);
+    if matches!(req.status, CardStatus::Answered | CardStatus::Dismissed) {
+        // Human response to a Decision Card resets the continuous unsupervised wake chain counter.
+        state.hop_count = 0;
+    }
     state.updated_at = now;
     state.rev_seq += 1;
     state.recompute_revision()?;
@@ -1174,4 +1188,13 @@ pub(crate) fn apply_compact_events(
     state.rev_seq += 1;
     state.recompute_revision()?;
     Ok(event)
+}
+
+fn is_human_actor(actor: &str) -> bool {
+    let lower = actor.trim().to_ascii_lowercase();
+    lower == "human"
+        || lower.starts_with("human/")
+        || lower == "user"
+        || lower.starts_with("user/")
+        || lower == "solo/orbit-tui"
 }

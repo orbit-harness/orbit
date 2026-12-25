@@ -13,13 +13,24 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use orbit_core::OrbitError;
-use orbit_core::v5::schema::InboxMessage;
+use orbit_core::storage::{JsonlDirStorage, OpenCardRequest, OpenMode, Storage};
+use orbit_core::v5::acp_catalog::resolve_acp_command;
+use orbit_core::v5::now_board_timestamp;
+use orbit_core::v5::schema::{
+    AcpPermissionPolicy, CardOption, CardStatus, DecisionCardKind, InboxMessage,
+};
 use orbit_core::v5::sessions::{SessionRecord, TransportKind};
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
+
+use crate::acp_client::{
+    build_initialize_request, extract_auth_methods, extract_permission_options, format_auth_hint,
+    format_session_update_log_line, is_auth_error, is_workspace_safe_permission,
+    response_matches_id, supports_load_session, supports_resume_session, terminate_child_bounded,
+};
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -247,6 +258,7 @@ pub struct WakeContext {
     pub ticket: InboxMessage,
     pub session: SessionRecord,
     pub prompt_text: String,
+    pub acp_permission_policy: AcpPermissionPolicy,
     pub restart_limit: u32,
     pub prior_cold_resumes: u32,
     pub timeout_secs: f64,
@@ -509,22 +521,24 @@ impl WakeTransport for PiRpcTransport {
     }
 }
 
-/// Tier 1B: Real Agent Client Protocol (ACP v1, JSON-RPC 2.0 over stdio) transport.
+/// Tier 1B: Production Agent Client Protocol (ACP v1, JSON-RPC 2.0 over stdio) transport.
 ///
 /// Lifecycle (strictly aligned to ACP v1 spec + Orbit's never-spawn boundary):
 /// 1. `initialize` (`protocolVersion: 1`, `clientCapabilities`, `clientInfo`) -> reads `agentCapabilities`.
-/// 2. Requires a human-bound `acp_session_id` and `agentCapabilities.loadSession` (or `resumeSession`);
-///    calls `session/load` (or `session/resume`) with `{ sessionId, cwd, mcpServers: [] }`.
-///    NEVER silently calls `session/new` to spawn a blank session!
-/// 3. Calls `session/prompt` with `{ sessionId, prompt: [{ type: "text", text }] }`.
-/// 4. Drains streaming `session/update` notifications until the `session/prompt` response (`stopReason`).
-/// 5. If the agent sends an agent->client `session/request_permission` request mid-turn,
-///    responds fail-closed with `cancelled` and returns `acp_permission_required` so `lanes.rs`
-///    opens an Orbit Confirm Decision Card (and fires `on-card` hooks).
+/// 2. Requires a human-bound `acp_session_id` and prefers `session/resume` (zero history replay)
+///    when advertised, falling back to `session/load`. NEVER silently calls `session/new`!
+/// 3. Calls `session/prompt` with split timeouts (handshake vs streaming idle heartbeat vs max turn).
+/// 4. Streams readable `session/update` progress to `.orbit/tasks/<task>/runs/<ticket_id>/acp.log`.
+/// 5. Enforces `ctx.acp_permission_policy` on `session/request_permission`:
+///    - `Supervised` (default): opens a live Orbit Select Decision Card and forwards the human's
+///      exact chosen `optionId` back over JSON-RPC to the waiting agent!
+///    - `WorkspaceAuto`: auto-approves workspace-safe read/edit/test actions (`allow_once`),
+///      bridging destructive/out-of-workspace actions to a Supervised Decision Card.
+///    - `FailClosed`: cancels immediately and fails closed with `acp_permission_required`.
 pub struct AcpTransport;
 
 impl AcpTransport {
-    fn resolve_adapter_argv(ctx: &WakeContext) -> Option<Vec<String>> {
+    pub fn resolve_adapter_argv(ctx: &WakeContext) -> Option<Vec<String>> {
         if let Some(argv) = ctx.session.handle.as_deref().and_then(parse_cmd_handle) {
             return Some(argv);
         }
@@ -534,41 +548,177 @@ impl AcpTransport {
                 return Some(argv);
             }
         }
-        let candidates: &[&[&str]] = match ctx.session.harness.as_deref() {
-            Some("antigravity") | Some("agy") => &[&["agy", "acp"], &["antigravity-acp"]],
-            Some("codex") => &[&["codex-acp"]],
-            Some("claude-code") | Some("claude") => &[&["claude-agent-acp"]],
-            Some("pi") => &[&["pi-acp"]],
-            Some("opencode") => &[&["opencode"]],
-            Some("gemini") => &[&["gemini"]],
-            _ => return None,
-        };
-        for argv in candidates {
-            if let Some(bin) = argv.first()
-                && which_exists(bin)
+        match resolve_acp_command(
+            ctx.session.harness.as_deref(),
+            ctx.session.handle.as_deref(),
+            Some(&ctx.root),
+        ) {
+            Ok(resolved) if resolved.available => Some(resolved.argv),
+            _ => None,
+        }
+    }
+}
+
+fn env_timeout_secs(var: &str, default_secs: f64, min_secs: f64, max_secs: f64) -> Duration {
+    let secs = std::env::var(var)
+        .ok()
+        .and_then(|v| v.trim().parse::<f64>().ok())
+        .unwrap_or(default_secs)
+        .clamp(min_secs, max_secs);
+    Duration::from_secs_f64(secs)
+}
+
+fn append_acp_run_log(root: &Path, task_id: &str, ticket_id: &str, line: &str) {
+    let safe_ticket: String = ticket_id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '_' | '-') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let run_dir = root
+        .join(".orbit")
+        .join("tasks")
+        .join(task_id)
+        .join("runs")
+        .join(if safe_ticket.is_empty() {
+            "acp_turn"
+        } else {
+            &safe_ticket
+        });
+    if std::fs::create_dir_all(&run_dir).is_err() {
+        return;
+    }
+    let log_path = run_dir.join("acp.log");
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log_path)
+    {
+        let _ = writeln!(f, "{} {line}", now_board_timestamp());
+    }
+}
+
+enum PermissionResolution {
+    Selected(String),
+    HumanCancelled,
+    TimedOutOrFailClosed,
+}
+
+async fn resolve_supervised_permission_via_card(
+    ctx: &WakeContext,
+    tool_title: &str,
+    params: &Value,
+    perm_wait_timeout: Duration,
+) -> PermissionResolution {
+    let raw_opts = extract_permission_options(params);
+    let mut card_options: Vec<CardOption> = raw_opts
+        .iter()
+        .map(|o| CardOption {
+            id: o.option_id.clone(),
+            label: format!("{} ({})", o.name, o.kind),
+            description: None,
+        })
+        .collect();
+    if !card_options.iter().any(|o| o.id == "cancel") {
+        card_options.push(CardOption {
+            id: "cancel".to_string(),
+            label: "Cancel permission request".to_string(),
+            description: Some("Deny and abort this tool action".to_string()),
+        });
+    }
+    let recommended = raw_opts
+        .iter()
+        .find(|o| o.kind == "allow_once")
+        .map(|o| o.option_id.clone())
+        .or_else(|| Some("cancel".to_string()));
+
+    let Ok(mut store) = JsonlDirStorage::open(&ctx.root, OpenMode::ReadWrite) else {
+        return PermissionResolution::TimedOutOrFailClosed;
+    };
+    let Ok((_, card)) = store.open_card(OpenCardRequest {
+        task_id: ctx.task_id.clone(),
+        actor: "orbitd".to_string(),
+        slice_id: None,
+        title: format!("ACP permission ({}): {tool_title}", ctx.target_role),
+        prompt: format!(
+            "ACP agent '{}' (role '{}', session '{}') requests permission for '{}'. Answer in `orbit tui` (`a`) or `orbit card answer`.",
+            ctx.session.session_id,
+            ctx.target_role,
+            ctx.session.acp_session_id.as_deref().unwrap_or(""),
+            tool_title
+        ),
+        context_refs: vec![
+            format!("acp_permission:{}", ctx.ticket.id),
+            format!("ticket:{}", ctx.ticket.id),
+        ],
+        kind: DecisionCardKind::Select {
+            options: card_options,
+            recommended,
+            multi: false,
+        },
+        timeout_at: None,
+        op_id: None,
+    }) else {
+        return PermissionResolution::TimedOutOrFailClosed;
+    };
+    drop(store);
+
+    append_acp_run_log(
+        &ctx.root,
+        &ctx.task_id,
+        &ctx.ticket.id,
+        &format!(
+            "[PERM] opened Decision Card {} for '{}' (waiting up to {:.0}s)",
+            card.id,
+            tool_title,
+            perm_wait_timeout.as_secs_f64()
+        ),
+    );
+
+    let deadline = tokio::time::Instant::now() + perm_wait_timeout;
+    let poll = Duration::from_millis(120);
+    while tokio::time::Instant::now() < deadline {
+        if let Ok(ro) = JsonlDirStorage::open(&ctx.root, OpenMode::ReadOnly)
+            && let Ok(task) = ro.get_task(&ctx.task_id)
+            && let Some(cur) = task.cards.iter().find(|c| c.id == card.id)
+            && cur.status != CardStatus::Pending
+        {
+            if cur.status == CardStatus::Answered
+                && let Some(resp) = cur.response.as_ref()
+                && let Some(choice) = resp.value.as_str()
+                && choice != "cancel"
+                && !choice.trim().is_empty()
             {
-                return Some(argv.iter().map(|s| (*s).to_string()).collect());
+                append_acp_run_log(
+                    &ctx.root,
+                    &ctx.task_id,
+                    &ctx.ticket.id,
+                    &format!("[PERM] human approved {} -> optionId={choice}", card.id),
+                );
+                return PermissionResolution::Selected(choice.to_string());
             }
+            append_acp_run_log(
+                &ctx.root,
+                &ctx.task_id,
+                &ctx.ticket.id,
+                &format!("[PERM] human denied/cancelled {}", card.id),
+            );
+            return PermissionResolution::HumanCancelled;
         }
-        None
+        tokio::time::sleep(poll).await;
     }
-}
 
-fn which_exists(bin: &str) -> bool {
-    if let Ok(path_var) = std::env::var("PATH") {
-        for dir in std::env::split_paths(&path_var) {
-            let candidate = dir.join(bin);
-            if candidate.is_file() {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-fn acp_response_matches_id(val: &Value, expected_id: u64) -> bool {
-    val.get("id").and_then(Value::as_u64) == Some(expected_id)
-        && (val.get("result").is_some() || val.get("error").is_some())
+    append_acp_run_log(
+        &ctx.root,
+        &ctx.task_id,
+        &ctx.ticket.id,
+        &format!("[PERM] timed out waiting for Decision Card {}", card.id),
+    );
+    PermissionResolution::TimedOutOrFailClosed
 }
 
 impl WakeTransport for AcpTransport {
@@ -589,7 +739,7 @@ impl WakeTransport for AcpTransport {
                     transport: TransportKind::Acp,
                     status: DeliveryStatus::FailedClosed {
                         reason: "acp_session_id_missing".to_string(),
-                        detail: "ACP seat has no bound acp_session_id; bind with `--acp-session <id>` (orbitd never auto-spawns blank session/new)".to_string(),
+                        detail: "ACP seat has no bound acp_session_id; bind with `--acp-session <id>` or `--latest`/`--new-session` (orbitd never auto-spawns blank session/new)".to_string(),
                     },
                     detail: "missing bound acp_session_id".to_string(),
                     response_payload: None,
@@ -601,7 +751,10 @@ impl WakeTransport for AcpTransport {
                     transport: TransportKind::Acp,
                     status: DeliveryStatus::FailedClosed {
                         reason: "acp_unavailable".to_string(),
-                        detail: "no ACP adapter binary detected (agy acp / claude-agent-acp / codex-acp / antigravity-acp / pi-acp) and no cmd: handle configured".to_string(),
+                        detail: format!(
+                            "no ACP adapter binary or npx fallback resolved for harness '{}' (run `orbit acp doctor`)",
+                            ctx.session.harness.as_deref().unwrap_or("unknown")
+                        ),
                     },
                     detail: "acp adapter unavailable".to_string(),
                     response_payload: None,
@@ -609,12 +762,24 @@ impl WakeTransport for AcpTransport {
             };
 
             let (program, args) = (&argv[0], &argv[1..]);
+            append_acp_run_log(
+                &ctx.root,
+                &ctx.task_id,
+                &ctx.ticket.id,
+                &format!(
+                    "[START] spawning ACP adapter `{}` for role={} session={acp_session_id} policy={}",
+                    argv.join(" "),
+                    ctx.target_role,
+                    ctx.acp_permission_policy.as_str()
+                ),
+            );
             let mut child = match Command::new(program)
                 .args(args)
                 .current_dir(&ctx.root)
                 .stdin(std::process::Stdio::piped())
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped())
+                .kill_on_drop(true)
                 .spawn()
             {
                 Ok(c) => c,
@@ -650,30 +815,19 @@ impl WakeTransport for AcpTransport {
                 };
             };
             let mut reader = BufReader::new(stdout);
-            let deadline = tokio::time::Instant::now()
-                + Duration::from_secs_f64(ctx.timeout_secs.clamp(0.5, 30.0));
+
+            // Split timeouts: short handshake/attach deadlines vs long streaming turn budgets.
+            let init_timeout = Duration::from_secs_f64(ctx.timeout_secs.clamp(2.0, 15.0));
+            let attach_timeout = Duration::from_secs_f64((ctx.timeout_secs * 2.0).clamp(3.0, 30.0));
+            let idle_heartbeat_timeout =
+                env_timeout_secs("ORBIT_ACP_IDLE_TIMEOUT_SECS", 300.0, 1.0, 3600.0);
+            let max_turn_timeout =
+                env_timeout_secs("ORBIT_ACP_TURN_TIMEOUT_SECS", 1800.0, 2.0, 7200.0);
+            let perm_wait_timeout =
+                env_timeout_secs("ORBIT_ACP_PERM_TIMEOUT_SECS", 600.0, 1.0, 3600.0);
 
             // 1. ACP v1 `initialize`
-            let init_req = json!({
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "initialize",
-                "params": {
-                    "protocolVersion": 1,
-                    "clientCapabilities": {
-                        "fs": {
-                            "readTextFile": false,
-                            "writeTextFile": false
-                        },
-                        "terminal": false
-                    },
-                    "clientInfo": {
-                        "name": "orbitd",
-                        "title": "Orbit Wake Daemon",
-                        "version": env!("CARGO_PKG_VERSION")
-                    }
-                }
-            });
+            let init_req = build_initialize_request(1);
             if let Err(e) = stdin.write_all(format!("{init_req}\n").as_bytes()).await {
                 let _ = child.start_kill();
                 return DeliveryReceipt {
@@ -685,16 +839,17 @@ impl WakeTransport for AcpTransport {
             }
             let _ = stdin.flush().await;
 
+            let init_deadline = tokio::time::Instant::now() + init_timeout;
             let mut init_val: Option<Value> = None;
             let mut line = String::new();
-            while tokio::time::Instant::now() < deadline {
+            while tokio::time::Instant::now() < init_deadline {
                 line.clear();
-                let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+                let rem = init_deadline.saturating_duration_since(tokio::time::Instant::now());
                 match tokio::time::timeout(rem, reader.read_line(&mut line)).await {
                     Ok(Ok(0)) => break,
                     Ok(Ok(_)) => {
                         if let Ok(val) = serde_json::from_str::<Value>(line.trim())
-                            && acp_response_matches_id(&val, 1)
+                            && response_matches_id(&val, 1)
                         {
                             init_val = Some(val);
                             break;
@@ -715,46 +870,47 @@ impl WakeTransport for AcpTransport {
                     response_payload: None,
                 };
             };
-            if init_val.get("error").is_some() {
+            if let Some(err) = init_val.get("error") {
                 let _ = child.start_kill();
                 return DeliveryReceipt {
                     transport: TransportKind::Acp,
                     status: DeliveryStatus::FailedClosed {
-                        reason: "acp_unavailable".to_string(),
-                        detail: format!("ACP initialize returned error: {}", init_val["error"]),
+                        reason: if is_auth_error(err) {
+                            "acp_auth_required".to_string()
+                        } else {
+                            "acp_unavailable".to_string()
+                        },
+                        detail: format!("ACP initialize returned error: {err}"),
                     },
                     detail: "ACP initialize error".to_string(),
                     response_payload: Some(init_val),
                 };
             }
 
-            let agent_caps = &init_val["result"]["agentCapabilities"];
-            let supports_load =
-                agent_caps.get("loadSession").and_then(Value::as_bool) == Some(true);
-            let supports_resume = agent_caps
-                .get("sessionCapabilities")
-                .and_then(|s| s.get("resume"))
-                .is_some_and(|v| !v.is_null() && v.as_bool() != Some(false))
-                || agent_caps.get("resumeSession").and_then(Value::as_bool) == Some(true);
+            let init_result = &init_val["result"];
+            let auth_methods = extract_auth_methods(init_result);
+            let supports_resume = supports_resume_session(init_result);
+            let supports_load = supports_load_session(init_result);
 
-            let attach_method = if supports_load {
-                "session/load"
-            } else if supports_resume {
+            // Prefer lightweight `session/resume` (zero history replay!) over `session/load`.
+            let attach_method = if supports_resume {
                 "session/resume"
+            } else if supports_load {
+                "session/load"
             } else {
                 let _ = child.start_kill();
                 return DeliveryReceipt {
                     transport: TransportKind::Acp,
                     status: DeliveryStatus::FailedClosed {
                         reason: "acp_load_session_unsupported".to_string(),
-                        detail: "ACP agent does not advertise loadSession or session/resume; refusing silent blank session/new".to_string(),
+                        detail: "ACP agent does not advertise session/resume or loadSession; refusing silent blank session/new".to_string(),
                     },
-                    detail: "ACP agent lacks loadSession/resume".to_string(),
+                    detail: "ACP agent lacks resume/loadSession".to_string(),
                     response_payload: Some(init_val),
                 };
             };
 
-            // 2. Attach to existing human-bound session (`session/load` or `session/resume`)
+            // 2. Attach to existing human-bound session (`session/resume` preferred, else `session/load`)
             let attach_req = json!({
                 "jsonrpc": "2.0",
                 "id": 2,
@@ -778,11 +934,12 @@ impl WakeTransport for AcpTransport {
             }
             let _ = stdin.flush().await;
 
+            let attach_deadline = tokio::time::Instant::now() + attach_timeout;
             let mut attach_val: Option<Value> = None;
             let mut replay_updates: usize = 0;
-            while tokio::time::Instant::now() < deadline {
+            while tokio::time::Instant::now() < attach_deadline {
                 line.clear();
-                let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+                let rem = attach_deadline.saturating_duration_since(tokio::time::Instant::now());
                 match tokio::time::timeout(rem, reader.read_line(&mut line)).await {
                     Ok(Ok(0)) => break,
                     Ok(Ok(_)) => {
@@ -791,7 +948,7 @@ impl WakeTransport for AcpTransport {
                                 replay_updates += 1;
                                 continue;
                             }
-                            if acp_response_matches_id(&val, 2) {
+                            if response_matches_id(&val, 2) {
                                 attach_val = Some(val);
                                 break;
                             }
@@ -812,21 +969,35 @@ impl WakeTransport for AcpTransport {
                     response_payload: None,
                 };
             };
-            if attach_val.get("error").is_some() {
+            if let Some(err) = attach_val.get("error") {
                 let _ = child.start_kill();
+                let (reason, hint) = if is_auth_error(err) {
+                    (
+                        "acp_auth_required".to_string(),
+                        format!(" {}", format_auth_hint(&auth_methods)),
+                    )
+                } else {
+                    ("acp_session_load_failed".to_string(), String::new())
+                };
                 return DeliveryReceipt {
                     transport: TransportKind::Acp,
                     status: DeliveryStatus::FailedClosed {
-                        reason: "acp_session_load_failed".to_string(),
+                        reason,
                         detail: format!(
-                            "ACP {attach_method} rejected session '{acp_session_id}': {}",
-                            attach_val["error"]
+                            "ACP {attach_method} rejected session '{acp_session_id}': {err}{hint}"
                         ),
                     },
                     detail: format!("{attach_method} rejected"),
                     response_payload: Some(attach_val),
                 };
             }
+
+            append_acp_run_log(
+                &ctx.root,
+                &ctx.task_id,
+                &ctx.ticket.id,
+                &format!("[ATTACH] {attach_method} ok (replay_updates={replay_updates})"),
+            );
 
             // 3. ACP v1 `session/prompt` with standard content blocks
             let prompt_req = json!({
@@ -854,15 +1025,22 @@ impl WakeTransport for AcpTransport {
             }
             let _ = stdin.flush().await;
 
-            // 4. Drain streaming `session/update` notifications and handle `session/request_permission`
-            //    fail-closed until final `session/prompt` response (`id: 3`, `stopReason`).
+            // 4. Stream `session/update` notifications (resetting idle heartbeat deadline!) and
+            //    handle `session/request_permission` per `ctx.acp_permission_policy` until `id: 3`.
+            let turn_hard_deadline = tokio::time::Instant::now() + max_turn_timeout;
+            let mut idle_deadline = tokio::time::Instant::now() + idle_heartbeat_timeout;
             let mut prompt_val: Option<Value> = None;
             let mut stream_updates: usize = 0;
-            let mut permission_request_summary: Option<String> = None;
+            let mut denied_permission_summary: Option<String> = None;
 
-            while tokio::time::Instant::now() < deadline {
+            loop {
+                let now = tokio::time::Instant::now();
+                let next_deadline = turn_hard_deadline.min(idle_deadline);
+                if now >= next_deadline {
+                    break;
+                }
                 line.clear();
-                let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+                let rem = next_deadline.saturating_duration_since(now);
                 match tokio::time::timeout(rem, reader.read_line(&mut line)).await {
                     Ok(Ok(0)) => break,
                     Ok(Ok(_)) => {
@@ -872,36 +1050,115 @@ impl WakeTransport for AcpTransport {
                         match val.get("method").and_then(Value::as_str) {
                             Some("session/update") => {
                                 stream_updates += 1;
+                                idle_deadline =
+                                    tokio::time::Instant::now() + idle_heartbeat_timeout;
+                                if let Some(formatted) = format_session_update_log_line(&val) {
+                                    append_acp_run_log(
+                                        &ctx.root,
+                                        &ctx.task_id,
+                                        &ctx.ticket.id,
+                                        &formatted,
+                                    );
+                                }
                                 continue;
                             }
                             Some("session/request_permission") => {
-                                let tool_title = val["params"]["toolCall"]["title"]
+                                let params = val.get("params").unwrap_or(&Value::Null);
+                                let tool_title = params["toolCall"]["title"]
                                     .as_str()
-                                    .or_else(|| val["params"]["title"].as_str())
+                                    .or_else(|| params["title"].as_str())
                                     .unwrap_or("unspecified tool action");
-                                permission_request_summary = Some(tool_title.to_string());
-                                // Fail closed per ACP v1 spec: cancel permission request so unattended
-                                // daemon NEVER auto-approves sensitive actions; Orbit surfaces a Decision Card.
-                                if let Some(req_id) = val.get("id") {
-                                    let cancel_resp = json!({
-                                        "jsonrpc": "2.0",
-                                        "id": req_id,
-                                        "result": {
-                                            "outcome": {
-                                                "outcome": "cancelled"
-                                            }
+                                let resolution = match ctx.acp_permission_policy {
+                                    AcpPermissionPolicy::FailClosed => {
+                                        PermissionResolution::TimedOutOrFailClosed
+                                    }
+                                    AcpPermissionPolicy::WorkspaceAuto => {
+                                        let opts = extract_permission_options(params);
+                                        if is_workspace_safe_permission(params, &ctx.root)
+                                            && let Some(allow) = opts
+                                                .iter()
+                                                .find(|o| o.kind == "allow_once")
+                                                .or_else(|| {
+                                                    opts.iter().find(|o| o.kind == "allow_always")
+                                                })
+                                        {
+                                            append_acp_run_log(
+                                                &ctx.root,
+                                                &ctx.task_id,
+                                                &ctx.ticket.id,
+                                                &format!(
+                                                    "[PERM] workspace_auto approved '{tool_title}' -> {}",
+                                                    allow.option_id
+                                                ),
+                                            );
+                                            PermissionResolution::Selected(allow.option_id.clone())
+                                        } else {
+                                            resolve_supervised_permission_via_card(
+                                                ctx,
+                                                tool_title,
+                                                params,
+                                                perm_wait_timeout,
+                                            )
+                                            .await
                                         }
-                                    });
-                                    let _ = stdin
-                                        .write_all(format!("{cancel_resp}\n").as_bytes())
-                                        .await;
+                                    }
+                                    AcpPermissionPolicy::Supervised => {
+                                        resolve_supervised_permission_via_card(
+                                            ctx,
+                                            tool_title,
+                                            params,
+                                            perm_wait_timeout,
+                                        )
+                                        .await
+                                    }
+                                };
+
+                                idle_deadline =
+                                    tokio::time::Instant::now() + idle_heartbeat_timeout;
+
+                                if let Some(req_id) = val.get("id") {
+                                    let resp = match resolution {
+                                        PermissionResolution::Selected(option_id) => json!({
+                                            "jsonrpc": "2.0",
+                                            "id": req_id,
+                                            "result": {
+                                                "outcome": {
+                                                    "outcome": "selected",
+                                                    "optionId": option_id
+                                                }
+                                            }
+                                        }),
+                                        PermissionResolution::HumanCancelled => json!({
+                                            "jsonrpc": "2.0",
+                                            "id": req_id,
+                                            "result": {
+                                                "outcome": {
+                                                    "outcome": "cancelled"
+                                                }
+                                            }
+                                        }),
+                                        PermissionResolution::TimedOutOrFailClosed => {
+                                            denied_permission_summary =
+                                                Some(tool_title.to_string());
+                                            json!({
+                                                "jsonrpc": "2.0",
+                                                "id": req_id,
+                                                "result": {
+                                                    "outcome": {
+                                                        "outcome": "cancelled"
+                                                    }
+                                                }
+                                            })
+                                        }
+                                    };
+                                    let _ = stdin.write_all(format!("{resp}\n").as_bytes()).await;
                                     let _ = stdin.flush().await;
                                 }
                                 continue;
                             }
                             _ => {}
                         }
-                        if acp_response_matches_id(&val, 3) {
+                        if response_matches_id(&val, 3) {
                             prompt_val = Some(val);
                             break;
                         }
@@ -911,9 +1168,15 @@ impl WakeTransport for AcpTransport {
             }
 
             drop(stdin);
-            let _ = child.wait().await;
+            terminate_child_bounded(&mut child).await;
 
-            if let Some(perm_title) = permission_request_summary {
+            if let Some(perm_title) = denied_permission_summary {
+                append_acp_run_log(
+                    &ctx.root,
+                    &ctx.task_id,
+                    &ctx.ticket.id,
+                    &format!("[END] cancelled at permission gate: {perm_title}"),
+                );
                 return DeliveryReceipt {
                     transport: TransportKind::Acp,
                     status: DeliveryStatus::FailedClosed {
@@ -928,6 +1191,12 @@ impl WakeTransport for AcpTransport {
             }
 
             let Some(resp_val) = prompt_val else {
+                append_acp_run_log(
+                    &ctx.root,
+                    &ctx.task_id,
+                    &ctx.ticket.id,
+                    "[END] timeout/eof waiting for session/prompt response",
+                );
                 return DeliveryReceipt {
                     transport: TransportKind::Acp,
                     status: DeliveryStatus::FailedClosed {
@@ -940,12 +1209,26 @@ impl WakeTransport for AcpTransport {
                 };
             };
 
-            if resp_val.get("error").is_some() {
+            if let Some(err) = resp_val.get("error") {
+                let (reason, hint) = if is_auth_error(err) {
+                    (
+                        "acp_auth_required".to_string(),
+                        format!(" {}", format_auth_hint(&auth_methods)),
+                    )
+                } else {
+                    ("acp_prompt_rejected".to_string(), String::new())
+                };
+                append_acp_run_log(
+                    &ctx.root,
+                    &ctx.task_id,
+                    &ctx.ticket.id,
+                    &format!("[END] prompt error: {err}"),
+                );
                 return DeliveryReceipt {
                     transport: TransportKind::Acp,
                     status: DeliveryStatus::FailedClosed {
-                        reason: "acp_prompt_rejected".to_string(),
-                        detail: format!("ACP session/prompt error: {}", resp_val["error"]),
+                        reason,
+                        detail: format!("ACP session/prompt error: {err}{hint}"),
                     },
                     detail: "ACP prompt error".to_string(),
                     response_payload: Some(resp_val),
@@ -956,6 +1239,14 @@ impl WakeTransport for AcpTransport {
                 .get("stopReason")
                 .and_then(Value::as_str)
                 .unwrap_or("");
+            append_acp_run_log(
+                &ctx.root,
+                &ctx.task_id,
+                &ctx.ticket.id,
+                &format!(
+                    "[END] stopReason={stop_reason} (attach={attach_method}, replay={replay_updates}, updates={stream_updates})"
+                ),
+            );
             if stop_reason == "end_turn" {
                 DeliveryReceipt {
                     transport: TransportKind::Acp,
@@ -1553,6 +1844,7 @@ mod tests {
                 updated_at: "2026-12-25 00:00".to_string(),
             },
             prompt_text: "hello".to_string(),
+            acp_permission_policy: AcpPermissionPolicy::Supervised,
             restart_limit: 2,
             prior_cold_resumes: 0,
             timeout_secs: 2.0,
@@ -1566,10 +1858,14 @@ mod tests {
             ])
         );
         ctx.session.handle = None;
-        if which_exists("agy") {
+        if orbit_core::v5::acp_catalog::find_executable_in_path("agy").is_some() {
             assert_eq!(
                 AcpTransport::resolve_adapter_argv(&ctx),
-                Some(vec!["agy".to_string(), "acp".to_string()])
+                Some(vec![
+                    "agy".to_string(),
+                    "acp".to_string(),
+                    "--stdio".to_string()
+                ])
             );
         }
     }
