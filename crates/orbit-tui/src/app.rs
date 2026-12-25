@@ -21,13 +21,14 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::graphics::GraphicsProtocol;
 use crate::layout::{
-    Divider, LOGS_LIMITS, RAIL_LIMITS, UiLayout, compute_layout, inner_rect, rect_contains,
-    scrollbar_click_to_offset,
+    Divider, LOGS_LIMITS, RAIL_LIMITS, UiLayout, compute_layout, inner_rect, pane_inner_rect,
+    rect_contains, scrollbar_click_to_offset,
 };
-use crate::theme::{Theme, ThemeKind};
+use crate::theme::{BorderMode, Theme, ThemeKind};
 use crate::v5_adapter::{
-    CardAnswerAction, ToggleModeAction, UnbindSeatAction, WakeRoleAction, compute_watch_signature,
-    is_v5_repo, load_repo_trusted, load_task_sessions, load_v5_task_detail,
+    CardAnswerAction, LiveRuntimeState, ToggleModeAction, UnbindSeatAction, WakeRoleAction,
+    compute_watch_signature, is_v5_repo, load_live_runtime, load_repo_trusted, load_task_sessions,
+    load_v5_task_detail,
 };
 use crate::views::diff::{DiffState, workspace_path_for};
 use crate::views::files::{FilesState, GrepHit, fuzzy_filter_files, grep_workspace};
@@ -68,6 +69,7 @@ pub enum BoardDocKind {
     Stage(PathBuf),
     Readme,
     History,
+    File(PathBuf),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,6 +85,23 @@ pub enum RailRow {
         task_id: String,
         label: String,
         doc: BoardDocKind,
+    },
+    StagesToggle {
+        task_id: String,
+        count: usize,
+    },
+    TaskDirToggle {
+        task_id: String,
+        dir_key: String,
+        label: String,
+        depth: usize,
+    },
+    TaskSubFile {
+        task_id: String,
+        path: PathBuf,
+        label: String,
+        depth: usize,
+        is_active_stage: bool,
     },
     ClosedToggle,
     ClaimsToggle,
@@ -401,6 +420,7 @@ pub struct AppState {
     pub v5_active: bool,
     pub selected_v5_task: Option<TaskStateV5>,
     pub selected_task_sessions: Vec<SessionRecord>,
+    pub live_runtime: LiveRuntimeState,
     pub repo_trusted: bool,
     pub selected_task: Option<String>,
     pub open_tabs: Vec<String>,
@@ -412,6 +432,7 @@ pub struct AppState {
     pub main_scroll: u16,
     pub main_h_scroll: u16,
     pub wrap_lines: bool,
+    pub show_all_slices: bool,
     pub rail_visible: bool,
     pub rail_user_override: Option<bool>,
     pub rail_cursor: usize,
@@ -421,6 +442,8 @@ pub struct AppState {
     pub show_closed: bool,
     pub show_claims: bool,
     pub expanded_tasks: HashSet<String>,
+    pub expanded_stages: HashSet<String>,
+    pub expanded_task_dirs: HashSet<String>,
     pub logs: LogTailState,
     pub files: FilesState,
     pub diff: DiffState,
@@ -429,6 +452,7 @@ pub struct AppState {
     pub readonly: bool,
     pub ascii: bool,
     pub theme: Theme,
+    pub border_mode: BorderMode,
     pub graphics_protocol: GraphicsProtocol,
     pub mouse_capture: bool,
     pub dirty: bool,
@@ -463,6 +487,7 @@ impl AppState {
             v5_active,
             selected_v5_task: None,
             selected_task_sessions: Vec::new(),
+            live_runtime: LiveRuntimeState::default(),
             repo_trusted,
             selected_task: None,
             open_tabs: Vec::new(),
@@ -474,6 +499,7 @@ impl AppState {
             main_scroll: 0,
             main_h_scroll: 0,
             wrap_lines: true,
+            show_all_slices: false,
             rail_visible,
             rail_user_override: None,
             rail_cursor: 0,
@@ -483,6 +509,8 @@ impl AppState {
             show_closed: false,
             show_claims: false,
             expanded_tasks: HashSet::new(),
+            expanded_stages: HashSet::new(),
+            expanded_task_dirs: HashSet::new(),
             logs: LogTailState::default(),
             files: FilesState::default(),
             diff: DiffState::default(),
@@ -491,6 +519,7 @@ impl AppState {
             readonly,
             ascii,
             theme: Theme::dark(),
+            border_mode: BorderMode::Auto,
             graphics_protocol: GraphicsProtocol::None,
             mouse_capture: true,
             dirty: true,
@@ -512,10 +541,84 @@ impl AppState {
         self.dirty = true;
     }
 
-    /// Render the active Board document through the bounded Markdown cache.
+    pub fn set_border_mode(&mut self, mode: BorderMode) {
+        self.border_mode = mode;
+        self.dirty = true;
+    }
+
+    pub fn use_borders(&self) -> bool {
+        self.border_mode.use_borders(self.theme.kind, self.ascii)
+    }
+
+    /// Bound roles to display in the unified Role Seat Roster (hiding unbound optional roles
+    /// unless no roles are bound at all).
+    pub fn displayed_roster_roles(&self) -> Vec<&'static str> {
+        let mut roles = Vec::new();
+        for role in ["planner", "executor", "reviewer", "solo"] {
+            let has_session = self.selected_task_sessions.iter().any(|s| s.role == role);
+            let has_seat = self
+                .selected_v5_task
+                .as_ref()
+                .is_some_and(|v5| v5.seats.contains_key(role));
+            if has_session || has_seat {
+                roles.push(role);
+            }
+        }
+        if roles.is_empty() {
+            roles.push("planner");
+            roles.push("executor");
+        }
+        roles
+    }
+
+    /// Return slices visible in the unified Board overview (non-done slices first; `z` toggles all).
+    pub fn visible_board_slices_count(&self) -> usize {
+        let Some(v5) = self.selected_v5_task.as_ref() else {
+            return 0;
+        };
+        if self.show_all_slices {
+            return v5.slices.len();
+        }
+        v5.slices
+            .iter()
+            .filter(|s| s.state.as_str() != "done")
+            .count()
+    }
+
+    /// Build the Board document string for rendering:
+    /// - When viewing `state.md` on a v5 task, strips sections already rendered natively
+    ///   (`## Active slices`, `## Pending decisions`) and shows newest handoffs first
+    ///   (leaving `state.md` on disk untouched).
+    pub fn board_document_for_render(&self) -> String {
+        if !matches!(self.active_doc, BoardDocKind::State) || self.selected_v5_task.is_none() {
+            return self.doc_content.clone();
+        }
+        dedupe_v5_board_markdown(&self.doc_content)
+    }
+
+    /// Render the active Board document through the bounded Markdown cache (or `syntect` for
+    /// non-Markdown assets under `assets/`).
     pub fn render_document(&self, viewport_width: u16) -> ratatui::text::Text<'static> {
+        let is_markdown = self
+            .doc_path
+            .as_ref()
+            .and_then(|p| p.extension())
+            .and_then(|e| e.to_str())
+            .is_none_or(|ext| {
+                ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown")
+            });
+        if !is_markdown {
+            let hint = self
+                .doc_path
+                .as_ref()
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let lines = crate::highlight::highlight_lines_if_ready(&hint, &self.doc_content);
+            return ratatui::text::Text::from(lines);
+        }
+        let body = self.board_document_for_render();
         crate::markdown::render_markdown_cached(
-            &self.doc_content,
+            &body,
             viewport_width as usize,
             self.wrap_lines,
             &self.theme,
@@ -679,26 +782,13 @@ impl AppState {
     }
 
     fn push_task_doc_rows(&self, rows: &mut Vec<RailRow>, t: &TaskSummary) {
+        let task_dir = self.root.join(format!(".orbit/tasks/{}", t.task));
         rows.push(RailRow::TaskDoc {
             task_id: t.task.clone(),
             label: "state.md".to_string(),
             doc: BoardDocKind::State,
         });
-        if let Some(sr) = resolve_stage_file(&self.root, &t.task, &t.stage)
-            && sr.exists
-        {
-            let p = PathBuf::from(&sr.path);
-            let label = p
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_else(|| "stage.md".to_string());
-            rows.push(RailRow::TaskDoc {
-                task_id: t.task.clone(),
-                label,
-                doc: BoardDocKind::Stage(p),
-            });
-        }
-        let readme = self.root.join(format!(".orbit/tasks/{}/README.md", t.task));
+        let readme = task_dir.join("README.md");
         if readme.is_file() {
             rows.push(RailRow::TaskDoc {
                 task_id: t.task.clone(),
@@ -706,14 +796,105 @@ impl AppState {
                 doc: BoardDocKind::Readme,
             });
         }
-        let hist = self
-            .root
-            .join(format!(".orbit/tasks/{}/history.md", t.task));
+        let hist = task_dir.join("history.md");
         if hist.is_file() {
             rows.push(RailRow::TaskDoc {
                 task_id: t.task.clone(),
                 label: "history.md".to_string(),
                 doc: BoardDocKind::History,
+            });
+        }
+        for extra in list_extra_task_md_files(&task_dir) {
+            let label = extra
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            rows.push(RailRow::TaskDoc {
+                task_id: t.task.clone(),
+                label,
+                doc: BoardDocKind::File(extra),
+            });
+        }
+
+        // Collapsible `stages/ (N)` listing ALL stage markdown files (active stage marked)
+        let stages = list_task_stage_files(&task_dir);
+        if !stages.is_empty() {
+            rows.push(RailRow::StagesToggle {
+                task_id: t.task.clone(),
+                count: stages.len(),
+            });
+            if self.expanded_stages.contains(&t.task) {
+                let active_path = resolve_stage_file(&self.root, &t.task, &t.stage)
+                    .filter(|sr| sr.exists)
+                    .map(|sr| PathBuf::from(sr.path));
+                for sp in stages {
+                    let label = sp
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_else(|| "stage.md".to_string());
+                    let is_active = active_path.as_ref().is_some_and(|ap| {
+                        fs::canonicalize(ap).ok() == fs::canonicalize(&sp).ok() || ap == &sp
+                    });
+                    rows.push(RailRow::TaskSubFile {
+                        task_id: t.task.clone(),
+                        path: sp,
+                        label,
+                        depth: 1,
+                        is_active_stage: is_active,
+                    });
+                }
+            }
+        }
+
+        // Collapsible `assets/` (sorted first) + any custom task subdirs up to depth 3
+        for dir_name in list_task_custom_dirs(&task_dir) {
+            let abs_dir = task_dir.join(&dir_name);
+            let dir_key = format!("{}/{dir_name}", t.task);
+            rows.push(RailRow::TaskDirToggle {
+                task_id: t.task.clone(),
+                dir_key: dir_key.clone(),
+                label: format!("{dir_name}/"),
+                depth: 0,
+            });
+            if self.expanded_task_dirs.contains(&dir_key) {
+                self.push_task_subdir_rows(rows, &t.task, &abs_dir, &dir_name, 1);
+            }
+        }
+    }
+
+    fn push_task_subdir_rows(
+        &self,
+        rows: &mut Vec<RailRow>,
+        task_id: &str,
+        abs_dir: &Path,
+        rel_sub: &str,
+        depth: usize,
+    ) {
+        if depth > 3 {
+            return;
+        }
+        let (subdirs, files) = list_task_subdir_entries(abs_dir);
+        for d in subdirs {
+            let child_rel = format!("{rel_sub}/{d}");
+            let dir_key = format!("{task_id}/{child_rel}");
+            rows.push(RailRow::TaskDirToggle {
+                task_id: task_id.to_string(),
+                dir_key: dir_key.clone(),
+                label: format!("{d}/"),
+                depth,
+            });
+            if self.expanded_task_dirs.contains(&dir_key) {
+                self.push_task_subdir_rows(rows, task_id, &abs_dir.join(&d), &child_rel, depth + 1);
+            }
+        }
+        for f in files {
+            let full = abs_dir.join(&f);
+            rows.push(RailRow::TaskSubFile {
+                task_id: task_id.to_string(),
+                path: full,
+                label: f,
+                depth,
+                is_active_stage: false,
             });
         }
     }
@@ -746,6 +927,7 @@ impl AppState {
         self.selected_task = selected;
         if let Some(ref tid) = self.selected_task {
             self.expanded_tasks.insert(tid.clone());
+            self.expanded_stages.insert(tid.clone());
         }
     }
 
@@ -782,7 +964,8 @@ impl AppState {
     pub fn select_task(&mut self, tid: String) {
         self.selected_task = Some(tid.clone());
         self.ensure_tab(&tid);
-        self.expanded_tasks.insert(tid);
+        self.expanded_tasks.insert(tid.clone());
+        self.expanded_stages.insert(tid);
         self.active_doc = BoardDocKind::State;
         self.main_scroll = 0;
         self.main_h_scroll = 0;
@@ -809,19 +992,20 @@ impl AppState {
         };
         self.selected_v5_task = load_v5_task_detail(&self.root, &tid);
         self.selected_task_sessions = load_task_sessions(&self.root, &tid);
+        self.live_runtime = load_live_runtime(
+            &self.root,
+            Some(&tid),
+            self.selected_v5_task.as_ref(),
+            &self.selected_task_sessions,
+        );
         let path = match &self.active_doc {
             BoardDocKind::State => self.root.join(format!(".orbit/tasks/{tid}/state.md")),
-            BoardDocKind::Stage(p) => p.clone(),
+            BoardDocKind::Stage(p) | BoardDocKind::File(p) => p.clone(),
             BoardDocKind::Readme => self.root.join(format!(".orbit/tasks/{tid}/README.md")),
             BoardDocKind::History => self.root.join(format!(".orbit/tasks/{tid}/history.md")),
         };
         self.doc_path = Some(path.clone());
-        self.doc_content = fs::read_to_string(&path).unwrap_or_else(|_| {
-            format!(
-                "# Missing file\n\n`{}` does not exist yet.\n",
-                path.display()
-            )
-        });
+        self.doc_content = read_doc_content_safe(&path);
     }
 
     pub fn cycle_board_doc(&mut self) {
@@ -1054,6 +1238,24 @@ impl AppState {
                 if !self.focused {
                     return Vec::new();
                 }
+                // Live role/daemon liveness poll: detects dead PIDs or stopped orbitd even when
+                // no coordination files changed on disk.
+                if let Some(tid) = self.selected_task.clone() {
+                    let fresh_sessions = load_task_sessions(&self.root, &tid);
+                    let fresh_rt = load_live_runtime(
+                        &self.root,
+                        Some(&tid),
+                        self.selected_v5_task.as_ref(),
+                        &fresh_sessions,
+                    );
+                    if fresh_sessions != self.selected_task_sessions
+                        || fresh_rt != self.live_runtime
+                    {
+                        self.selected_task_sessions = fresh_sessions;
+                        self.live_runtime = fresh_rt;
+                        self.dirty = true;
+                    }
+                }
                 let sig = compute_watch_signature(&self.root);
                 if !self.last_watch_sig.is_empty() && sig != self.last_watch_sig {
                     self.last_watch_sig = sig;
@@ -1214,10 +1416,35 @@ impl AppState {
     }
 
     fn scroll_board_by(&mut self, delta: isize) {
+        let ui = compute_layout(
+            self,
+            Rect::new(0, 0, self.terminal_size.0, self.terminal_size.1),
+        );
+        let max_scroll = self.board_max_scroll(&ui);
         if delta >= 0 {
-            self.main_scroll = self.main_scroll.saturating_add(delta as u16);
+            self.main_scroll = self
+                .main_scroll
+                .saturating_add(delta as u16)
+                .min(max_scroll);
         } else {
             self.main_scroll = self.main_scroll.saturating_sub((-delta) as u16);
+        }
+    }
+
+    pub fn board_max_scroll(&self, ui: &UiLayout) -> u16 {
+        let total = self.board_total_lines(ui.board_body.width);
+        let viewport = ui.board_body.height as usize;
+        total.saturating_sub(viewport).min(u16::MAX as usize) as u16
+    }
+
+    pub fn clamp_board_scroll(&mut self) {
+        let ui = compute_layout(
+            self,
+            Rect::new(0, 0, self.terminal_size.0, self.terminal_size.1),
+        );
+        let max_scroll = self.board_max_scroll(&ui);
+        if self.main_scroll > max_scroll {
+            self.main_scroll = max_scroll;
         }
     }
 
@@ -1460,7 +1687,7 @@ impl AppState {
         if let Some(rail_area) = ui.rail_area
             && rect_contains(rail_area, col, row)
         {
-            let inner = inner_rect(rail_area);
+            let inner = pane_inner_rect(rail_area, ui.bordered);
             if rect_contains(inner, col, row) {
                 let idx = (row - inner.y) as usize;
                 let rows = self.build_rail_rows();
@@ -1501,7 +1728,7 @@ impl AppState {
                 {
                     self.focus = FocusPane::Main;
                     self.files.focus_code = false;
-                    let inner = inner_rect(tree_area);
+                    let inner = pane_inner_rect(tree_area, ui.bordered);
                     if rect_contains(inner, col, row) {
                         let inner_h = inner.height as usize;
                         let start = self.files.effective_tree_scroll(inner_h);
@@ -1522,7 +1749,7 @@ impl AppState {
                 {
                     self.focus = FocusPane::Main;
                     self.files.focus_code = true;
-                    let inner = inner_rect(code_area);
+                    let inner = pane_inner_rect(code_area, ui.bordered);
                     if rect_contains(inner, col, row) {
                         let total = self.files.open_content.lines().count();
                         if total > 0 {
@@ -1538,7 +1765,7 @@ impl AppState {
                     && rect_contains(diff_area, col, row)
                 {
                     self.focus = FocusPane::Main;
-                    let inner = inner_rect(diff_area);
+                    let inner = pane_inner_rect(diff_area, ui.bordered);
                     if rect_contains(inner, col, row) && !self.diff.rows.is_empty() {
                         let idx = self.diff.scroll + (row - inner.y) as usize;
                         self.diff.cursor = idx.min(self.diff.rows.len() - 1);
@@ -1635,7 +1862,7 @@ impl AppState {
         self.set_toast(ToastLevel::Info, format!("Theme: {}", next.as_str()));
     }
 
-    fn board_total_lines(&self, width: u16) -> usize {
+    pub fn board_total_lines(&self, width: u16) -> usize {
         self.render_document(width).lines.len()
     }
 
@@ -2061,19 +2288,24 @@ impl AppState {
                 Vec::new()
             }
             KeyCode::Tab => {
+                if self.active_mode == ViewMode::Files && self.focus == FocusPane::Main {
+                    self.files.focus_code = !self.files.focus_code;
+                    return Vec::new();
+                }
+                let has_board_rail = self.active_mode == ViewMode::Board && self.rail_visible;
                 self.focus = match self.focus {
                     FocusPane::Rail => FocusPane::Main,
                     FocusPane::Main => {
                         if self.logs.visible {
                             FocusPane::Logs
-                        } else if self.rail_visible {
+                        } else if has_board_rail {
                             FocusPane::Rail
                         } else {
                             FocusPane::Main
                         }
                     }
                     FocusPane::Logs => {
-                        if self.rail_visible {
+                        if has_board_rail {
                             FocusPane::Rail
                         } else {
                             FocusPane::Main
@@ -2100,6 +2332,24 @@ impl AppState {
                 if !self.rail_visible && self.focus == FocusPane::Rail {
                     self.focus = FocusPane::Main;
                 }
+                Vec::new()
+            }
+            KeyCode::Char('B') => {
+                let next = self.border_mode.next();
+                self.set_border_mode(next);
+                self.set_toast(ToastLevel::Info, format!("Borders: {}", next.as_str()));
+                Vec::new()
+            }
+            KeyCode::Char('z') if self.active_mode == ViewMode::Board => {
+                self.show_all_slices = !self.show_all_slices;
+                self.set_toast(
+                    ToastLevel::Info,
+                    if self.show_all_slices {
+                        "Slices: showing all"
+                    } else {
+                        "Slices: active only"
+                    },
+                );
                 Vec::new()
             }
             KeyCode::Char('c') => {
@@ -2447,6 +2697,46 @@ impl AppState {
                 self.active_mode = ViewMode::Board;
                 self.active_doc = doc;
                 self.main_scroll = 0;
+                self.main_h_scroll = 0;
+                self.reload_active_doc();
+                self.focus = FocusPane::Main;
+            }
+            RailRow::StagesToggle { task_id, .. } => {
+                if self.expanded_stages.contains(&task_id) {
+                    self.expanded_stages.remove(&task_id);
+                } else {
+                    self.expanded_stages.insert(task_id);
+                }
+            }
+            RailRow::TaskDirToggle { dir_key, .. } => {
+                if self.expanded_task_dirs.contains(&dir_key) {
+                    self.expanded_task_dirs.remove(&dir_key);
+                } else {
+                    self.expanded_task_dirs.insert(dir_key);
+                }
+            }
+            RailRow::TaskSubFile {
+                task_id,
+                path,
+                is_active_stage,
+                ..
+            } => {
+                self.selected_task = Some(task_id.clone());
+                self.ensure_tab(&task_id);
+                self.active_mode = ViewMode::Board;
+                self.active_doc = if is_active_stage
+                    || path
+                        .parent()
+                        .and_then(|p| p.file_name())
+                        .and_then(|n| n.to_str())
+                        == Some("stages")
+                {
+                    BoardDocKind::Stage(path)
+                } else {
+                    BoardDocKind::File(path)
+                };
+                self.main_scroll = 0;
+                self.main_h_scroll = 0;
                 self.reload_active_doc();
                 self.focus = FocusPane::Main;
             }
@@ -3554,6 +3844,184 @@ fn find_newest_log_file(dir: &Path) -> Option<PathBuf> {
         }
     }
     best.map(|(_, p)| p)
+}
+
+fn list_task_stage_files(task_dir: &Path) -> Vec<PathBuf> {
+    let stages_dir = task_dir.join("stages");
+    let Ok(entries) = fs::read_dir(&stages_dir) else {
+        return Vec::new();
+    };
+    let mut files = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if let Some(name) = path.file_name().and_then(|n| n.to_str())
+            && !name.starts_with('.')
+            && name.ends_with(".md")
+            && path.is_file()
+        {
+            files.push(path);
+        }
+    }
+    files.sort();
+    files
+}
+
+fn list_extra_task_md_files(task_dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(task_dir) else {
+        return Vec::new();
+    };
+    let mut files = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if let Some(name) = path.file_name().and_then(|n| n.to_str())
+            && !name.starts_with('.')
+            && name.ends_with(".md")
+            && !matches!(name, "state.md" | "README.md" | "history.md")
+            && path.is_file()
+        {
+            files.push(path);
+        }
+    }
+    files.sort();
+    files
+}
+
+fn list_task_custom_dirs(task_dir: &Path) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(task_dir) else {
+        return Vec::new();
+    };
+    let mut dirs = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if let Some(name) = path.file_name().and_then(|n| n.to_str())
+            && !name.starts_with('.')
+            && !matches!(name, "stages" | "runs" | "__pycache__")
+            && fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir())
+        {
+            dirs.push(name.to_string());
+        }
+    }
+    dirs.sort_by(|a, b| match (a.as_str(), b.as_str()) {
+        ("assets", x) if x != "assets" => std::cmp::Ordering::Less,
+        (x, "assets") if x != "assets" => std::cmp::Ordering::Greater,
+        _ => a.cmp(b),
+    });
+    dirs
+}
+
+fn list_task_subdir_entries(abs_dir: &Path) -> (Vec<String>, Vec<String>) {
+    let Ok(entries) = fs::read_dir(abs_dir) else {
+        return (Vec::new(), Vec::new());
+    };
+    let mut dirs = Vec::new();
+    let mut files = Vec::new();
+    for entry in entries.flatten() {
+        if dirs.len() + files.len() >= 80 {
+            break;
+        }
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if name.starts_with('.') || name == "__pycache__" {
+            continue;
+        }
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.is_dir() {
+            dirs.push(name.to_string());
+        } else if meta.is_file() {
+            files.push(name.to_string());
+        }
+    }
+    dirs.sort();
+    files.sort();
+    (dirs, files)
+}
+
+fn read_doc_content_safe(path: &Path) -> String {
+    const MAX_DOC_BYTES: u64 = 2 * 1024 * 1024;
+    let Ok(meta) = fs::metadata(path) else {
+        return format!(
+            "# Missing file\n\n`{}` does not exist yet.\n",
+            path.display()
+        );
+    };
+    if meta.len() > MAX_DOC_BYTES {
+        return format!(
+            "# Large file\n\n`{}` ({:.1} MB) exceeds the 2 MB inline preview limit.\nPress `e` to open externally.\n",
+            path.display(),
+            meta.len() as f64 / (1024.0 * 1024.0)
+        );
+    }
+    let Ok(bytes) = fs::read(path) else {
+        return format!("# Unreadable file\n\nCannot read `{}`.\n", path.display());
+    };
+    let sample_len = bytes.len().min(4096);
+    if bytes[..sample_len].contains(&0) {
+        return format!(
+            "# Binary asset\n\n`{}` ({} bytes) is a binary file.\n",
+            path.display(),
+            bytes.len()
+        );
+    }
+    String::from_utf8(bytes).unwrap_or_else(|_| {
+        format!(
+            "# Non-UTF8 asset\n\n`{}` is not valid UTF-8.\n",
+            path.display()
+        )
+    })
+}
+
+/// Deduplicate v5 Board `state.md` for unified overview display:
+/// - Strips `## Active slices` and `## Pending decisions` (rendered natively above).
+/// - Displays `## Handoffs` newest-first in the TUI overview so latest activity is immediately visible.
+fn dedupe_v5_board_markdown(raw: &str) -> String {
+    let mut out: Vec<String> = Vec::new();
+    let mut section: Option<String> = None;
+    let mut handoff_lines: Vec<String> = Vec::new();
+
+    let flush_handoffs = |out: &mut Vec<String>, handoff_lines: &mut Vec<String>| {
+        if !handoff_lines.is_empty() {
+            for line in handoff_lines.iter().rev() {
+                out.push(line.clone());
+            }
+            handoff_lines.clear();
+        }
+    };
+
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if let Some(h) = trimmed.strip_prefix("## ") {
+            if section.as_deref() == Some("handoffs") {
+                flush_handoffs(&mut out, &mut handoff_lines);
+            }
+            let key = h.trim().to_ascii_lowercase();
+            if key == "active slices" || key == "pending decisions" {
+                section = Some("skip".to_string());
+                continue;
+            }
+            section = Some(key);
+            out.push(line.to_string());
+            continue;
+        }
+        match section.as_deref() {
+            Some("skip") => continue,
+            Some("handoffs") => {
+                if trimmed.starts_with("- ") {
+                    handoff_lines.push(line.to_string());
+                } else if !trimmed.is_empty() {
+                    out.push(line.to_string());
+                }
+            }
+            _ => out.push(line.to_string()),
+        }
+    }
+    if section.as_deref() == Some("handoffs") {
+        flush_handoffs(&mut out, &mut handoff_lines);
+    }
+    out.join("\n")
 }
 
 #[cfg(test)]

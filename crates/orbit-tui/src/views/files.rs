@@ -7,15 +7,15 @@ use ignore::WalkBuilder;
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{List, ListItem, ListState, Paragraph, Wrap};
 
 use crate::app::{AppState, FocusPane};
 use crate::highlight;
+use crate::layout::UiLayout;
 use crate::symbols::SymbolSet;
-use crate::views::{themed_pane_block, truncate_display};
+use crate::views::{render_pane_frame, render_scrollbar_track, truncate_display};
 
 pub const MAX_WALK_FILES: usize = 5000;
 pub const MAX_GREP_HITS: usize = 200;
@@ -360,27 +360,17 @@ fn flatten_tree(
     }
 }
 
-pub fn render(state: &AppState, frame: &mut Frame, area: Rect) {
+pub fn render(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
     let theme = &state.theme;
     let sym = SymbolSet::for_ascii(state.ascii);
-    let tree_w = ((area.width as usize * 30) / 100).clamp(20, 38) as u16;
-    let split = if area.width >= 56 {
-        Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints([Constraint::Length(tree_w), Constraint::Min(20)])
-            .split(area)
-    } else {
-        Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints([Constraint::Length(0), Constraint::Min(10)])
-            .split(area)
-    };
-
     let main_focused = state.focus == FocusPane::Main;
-    if split[0].width > 0 {
+
+    if let Some(tree_area) = ui.files_tree_area {
         let tree_focused = main_focused && !state.files.focus_code;
-        let inner_w = split[0].width.saturating_sub(2) as usize;
-        let inner_h = split[0].height.saturating_sub(2) as usize;
+        let tree_title = format!("Files ({})  f find · F grep", state.files.entries.len());
+        let inner = render_pane_frame(state, frame, tree_area, &tree_title, tree_focused);
+        let inner_w = inner.width as usize;
+        let inner_h = inner.height as usize;
         let start = state
             .files
             .effective_tree_scroll(inner_h)
@@ -412,7 +402,7 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect) {
                     sym.bullet
                 };
                 let indent = "  ".repeat(row.depth);
-                let label = format!("{indent}{icon} {}", row.name);
+                let label = format!(" {indent}{icon} {}", row.name);
                 ListItem::new(Line::from(Span::styled(
                     truncate_display(&label, inner_w, state.ascii),
                     st,
@@ -427,17 +417,11 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect) {
             ls.select(Some(state.files.tree_row_cursor - start));
         }
         let list = List::new(items)
-            .block(themed_pane_block(
-                state,
-                format!(" Files ({}) f:find F:grep ", state.files.entries.len()),
-                tree_focused,
-            ))
+            .style(theme.panel_style())
             .highlight_style(theme.selected_row_style());
-        frame.render_stateful_widget(list, split[0], &mut ls);
-        if let Some(hit) =
-            crate::layout::ScrollbarHit::from_inner(crate::layout::inner_rect(split[0]))
-        {
-            crate::views::render_scrollbar_track(
+        frame.render_stateful_widget(list, inner, &mut ls);
+        if let Some(hit) = ui.files_tree_scrollbar {
+            render_scrollbar_track(
                 frame,
                 hit.track,
                 state,
@@ -449,22 +433,26 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect) {
         }
     }
 
+    let Some(code_area) = ui.files_code_area else {
+        return;
+    };
     let code_focused = main_focused && state.files.focus_code;
     let title = match &state.files.open_rel_path {
         Some(rel) => {
             let vis = if let Some((_, a, b)) = state.files.selected_line_range()
                 && state.files.visual_anchor.is_some()
             {
-                format!(" [VISUAL L{a}-L{b} · h: quote] ")
+                format!(" · visual L{a}-L{b} · h quote")
             } else {
-                " [V: visual · h: quote · e: $EDITOR] ".to_string()
+                " · V visual · h quote · e edit".to_string()
             };
-            format!(" {rel}{vis}")
+            format!("{rel}{vis}")
         }
-        None => " Code Viewer (press f to open a file) ".to_string(),
+        None => "Code Viewer · f to open file".to_string(),
     };
 
-    let inner_h = split[1].height.saturating_sub(2) as usize;
+    let inner = render_pane_frame(state, frame, code_area, &title, code_focused);
+    let inner_h = inner.height as usize;
     let raw_lines = highlight::highlight_lines_if_ready(
         state.files.open_rel_path.as_deref().unwrap_or(""),
         &state.files.open_content,
@@ -522,23 +510,12 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect) {
             .collect()
     };
 
-    let mut para = Paragraph::new(rendered)
-        .style(theme.base_style())
-        .block(themed_pane_block(state, title, code_focused));
+    let mut para = Paragraph::new(rendered).style(theme.panel_style());
     if state.wrap_lines {
         para = para.wrap(Wrap { trim: false });
     }
-    frame.render_widget(para, split[1]);
-    if let Some(hit) = crate::layout::ScrollbarHit::from_inner(crate::layout::inner_rect(split[1]))
-    {
-        crate::views::render_scrollbar_track(
-            frame,
-            hit.track,
-            state,
-            total,
-            inner_h,
-            start,
-            code_focused,
-        );
+    frame.render_widget(para, inner);
+    if let Some(hit) = ui.files_code_scrollbar {
+        render_scrollbar_track(frame, hit.track, state, total, inner_h, start, code_focused);
     }
 }

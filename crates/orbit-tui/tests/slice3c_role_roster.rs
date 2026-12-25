@@ -343,18 +343,23 @@ fn scenario_01_role_seat_roster_badges_mode_trust_and_no_clipping() {
     let manual = fixture_state(root, "roster_task", false, 220, 50);
     assert!(!manual.repo_trusted);
     let manual_screen = render_screen(&manual, 220, 50);
-    assert!(manual_screen.contains("[v5]"));
+    assert!(manual_screen.contains("· v5 ·"));
     assert!(manual_screen.contains("Role Seat Roster"));
-    assert!(manual_screen.contains("[M] mode"));
-    assert!(manual_screen.contains("[W] wake"));
-    assert!(manual_screen.contains("[U] unbind"));
-    assert!(manual_screen.contains("[manual]"));
-    assert!(manual_screen.contains("[UNTRUSTED]"));
+    assert!(manual_screen.contains("M mode · W wake · U unbind"));
+    assert!(manual_screen.contains("manual"));
+    assert!(manual_screen.contains("untrusted"));
     for token in [
-        "planner:[live](acp)",
-        "executor:[unverif](tmux_pane)",
-        "reviewer:[exited](cold_resume)",
-        "solo:[unbound]",
+        "planner",
+        "planner/p1",
+        "acp",
+        "executor",
+        "executor/e1",
+        "unverif",
+        "tmux_pane",
+        "reviewer",
+        "reviewer/r1",
+        "exited",
+        "cold_resume",
     ] {
         assert!(
             manual_screen.contains(token),
@@ -374,16 +379,19 @@ fn scenario_01_role_seat_roster_badges_mode_trust_and_no_clipping() {
     let auto = fixture_state(root, "roster_task", false, 220, 50);
     assert!(auto.repo_trusted);
     let auto_screen = render_screen(&auto, 220, 50);
-    assert!(auto_screen.contains("[always-on hops=1/6]"));
-    assert!(auto_screen.contains("[TRUSTED]"));
+    assert!(auto_screen.contains("always-on 1/6"));
+    assert!(auto_screen.contains("trusted"));
     for token in [
-        "planner:[live](acp)",
-        "executor:[unverif](tmux_pane)",
-        "reviewer:[exited](cold_resume)",
-        "solo:[unbound]",
-        "[M] mode",
-        "[W] wake",
-        "[U] unbind",
+        "planner",
+        "planner/p1",
+        "acp",
+        "executor",
+        "unverif",
+        "tmux_pane",
+        "reviewer",
+        "exited",
+        "cold_resume",
+        "M mode · W wake · U unbind",
     ] {
         assert!(
             auto_screen.contains(token),
@@ -413,8 +421,8 @@ fn scenario_02_mode_key_refused_untrusted_and_toggles_when_trusted() {
     let mut state = fixture_state(root, "mode_task", false, 160, 50);
     assert!(!state.repo_trusted);
     let initial_screen = render_screen(&state, 160, 50);
-    assert!(initial_screen.contains("[manual]"));
-    assert!(initial_screen.contains("[UNTRUSTED]"));
+    assert!(initial_screen.contains("manual"));
+    assert!(initial_screen.contains("untrusted"));
     assert_eq!(
         task_state(root, "mode_task").execution_mode,
         ExecutionMode::Manual
@@ -484,8 +492,8 @@ fn scenario_02_mode_key_refused_untrusted_and_toggles_when_trusted() {
         ExecutionMode::AlwaysOn
     );
     let trusted_screen = render_screen(&state, 160, 50);
-    assert!(trusted_screen.contains("[always-on hops=0/6]"));
-    assert!(trusted_screen.contains("[TRUSTED]"));
+    assert!(trusted_screen.contains("always-on 0/6"));
+    assert!(trusted_screen.contains("trusted"));
 
     // Toggle back to manual.
     let actions = press(&mut state, KeyCode::Char('M'));
@@ -508,7 +516,7 @@ fn scenario_02_mode_key_refused_untrusted_and_toggles_when_trusted() {
             .execution_mode,
         ExecutionMode::Manual
     );
-    assert!(render_screen(&state, 160, 50).contains("[manual]"));
+    assert!(render_screen(&state, 160, 50).contains("manual"));
 }
 
 #[test]
@@ -662,7 +670,7 @@ fn scenario_03_wake_modal_enqueues_live_seat_and_fails_closed_unbound_offline() 
         1
     );
     assert!(
-        render_screen(&state, 180, 55).contains("[always-on hops=1/4]"),
+        render_screen(&state, 180, 55).contains("always-on 1/4"),
         "roster should reflect incremented hop count"
     );
 
@@ -858,8 +866,11 @@ fn scenario_04_unbind_modal_removes_seat_from_sessions_and_state() {
         "watch signature must change when sessions.json changes"
     );
     let after_first = render_screen(&state, 160, 50);
-    assert!(after_first.contains("planner:[live](pi_rpc)"));
-    assert!(after_first.contains("executor:[unbound]"));
+    assert!(after_first.contains("planner/p1"));
+    assert!(after_first.contains("pi_rpc"));
+    assert_eq!(state.displayed_roster_roles(), vec!["planner"]);
+    let body_without_toast: String = after_first.lines().take(49).collect::<Vec<_>>().join("\n");
+    assert!(!body_without_toast.contains("executor/e1"));
 
     // Unbind the remaining planner seat with 'y'.
     let sig_after_first = compute_watch_signature(root);
@@ -924,9 +935,10 @@ fn scenario_05_readonly_and_v4_coexistence_guard_mode_wake_unbind() {
     let mut state = fixture_state(root, "ro_task", true, 200, 50);
     assert!(state.readonly);
     let screen = render_screen(&state, 200, 50);
-    assert!(screen.contains("[READONLY]"));
+    assert!(screen.contains("READONLY"));
     assert!(screen.contains("Role Seat Roster"));
-    assert!(screen.contains("executor:[live](pi_rpc)"));
+    assert!(screen.contains("executor/e1"));
+    assert!(screen.contains("pi_rpc"));
 
     for key in ['M', 'W', 'U'] {
         let actions = press(&mut state, KeyCode::Char(key));
@@ -1006,9 +1018,9 @@ fn scenario_05_readonly_and_v4_coexistence_guard_mode_wake_unbind() {
     assert!(v4_state.selected_v5_task.is_none());
     assert!(v4_state.selected_task_sessions.is_empty());
     let v4_screen = render_screen(&v4_state, 200, 50);
-    assert!(v4_screen.contains("[v4]"));
+    assert!(v4_screen.contains("· v4 ·"));
     assert!(v4_screen.contains("v4_task"));
-    assert!(!v4_screen.contains("[v5]"));
+    assert!(!v4_screen.contains("· v5 ·"));
     assert!(!v4_screen.contains("Role Seat Roster"));
 
     for (key, expected_msg) in [

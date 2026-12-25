@@ -7,6 +7,7 @@
 //!   natively in Rust via `JsonlDirStorage` with ZERO `coord.py` subprocess spawning.
 //! - Unmigrated v4 repos continue to load via native Rust v4 reader and mutate via `CoordBridge`.
 
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
@@ -22,7 +23,6 @@ use orbit_core::v4::reader::{is_valid_session, is_valid_task_id, sha256_hex};
 use orbit_core::v4::{
     CoordBridge, DecideRequest, HandoffRequest, ReleaseRequest, read_global_status,
 };
-use orbit_core::v5::now_board_timestamp;
 use orbit_core::v5::policy::is_root_trusted;
 use orbit_core::v5::schema::{
     CardStatus, DecisionCardKind, ExecutionMode, InboxMessage, LivenessState, TaskStateV5,
@@ -32,6 +32,7 @@ use orbit_core::v5::sessions::{
     SessionRecord, UnbindRoleRequest, increment_task_hop_count, list_sessions,
     set_task_execution_policy, unbind_role,
 };
+use orbit_core::v5::{evaluate_pid_liveness, now_board_timestamp};
 use serde_json::Value;
 
 use crate::app::MutationOutcome;
@@ -121,19 +122,194 @@ pub fn load_task_sessions(root: &Path, task_id: &str) -> Vec<SessionRecord> {
     list_sessions(root, Some(task_id)).unwrap_or_default()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RoleActivity {
+    Working,
+    Queued,
+    Idle,
+    Exited,
+    Unverifiable,
+    Unbound,
+}
+
+impl RoleActivity {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Working => "working",
+            Self::Queued => "queued",
+            Self::Idle => "idle",
+            Self::Exited => "exited",
+            Self::Unverifiable => "unverif",
+            Self::Unbound => "unbound",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LiveRuntimeState {
+    pub daemon_running: bool,
+    pub daemon_pid: Option<u32>,
+    pub role_activity: BTreeMap<String, RoleActivity>,
+    pub pending_inbox: BTreeMap<String, usize>,
+}
+
+/// Strictly read-only live runtime probe (`<1ms`): checks `.orbit/daemon/pid.json`,
+/// `.orbit/daemon/effects.jsonl`, `.orbit/inbox/<role>.jsonl`, and freshly evaluated OS PIDs
+/// in `sessions` + active task/slice state.
+pub fn load_live_runtime(
+    root: &Path,
+    task_id: Option<&str>,
+    v5: Option<&TaskStateV5>,
+    sessions: &[SessionRecord],
+) -> LiveRuntimeState {
+    let mut rt = LiveRuntimeState::default();
+
+    // 1. Live orbitd daemon liveness from `.orbit/daemon/pid.json`
+    let pid_path = root.join(STATE_DIR).join("daemon").join("pid.json");
+    if let Ok(raw) = fs::read_to_string(&pid_path)
+        && let Ok(val) = serde_json::from_str::<Value>(&raw)
+    {
+        let pid = val
+            .get("pid")
+            .and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok());
+        let host = val.get("host").and_then(Value::as_str);
+        rt.daemon_pid = pid;
+        rt.daemon_running =
+            pid.is_some() && evaluate_pid_liveness(pid, host) == LivenessState::Live;
+    }
+
+    // 2. Scan `.orbit/daemon/effects.jsonl` to find currently `in_flight` tickets and settled tickets
+    let mut ticket_latest_status: BTreeMap<String, (String, String, String)> = BTreeMap::new();
+    let effects_path = root.join(STATE_DIR).join("daemon").join("effects.jsonl");
+    if let Ok(raw) = fs::read_to_string(&effects_path) {
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Ok(val) = serde_json::from_str::<Value>(trimmed)
+                && let (Some(tid), Some(role), Some(status), Some(task)) = (
+                    val.get("ticket_id").and_then(Value::as_str),
+                    val.get("target_role").and_then(Value::as_str),
+                    val.get("status").and_then(Value::as_str),
+                    val.get("task_id").and_then(Value::as_str),
+                )
+            {
+                ticket_latest_status.insert(
+                    tid.to_string(),
+                    (task.to_string(), role.to_string(), status.to_string()),
+                );
+            }
+        }
+    }
+
+    let mut in_flight_roles: HashSet<String> = HashSet::new();
+    let mut settled_tickets: HashSet<String> = HashSet::new();
+    for (ticket_id, (etask, role, status)) in &ticket_latest_status {
+        if status == "in_flight" {
+            if task_id.is_none_or(|t| t == etask) {
+                in_flight_roles.insert(role.clone());
+            }
+        } else {
+            settled_tickets.insert(ticket_id.clone());
+        }
+    }
+
+    // 3. Scan `.orbit/inbox/<role>.jsonl` for un-settled wake messages on this task
+    for role in ["planner", "executor", "reviewer", "solo"] {
+        let inbox_path = root
+            .join(STATE_DIR)
+            .join("inbox")
+            .join(format!("{role}.jsonl"));
+        let mut pending = 0usize;
+        if let Ok(raw) = fs::read_to_string(&inbox_path) {
+            for line in raw.lines() {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                if let Ok(msg) = serde_json::from_str::<InboxMessage>(trimmed) {
+                    if msg.kind != "wake" {
+                        continue;
+                    }
+                    if task_id.is_some_and(|t| t != msg.task_id) {
+                        continue;
+                    }
+                    if !settled_tickets.contains(&msg.id) {
+                        pending += 1;
+                    }
+                }
+            }
+        }
+        if pending > 0 {
+            rt.pending_inbox.insert(role.to_string(), pending);
+        }
+    }
+
+    // 4. Derive live activity per role combining OS PID liveness, daemon effects, inbox & task state
+    let task_running = v5.is_some_and(|t| t.state == WorkState::Running);
+    let next_role_hint = v5.map(|t| t.next.to_ascii_lowercase()).unwrap_or_default();
+
+    for role in ["planner", "executor", "reviewer", "solo"] {
+        let live_rec = sessions.iter().find(|s| s.role == role);
+        let seat_fb = v5.and_then(|t| t.seats.get(role));
+        let liveness = if let Some(rec) = live_rec {
+            Some(rec.liveness)
+        } else {
+            seat_fb.map(|s| s.liveness)
+        };
+        let activity = match liveness {
+            None => RoleActivity::Unbound,
+            Some(LivenessState::Exited) => RoleActivity::Exited,
+            Some(LivenessState::Unverifiable) => RoleActivity::Unverifiable,
+            Some(LivenessState::Live) => {
+                let owns_running_slice = v5.is_some_and(|t| {
+                    t.slices.iter().any(|s| {
+                        s.state == WorkState::Running
+                            && s.owner
+                                .as_deref()
+                                .is_some_and(|o| o.eq_ignore_ascii_case(role))
+                    })
+                });
+                let owns_running_next = task_running && next_role_hint.starts_with(role);
+                if in_flight_roles.contains(role) || owns_running_slice || owns_running_next {
+                    RoleActivity::Working
+                } else if rt.pending_inbox.get(role).copied().unwrap_or(0) > 0 {
+                    RoleActivity::Queued
+                } else {
+                    RoleActivity::Idle
+                }
+            }
+        };
+        rt.role_activity.insert(role.to_string(), activity);
+    }
+
+    rt
+}
+
 /// Strictly read-only trust check against `~/.config/orbit/trust.json` (`ORBIT_TRUST_FILE` override).
 pub fn load_repo_trusted(root: &Path) -> bool {
     is_root_trusted(root, None).unwrap_or(false)
 }
 
-/// GPFS/NFS-safe mtime/size signature covering both v4 Markdown and v5 JSON SSOT files.
+/// GPFS/NFS-safe mtime/size signature covering both v4 Markdown, v5 JSON SSOT, daemon & inbox files.
 pub fn compute_watch_signature(root: &Path) -> String {
     let v4_sig = orbit_core::v4::compute_signature(root);
     if !is_v5_repo(root) {
         return v4_sig;
     }
     let mut parts = vec![v4_sig];
-    for rel in [V5_CLAIMS_REL, V5_SESSIONS_REL] {
+    for rel in [
+        V5_CLAIMS_REL,
+        V5_SESSIONS_REL,
+        ".orbit/daemon/pid.json",
+        ".orbit/daemon/effects.jsonl",
+        ".orbit/inbox/planner.jsonl",
+        ".orbit/inbox/executor.jsonl",
+        ".orbit/inbox/reviewer.jsonl",
+        ".orbit/inbox/solo.jsonl",
+    ] {
         let p = root.join(rel);
         if let Ok(meta) = fs::metadata(&p) {
             let mtime = meta

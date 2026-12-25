@@ -447,15 +447,21 @@ fn role_or_seat<'a>(
     let trimmed = field.trim();
     let is_placeholder = trimmed.is_empty()
         || trimmed.eq_ignore_ascii_case("(unassigned)")
-        || trimmed.eq_ignore_ascii_case("(optional)");
-    if !is_placeholder {
-        return trimmed;
-    }
+        || trimmed.eq_ignore_ascii_case("(optional)")
+        || trimmed.eq_ignore_ascii_case("planner")
+        || trimmed.eq_ignore_ascii_case("executor")
+        || trimmed.eq_ignore_ascii_case("reviewer");
     if let Some(s) = seat {
         let sid = s.session_id.trim();
-        if !sid.is_empty() {
+        if !sid.is_empty() && is_placeholder {
             return sid;
         }
     }
-    fallback
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("(unassigned)")
+        || trimmed.eq_ignore_ascii_case("(optional)")
+    {
+        return fallback;
+    }
+    trimmed
 }

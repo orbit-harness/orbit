@@ -183,10 +183,23 @@ fn rail_task_row(state: &AppState, task_id: &str) -> usize {
 }
 
 fn has_task_doc(state: &AppState, task_id: &str, doc: &BoardDocKind) -> bool {
-    state
-        .build_rail_rows()
-        .iter()
-        .any(|row| matches!(row, RailRow::TaskDoc { task_id: id, doc: d, .. } if id == task_id && d == doc))
+    state.build_rail_rows().iter().any(|row| match (row, doc) {
+        (
+            RailRow::TaskDoc {
+                task_id: id,
+                doc: d,
+                ..
+            },
+            _,
+        ) => id == task_id && d == doc,
+        (
+            RailRow::TaskSubFile {
+                task_id: id, path, ..
+            },
+            BoardDocKind::Stage(p) | BoardDocKind::File(p),
+        ) => id == task_id && path == p,
+        _ => false,
+    })
 }
 
 fn assert_has_run_handoff(actions: &[AppAction]) -> &orbit_core::v4::HandoffRequest {
@@ -228,38 +241,43 @@ fn scenario_01_responsive_breakpoints_and_ascii_fallback() {
     for (width, height, expected_rail) in [(140, 40, 34), (100, 30, 26), (80, 24, 20)] {
         let state = fx.app(Some("needs_ok"), false, false, width, height);
         assert_eq!(state.rail_width(), expected_rail);
-        let screen = render_screen(&state, width, height);
-        assert!(
-            screen.contains("NEEDS YOU (1)"),
-            "missing attention rail group"
+        let ui = orbit_tui::layout::compute_layout(
+            &state,
+            ratatui::layout::Rect::new(0, 0, width, height),
         );
-        assert!(screen.contains("ACTIVE (1)"), "missing active rail group");
-        let line_y1 = screen.lines().nth(1).expect("second screen row");
         assert_eq!(
-            line_y1.chars().nth(expected_rail as usize - 1),
-            Some('┐'),
-            "rail border should land at column {expected_rail} for {width}x{height}"
+            ui.rail_area.expect("rail visible").width,
+            expected_rail,
+            "rail area width should match breakpoint for {width}x{height}"
         );
+        let screen = render_screen(&state, width, height);
+        assert!(screen.contains("NEEDS YOU"), "missing attention rail group");
+        assert!(screen.contains("ACTIVE"), "missing active rail group");
     }
 
     let mut narrow = fx.app(Some("needs_ok"), false, false, 60, 20);
     assert!(!narrow.rail_visible);
     assert_eq!(narrow.rail_width(), 0);
     let hidden = render_screen(&narrow, 60, 20);
-    assert!(!hidden.contains("CLOSED ("));
+    assert!(!hidden.contains("CLOSED"));
     assert!(!hidden.contains("NEEDS YOU"));
 
     let _ = press(&mut narrow, KeyCode::Char('b'));
     assert!(narrow.rail_visible);
     assert_eq!(narrow.rail_width(), 20);
     let shown = render_screen(&narrow, 60, 20);
-    assert!(shown.contains("NEEDS YOU (1)"));
-    let line_y1 = shown.lines().nth(1).expect("second screen row");
-    assert_eq!(line_y1.chars().nth(19), Some('┐'));
+    assert!(shown.contains("NEEDS YOU"));
+    assert_eq!(
+        orbit_tui::layout::compute_layout(&narrow, ratatui::layout::Rect::new(0, 0, 60, 20))
+            .rail_area
+            .expect("rail toggled open")
+            .width,
+        20
+    );
 
     let non_ascii = fx.app(Some("needs_ok"), false, false, 100, 30);
     let non_ascii_screen = render_screen(&non_ascii, 100, 30);
-    let banned = ['▸', '▼', '▶', '●', '○', '…'];
+    let banned = ['▸', '●', '○', '…', '━'];
     for glyph in banned {
         assert!(
             non_ascii_screen.contains(glyph),
@@ -307,11 +325,12 @@ fn scenario_02_rail_grouping_collapse_toggles_and_stale_badges() {
     let mut state = fx.app(Some("active_task"), false, false, 140, 40);
     let screen = render_screen(&state, 140, 40);
     for marker in [
-        "NEEDS YOU (4)",
-        "ACTIVE (1)",
-        "CLOSED (1)",
-        "CLAIMS (2)",
+        "NEEDS YOU",
+        "ACTIVE",
+        "CLOSED",
+        "CLAIMS",
         "state.md",
+        "stages/",
         "02_alpha.md",
         "README.md",
         "history.md",
@@ -321,10 +340,10 @@ fn scenario_02_rail_grouping_collapse_toggles_and_stale_badges() {
             "missing rail snapshot marker {marker}"
         );
     }
-    let attention_pos = screen.find("NEEDS YOU (4)").expect("attention header");
-    let active_pos = screen.find("ACTIVE (1)").expect("active header");
-    let closed_pos = screen.find("CLOSED (1)").expect("closed header");
-    let claims_pos = screen.find("CLAIMS (2)").expect("claims header");
+    let attention_pos = screen.find("NEEDS YOU").expect("attention header");
+    let active_pos = screen.find("ACTIVE").expect("active header");
+    let closed_pos = screen.find("CLOSED").expect("closed header");
+    let claims_pos = screen.find("CLAIMS").expect("claims header");
     assert!(attention_pos < active_pos);
     assert!(active_pos < closed_pos);
     assert!(closed_pos < claims_pos);
@@ -380,15 +399,15 @@ fn scenario_02_rail_grouping_collapse_toggles_and_stale_badges() {
     assert!(!render_screen(&state, 140, 40).contains("closed_task"));
 
     assert!(!state.show_claims);
-    assert!(!render_screen(&state, 140, 40).contains("[STALE?]"));
+    assert!(!render_screen(&state, 140, 40).contains("stale stale_task"));
     assert!(press(&mut state, KeyCode::Char('C')).is_empty());
     assert!(state.show_claims);
     let with_claims = render_screen(&state, 140, 40);
-    assert!(with_claims.contains("[STALE?]"));
-    assert!(with_claims.contains("ACTIVE (1)"));
+    assert!(with_claims.contains("stale stale_task"));
+    assert!(with_claims.contains("ACTIVE"));
     assert!(press(&mut state, KeyCode::Char('C')).is_empty());
     assert!(!state.show_claims);
-    assert!(!render_screen(&state, 140, 40).contains("[STALE?]"));
+    assert!(!render_screen(&state, 140, 40).contains("stale stale_task"));
 }
 
 #[test]
@@ -501,7 +520,7 @@ fn scenario_04_live_log_incremental_tailer_follow_and_pause() {
     assert!(state.logs.follow);
     let initial_screen = render_screen(&state, 100, 30);
     assert!(initial_screen.contains("test.log"));
-    assert!(initial_screen.contains("[FOLLOW]"));
+    assert!(initial_screen.contains("· follow"));
     assert!(initial_screen.contains("line one"));
     assert!(initial_screen.contains("line two"));
 
@@ -524,7 +543,7 @@ fn scenario_04_live_log_incremental_tailer_follow_and_pause() {
     );
     let appended_screen = render_screen(&state, 100, 30);
     assert!(appended_screen.contains("line four"));
-    assert!(appended_screen.contains("[FOLLOW]"));
+    assert!(appended_screen.contains("· follow"));
 
     assert!(press(&mut state, KeyCode::Tab).is_empty());
     assert!(press(&mut state, KeyCode::Tab).is_empty());
@@ -532,14 +551,14 @@ fn scenario_04_live_log_incremental_tailer_follow_and_pause() {
     assert!(press(&mut state, KeyCode::Char('k')).is_empty());
     assert!(!state.logs.follow);
     let paused_screen = render_screen(&state, 100, 30);
-    assert!(paused_screen.contains("[PAUSED]"));
-    assert!(!paused_screen.contains("[FOLLOW]"));
+    assert!(paused_screen.contains("· paused"));
+    assert!(!paused_screen.contains("· follow"));
 
     assert!(press(&mut state, KeyCode::Char('G')).is_empty());
     assert!(state.logs.follow);
     let resumed_screen = render_screen(&state, 100, 30);
-    assert!(resumed_screen.contains("[FOLLOW]"));
-    assert!(!resumed_screen.contains("[PAUSED]"));
+    assert!(resumed_screen.contains("· follow"));
+    assert!(!resumed_screen.contains("· paused"));
 }
 
 #[test]
@@ -748,7 +767,7 @@ fn scenario_06_cas_exit_3_stale_recovery_and_exit_4_busy_lock() {
         other => panic!("expected stale handoff banner, got {other:?}"),
     }
     let stale_screen = render_screen(&state, 120, 36);
-    assert!(stale_screen.contains("CAS: STALE!"));
+    assert!(stale_screen.contains("CAS STALE"));
     assert!(stale_screen.contains("Stale revision/conflict"));
 
     let mut fresh = state.status.clone();
@@ -784,7 +803,7 @@ fn scenario_06_cas_exit_3_stale_recovery_and_exit_4_busy_lock() {
         other => panic!("expected busy lock banner, got {other:?}"),
     }
     let busy_screen = render_screen(&state, 120, 36);
-    assert!(busy_screen.contains("CAS: BUSY"));
+    assert!(busy_screen.contains("CAS BUSY"));
     assert!(busy_screen.contains("Coordination lock busy"));
 }
 

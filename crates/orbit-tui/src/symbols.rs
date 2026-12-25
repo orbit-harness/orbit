@@ -1,8 +1,8 @@
 //! Centralized Unicode & ASCII symbol and border sets for `orbit-tui`.
 //!
-//! Ensures every status glyph, tree marker, separator, panel border, and Markdown
-//! table border downgrades cleanly when `--ascii`, `ORBIT_ASCII=1`, or a non-UTF-8
-//! terminal environment is detected.
+//! Ensures every status glyph, tree marker, separator, panel border, tab underline,
+//! focus stripe, and Markdown table border downgrades cleanly when `--ascii`,
+//! `ORBIT_ASCII=1`, or a non-UTF-8 terminal environment is detected.
 
 use ratatui::symbols::border;
 
@@ -38,6 +38,9 @@ pub struct SymbolSet {
     pub dot_on: &'static str,
     pub dot_off: &'static str,
     pub h_rule: &'static str,
+    pub tab_underline: &'static str,
+    pub focus_bar: &'static str,
+    pub diff_filler: &'static str,
     pub quote_bar: &'static str,
     pub ellipsis: &'static str,
     pub close: &'static str,
@@ -61,19 +64,22 @@ impl SymbolSet {
         Self {
             ascii: false,
             running: "●",
-            idle: "○",
+            idle: "●",
             done: "✓",
             blocked: "⚠",
             error: "✗",
             arrow: "→",
             separator: "│",
             bullet: "•",
-            fold_open: "▼",
-            fold_closed: "▶",
+            fold_open: "▾",
+            fold_closed: "▸",
             cursor: "▸",
             dot_on: "●",
             dot_off: "○",
             h_rule: "─",
+            tab_underline: "━",
+            focus_bar: "▎",
+            diff_filler: "╱",
             quote_bar: "▎",
             ellipsis: "…",
             close: "×",
@@ -97,8 +103,8 @@ impl SymbolSet {
     pub const fn ascii() -> Self {
         Self {
             ascii: true,
-            running: "*",
-            idle: "o",
+            running: ">",
+            idle: "*",
             done: "v",
             blocked: "!",
             error: "x",
@@ -111,6 +117,9 @@ impl SymbolSet {
             dot_on: "*",
             dot_off: "o",
             h_rule: "-",
+            tab_underline: "-",
+            focus_bar: "|",
+            diff_filler: " ",
             quote_bar: "|",
             ellipsis: "...",
             close: "x",
@@ -139,15 +148,17 @@ impl SymbolSet {
         }
     }
 
+    /// Centralized status -> glyph mapping for tasks, slices, and live role seats.
     pub fn state_icon(&self, state: &str) -> &'static str {
         match state.trim().to_ascii_lowercase().as_str() {
-            "running" => self.running,
-            "ready" => self.idle,
-            "done" => self.done,
-            "blocked" => self.blocked,
-            "review" => self.arrow,
-            "cancelled" | "archived" => self.error,
-            _ => self.idle,
+            "running" | "working" => self.running,
+            "ready" | "idle" | "live" => self.idle,
+            "queued" | "review" => self.arrow,
+            "done" | "ok" | "succeeded" => self.done,
+            "blocked" | "warning" | "unverif" | "unverifiable" => self.blocked,
+            "error" | "failed" | "exited" | "cancelled" | "archived" => self.error,
+            "unbound" => self.dot_off,
+            _ => self.dot_off,
         }
     }
 }
@@ -283,6 +294,9 @@ mod tests {
             s.fold_closed,
             s.cursor,
             s.h_rule,
+            s.tab_underline,
+            s.focus_bar,
+            s.diff_filler,
             s.quote_bar,
             s.ellipsis,
             s.close,

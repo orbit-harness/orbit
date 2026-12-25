@@ -8,7 +8,7 @@
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::{AppState, ModalState, ViewMode};
+use crate::app::{AppState, BoardDocKind, ModalState, ViewMode};
 use crate::symbols::SymbolSet;
 
 /// Minimum sizes for a two-pane draggable split.
@@ -150,16 +150,10 @@ pub enum StripChipAction {
     AnswerCard,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ModalHitTarget {
-    Close,
-    ConfirmYes,
-    ConfirmNo,
-}
-
 #[derive(Debug, Clone, Default)]
 pub struct UiLayout {
     pub area: Rect,
+    pub bordered: bool,
     pub top_bar: Rect,
     pub task_tabs: Vec<(Rect, String)>,
     pub mode_pills: Vec<(Rect, ViewMode)>,
@@ -182,6 +176,7 @@ pub struct UiLayout {
     pub files_code_area: Option<Rect>,
     pub files_tree_scrollbar: Option<ScrollbarHit>,
     pub files_code_scrollbar: Option<ScrollbarHit>,
+    pub diff_files_area: Option<Rect>,
     pub diff_area: Option<Rect>,
     pub diff_scrollbar: Option<ScrollbarHit>,
     pub logs_area: Option<Rect>,
@@ -203,19 +198,22 @@ pub const LOGS_LIMITS: SplitLimits = SplitLimits { min_a: 8, min_b: 5 };
 
 /// Compute the complete layout geometry for `state` inside `area`.
 pub fn compute_layout(state: &AppState, area: Rect) -> UiLayout {
+    let bordered = state.use_borders();
     let mut ui = UiLayout {
         area,
+        bordered,
         ..UiLayout::default()
     };
-    if area.width == 0 || area.height < 3 {
+    if area.width == 0 || area.height < 4 {
         return ui;
     }
 
     let sym = SymbolSet::for_ascii(state.ascii);
+    let top_h: u16 = if area.height >= 16 { 2 } else { 1 };
     let vertical = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(1),
+            Constraint::Length(top_h),
             Constraint::Min(3),
             Constraint::Length(1),
         ])
@@ -224,96 +222,143 @@ pub fn compute_layout(state: &AppState, area: Rect) -> UiLayout {
     ui.top_bar = vertical[0];
     ui.status_bar = vertical[2];
 
-    // Top bar task tabs (left)
-    let mut x = ui.top_bar.x;
+    // Top bar task tabs (left, bracketless clean labels, clickable across top_h rows)
+    let mut x = ui.top_bar.x.saturating_add(1);
     for tid in &state.open_tabs {
         let active = state.selected_task.as_deref() == Some(tid.as_str());
         let dot = if active { sym.dot_on } else { sym.dot_off };
-        let label = format!(" {dot} {tid} ");
+        let label = format!("{dot} {tid}");
         let w = UnicodeWidthStr::width(label.as_str()) as u16;
         if x.saturating_add(w) <= ui.top_bar.right() {
             ui.task_tabs
-                .push((Rect::new(x, ui.top_bar.y, w, 1), tid.clone()));
+                .push((Rect::new(x, ui.top_bar.y, w, top_h), tid.clone()));
         }
-        x = x.saturating_add(w).saturating_add(1);
+        x = x.saturating_add(w).saturating_add(3);
     }
 
-    // Top bar view mode pills (right)
-    let pills = [
-        (ViewMode::Board, " 1 Board "),
-        (ViewMode::Files, " 2 Files "),
-        (ViewMode::Diff, " 3 Diff "),
+    // Top bar view mode tabs (right, bracketless: `Board   Files   Diff`)
+    let modes = [
+        (ViewMode::Board, "Board"),
+        (ViewMode::Files, "Files"),
+        (ViewMode::Diff, "Diff"),
     ];
-    let total_pills_w: u16 = pills
+    let gap: u16 = 3;
+    let total_modes_w: u16 = modes
         .iter()
-        .map(|(_, l)| UnicodeWidthStr::width(*l) as u16 + 1)
-        .sum();
-    let mut px = ui.top_bar.right().saturating_sub(total_pills_w);
-    for (mode, label) in pills {
+        .map(|(_, l)| UnicodeWidthStr::width(*l) as u16)
+        .sum::<u16>()
+        .saturating_add(gap * (modes.len() as u16 - 1))
+        .saturating_add(1);
+    let mut px = ui.top_bar.right().saturating_sub(total_modes_w);
+    for (mode, label) in modes {
         let w = UnicodeWidthStr::width(label) as u16;
         if px < ui.top_bar.right() {
             ui.mode_pills.push((
-                Rect::new(px, ui.top_bar.y, w.min(ui.top_bar.right() - px), 1),
+                Rect::new(px, ui.top_bar.y, w.min(ui.top_bar.right() - px), top_h),
                 mode,
             ));
         }
-        px = px.saturating_add(w).saturating_add(1);
+        px = px.saturating_add(w).saturating_add(gap);
     }
 
-    // Body horizontal split: left rail + right cockpit area
+    // Single-sidebar architecture: Orbit Tasks Rail is shown ONLY in Board mode.
+    // Files and Diff modes own their own full-width single-sidebar + viewer layout.
     let body = vertical[1];
-    let default_rail = state.rail_width();
-    let rail_w = if default_rail == 0 || body.width < RAIL_LIMITS.min_a + RAIL_LIMITS.min_b {
+    let default_rail = if state.active_mode == ViewMode::Board {
+        state.rail_width()
+    } else {
+        0
+    };
+    let gutter: u16 = if bordered { 0 } else { 1 };
+    let rail_w = if default_rail == 0 || body.width < RAIL_LIMITS.min_a + RAIL_LIMITS.min_b + gutter
+    {
         0
     } else {
         state
             .rail_divider
-            .effective(body.width, default_rail, RAIL_LIMITS)
+            .effective(body.width.saturating_sub(gutter), default_rail, RAIL_LIMITS)
     };
 
     if rail_w > 0 {
-        let horiz = Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints([Constraint::Length(rail_w), Constraint::Min(10)])
-            .split(body);
-        ui.rail_area = Some(horiz[0]);
-        ui.rail_inner = Some(inner_rect(horiz[0]));
-        ui.rail_divider_x = Some(horiz[0].right().saturating_sub(1));
-        ui.rail_scrollbar = ui.rail_inner.and_then(ScrollbarHit::from_inner);
-        ui.right_area = horiz[1];
+        if gutter > 0 {
+            let horiz = Layout::default()
+                .direction(Direction::Horizontal)
+                .constraints([
+                    Constraint::Length(rail_w),
+                    Constraint::Length(gutter),
+                    Constraint::Min(10),
+                ])
+                .split(body);
+            ui.rail_area = Some(horiz[0]);
+            ui.rail_inner = Some(pane_inner_rect(horiz[0], bordered));
+            ui.rail_divider_x = Some(horiz[1].x);
+            ui.rail_scrollbar = ui.rail_inner.and_then(ScrollbarHit::from_inner);
+            ui.right_area = horiz[2];
+        } else {
+            let horiz = Layout::default()
+                .direction(Direction::Horizontal)
+                .constraints([Constraint::Length(rail_w), Constraint::Min(10)])
+                .split(body);
+            ui.rail_area = Some(horiz[0]);
+            ui.rail_inner = Some(pane_inner_rect(horiz[0], bordered));
+            ui.rail_divider_x = Some(horiz[0].right().saturating_sub(1));
+            ui.rail_scrollbar = ui.rail_inner.and_then(ScrollbarHit::from_inner);
+            ui.right_area = horiz[1];
+        }
     } else {
         ui.right_area = body;
     }
 
     // Right area vertical split: main view + optional bottom logs pane
-    if state.logs.visible && ui.right_area.height >= LOGS_LIMITS.min_a + LOGS_LIMITS.min_b {
-        let default_main_h = (ui.right_area.height * 70) / 100;
-        let main_h =
-            state
-                .logs_divider
-                .effective(ui.right_area.height, default_main_h, LOGS_LIMITS);
-        let split = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([Constraint::Length(main_h), Constraint::Min(1)])
-            .split(ui.right_area);
-        ui.main_area = split[0];
-        ui.logs_area = Some(split[1]);
-        ui.logs_divider_y = Some(split[1].y);
-        ui.logs_scrollbar = ScrollbarHit::from_inner(inner_rect(split[1]));
+    let v_gutter: u16 = if bordered { 0 } else { 1 };
+    if state.logs.visible
+        && ui.right_area.height >= LOGS_LIMITS.min_a + LOGS_LIMITS.min_b + v_gutter
+    {
+        let avail_h = ui.right_area.height.saturating_sub(v_gutter);
+        let default_main_h = (avail_h * 70) / 100;
+        let main_h = state
+            .logs_divider
+            .effective(avail_h, default_main_h, LOGS_LIMITS);
+        if v_gutter > 0 {
+            let split = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints([
+                    Constraint::Length(main_h),
+                    Constraint::Length(v_gutter),
+                    Constraint::Min(1),
+                ])
+                .split(ui.right_area);
+            ui.main_area = split[0];
+            ui.logs_divider_y = Some(split[1].y);
+            ui.logs_area = Some(split[2]);
+            ui.logs_scrollbar = ScrollbarHit::from_inner(pane_inner_rect(split[2], bordered));
+        } else {
+            let split = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints([Constraint::Length(main_h), Constraint::Min(1)])
+                .split(ui.right_area);
+            ui.main_area = split[0];
+            ui.logs_area = Some(split[1]);
+            ui.logs_divider_y = Some(split[1].y);
+            ui.logs_scrollbar = ScrollbarHit::from_inner(pane_inner_rect(split[1], bordered));
+        }
     } else {
         ui.main_area = ui.right_area;
     }
 
-    ui.main_inner = inner_rect(ui.main_area);
+    ui.main_inner = pane_inner_rect(ui.main_area, bordered);
 
     match state.active_mode {
         ViewMode::Board => compute_board_sublayout(state, &mut ui),
-        ViewMode::Files => compute_files_sublayout(&mut ui),
+        ViewMode::Files => compute_files_sublayout(state, &mut ui),
         ViewMode::Diff => {
             ui.diff_area = Some(ui.main_area);
             ui.diff_scrollbar = ScrollbarHit::from_inner(ui.main_inner);
         }
     }
+
+    // Populate clickable status bar chips (`m mouse` & `T theme`) on right side
+    compute_status_bar_chips(state, &mut ui);
 
     // Modal popup chrome rect (if active)
     if let Some(ref modal) = state.modal {
@@ -328,6 +373,34 @@ pub fn compute_layout(state: &AppState, area: Rect) -> UiLayout {
     ui
 }
 
+fn compute_status_bar_chips(state: &AppState, ui: &mut UiLayout) {
+    if ui.status_bar.width < 48 {
+        return;
+    }
+    let sep = if state.ascii { " | " } else { " · " };
+    let mouse_chip = if state.mouse_capture {
+        "m mouse:on"
+    } else {
+        "m mouse:off"
+    };
+    let theme_chip = format!("T {}", state.theme.kind.as_str());
+    let tail = format!("{sep}Ctrl-P palette{sep}? help ");
+
+    let tail_w = UnicodeWidthStr::width(tail.as_str()) as u16;
+    let theme_w = UnicodeWidthStr::width(theme_chip.as_str()) as u16;
+    let sep_w = UnicodeWidthStr::width(sep) as u16;
+    let mouse_w = UnicodeWidthStr::width(mouse_chip) as u16;
+
+    let total_needed = mouse_w + sep_w + theme_w + tail_w;
+    if total_needed + 20 > ui.status_bar.width {
+        return;
+    }
+    let theme_x = ui.status_bar.right().saturating_sub(tail_w + theme_w);
+    let mouse_x = theme_x.saturating_sub(sep_w + mouse_w);
+    ui.status_mouse_chip = Some(Rect::new(mouse_x, ui.status_bar.y, mouse_w, 1));
+    ui.status_theme_chip = Some(Rect::new(theme_x, ui.status_bar.y, theme_w, 1));
+}
+
 fn compute_board_sublayout(state: &AppState, ui: &mut UiLayout) {
     let inner = ui.main_inner;
     if inner.width == 0 || inner.height == 0 {
@@ -335,36 +408,45 @@ fn compute_board_sublayout(state: &AppState, ui: &mut UiLayout) {
         return;
     }
 
+    let viewing_state = matches!(state.active_doc, BoardDocKind::State);
     let pending_cards_count = state
         .selected_v5_task
         .as_ref()
         .map(|v5| v5.pending_cards().len())
         .unwrap_or(0);
-    let has_roster = state.selected_v5_task.as_ref().is_some_and(|v5| {
-        !v5.seats.is_empty()
-            || !state.selected_task_sessions.is_empty()
-            || v5.execution_mode == orbit_core::v5::schema::ExecutionMode::AlwaysOn
-    });
-    let slice_count = state
-        .selected_v5_task
-        .as_ref()
-        .map(|v5| v5.slices.len())
-        .unwrap_or(0);
+    let has_roster = viewing_state
+        && state.selected_v5_task.as_ref().is_some_and(|v5| {
+            !v5.seats.is_empty()
+                || !state.selected_task_sessions.is_empty()
+                || v5.execution_mode == orbit_core::v5::schema::ExecutionMode::AlwaysOn
+        });
+    let visible_slices = if viewing_state {
+        state.visible_board_slices_count()
+    } else {
+        0
+    };
+    let has_slices = viewing_state
+        && state
+            .selected_v5_task
+            .as_ref()
+            .is_some_and(|v5| !v5.slices.is_empty());
 
     let mut constraints = Vec::new();
     // 1-line clickable Doc Tab Bar
     constraints.push(Constraint::Length(1));
-    if has_roster {
-        // 1 hairline title + 1 seat roster row
-        constraints.push(Constraint::Length(2));
-    }
+    // Pending Decision Cards stay visible above ANY doc if awaiting human decision
     if pending_cards_count > 0 {
-        // 1 hairline title + up to 3 pending card rows
-        constraints.push(Constraint::Length(1 + pending_cards_count.min(3) as u16));
+        constraints.push(Constraint::Length(1 + pending_cards_count.min(4) as u16));
     }
-    if slice_count > 0 {
-        // 1 hairline title + up to 4 slice rows
-        constraints.push(Constraint::Length(1 + slice_count.min(4) as u16));
+    if has_roster {
+        let roster_rows = state.displayed_roster_roles().len().clamp(1, 4) as u16;
+        // 1 header line + role rows + 1 clean breathing row
+        constraints.push(Constraint::Length(1 + roster_rows + 1));
+    }
+    if has_slices {
+        // 1 header line + visible slice rows (up to 4) + 1 breathing row
+        let rows = visible_slices.min(4) as u16;
+        constraints.push(Constraint::Length(1 + rows + 1));
     }
     constraints.push(Constraint::Min(3));
 
@@ -389,10 +471,6 @@ fn compute_board_sublayout(state: &AppState, ui: &mut UiLayout) {
     }
     idx += 1;
 
-    if has_roster {
-        ui.seats_strip = Some(chunks[idx]);
-        idx += 1;
-    }
     if pending_cards_count > 0 {
         let r = chunks[idx];
         ui.cards_strip = Some(r);
@@ -403,7 +481,11 @@ fn compute_board_sublayout(state: &AppState, ui: &mut UiLayout) {
         ));
         idx += 1;
     }
-    if slice_count > 0 {
+    if has_roster {
+        ui.seats_strip = Some(chunks[idx]);
+        idx += 1;
+    }
+    if has_slices {
         ui.slices_strip = Some(chunks[idx]);
         idx += 1;
     }
@@ -412,22 +494,65 @@ fn compute_board_sublayout(state: &AppState, ui: &mut UiLayout) {
     ui.board_scrollbar = ScrollbarHit::from_inner(ui.board_body);
 }
 
-fn compute_files_sublayout(ui: &mut UiLayout) {
+fn compute_files_sublayout(state: &AppState, ui: &mut UiLayout) {
     let area = ui.main_area;
-    let tree_w = ((area.width as usize * 30) / 100).clamp(20, 38) as u16;
-    if area.width >= 56 {
-        let split = Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints([Constraint::Length(tree_w), Constraint::Min(20)])
-            .split(area);
-        ui.files_tree_area = Some(split[0]);
-        ui.files_code_area = Some(split[1]);
-        ui.files_tree_scrollbar = ScrollbarHit::from_inner(inner_rect(split[0]));
-        ui.files_code_scrollbar = ScrollbarHit::from_inner(inner_rect(split[1]));
+    let bordered = ui.bordered;
+    let gutter: u16 = if bordered { 0 } else { 1 };
+    let show_tree = state.rail_visible && area.width >= 56;
+    if show_tree {
+        let default_tree_w = ((area.width as usize * 28) / 100).clamp(22, 38) as u16;
+        let tree_w = state.rail_divider.effective(
+            area.width.saturating_sub(gutter),
+            default_tree_w,
+            RAIL_LIMITS,
+        );
+        if gutter > 0 {
+            let split = Layout::default()
+                .direction(Direction::Horizontal)
+                .constraints([
+                    Constraint::Length(tree_w),
+                    Constraint::Length(gutter),
+                    Constraint::Min(20),
+                ])
+                .split(area);
+            ui.files_tree_area = Some(split[0]);
+            ui.rail_divider_x = Some(split[1].x);
+            ui.files_code_area = Some(split[2]);
+            ui.files_tree_scrollbar = ScrollbarHit::from_inner(pane_inner_rect(split[0], bordered));
+            ui.files_code_scrollbar = ScrollbarHit::from_inner(pane_inner_rect(split[2], bordered));
+        } else {
+            let split = Layout::default()
+                .direction(Direction::Horizontal)
+                .constraints([Constraint::Length(tree_w), Constraint::Min(20)])
+                .split(area);
+            ui.files_tree_area = Some(split[0]);
+            ui.rail_divider_x = Some(split[0].right().saturating_sub(1));
+            ui.files_code_area = Some(split[1]);
+            ui.files_tree_scrollbar = ScrollbarHit::from_inner(pane_inner_rect(split[0], bordered));
+            ui.files_code_scrollbar = ScrollbarHit::from_inner(pane_inner_rect(split[1], bordered));
+        }
     } else {
         ui.files_tree_area = None;
         ui.files_code_area = Some(area);
-        ui.files_code_scrollbar = ScrollbarHit::from_inner(inner_rect(area));
+        ui.files_code_scrollbar = ScrollbarHit::from_inner(pane_inner_rect(area, bordered));
+    }
+}
+
+/// Content area inside a pane:
+/// - `bordered == true`: standard 1-cell border inset on all 4 sides.
+/// - `bordered == false`: 1-col left inset (for focus accent stripe `▎` + 1 space = 2 cols? We use
+///   1-col left stripe and 1-row top title header so inner content starts at `(x+1, y+1)` with
+///   1 col right margin preserved cleanly!).
+pub fn pane_inner_rect(r: Rect, bordered: bool) -> Rect {
+    if bordered {
+        inner_rect(r)
+    } else {
+        Rect::new(
+            r.x.saturating_add(1),
+            r.y.saturating_add(1),
+            r.width.saturating_sub(1),
+            r.height.saturating_sub(1),
+        )
     }
 }
 
@@ -481,9 +606,7 @@ mod tests {
         assert!(div.start_drag(26, 26));
         assert!(div.drag_to(34, 0, 100, 26, limits));
         assert_eq!(div.chosen(), Some(34));
-        // Shrink terminal to 50: clamped to 50 - 28 = 22
         assert_eq!(div.effective(50, 26, limits), 22);
-        // Regrow to 100: original choice 34 is preserved
         assert_eq!(div.effective(100, 26, limits), 34);
         div.end_drag();
         assert!(!div.dragging());

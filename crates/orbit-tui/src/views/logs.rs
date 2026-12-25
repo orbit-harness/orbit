@@ -5,15 +5,15 @@ use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
 
 use crate::app::{AppState, FocusPane};
-use crate::views::themed_pane_block;
+use crate::views::{render_pane_frame, render_scrollbar_track};
 
 pub fn render(state: &AppState, frame: &mut Frame, area: Rect) {
     let theme = &state.theme;
     let focused = state.focus == FocusPane::Logs;
     let mode_tag = if state.logs.follow {
-        "[FOLLOW]"
+        "follow"
     } else {
-        "[PAUSED] · G to follow"
+        "paused · G follow"
     };
     let name = state
         .logs
@@ -23,9 +23,12 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect) {
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_else(|| "no runs/*.log found".to_string());
 
-    let block = themed_pane_block(state, format!(" {name}  {mode_tag} "), focused);
+    let inner = render_pane_frame(state, frame, area, &format!("{name} · {mode_tag}"), focused);
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
 
-    let inner_h = area.height.saturating_sub(2) as usize;
+    let inner_h = inner.height as usize;
     let total = state.logs.lines.len();
     let start = if state.logs.follow {
         total.saturating_sub(inner_h)
@@ -47,14 +50,10 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect) {
     };
 
     frame.render_widget(
-        Paragraph::new(visible_lines)
-            .style(theme.base_style())
-            .block(block),
-        area,
+        Paragraph::new(visible_lines).style(theme.panel_style()),
+        inner,
     );
-    if let Some(hit) = crate::layout::ScrollbarHit::from_inner(crate::layout::inner_rect(area)) {
-        crate::views::render_scrollbar_track(
-            frame, hit.track, state, total, inner_h, start, focused,
-        );
+    if let Some(hit) = crate::layout::ScrollbarHit::from_inner(inner) {
+        render_scrollbar_track(frame, hit.track, state, total, inner_h, start, focused);
     }
 }

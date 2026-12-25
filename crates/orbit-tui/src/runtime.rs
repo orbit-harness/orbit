@@ -11,7 +11,7 @@ use crate::app::{AppAction, AppEvent, AppState, ToastLevel};
 use crate::graphics::{GraphicsConfig, detect_protocol};
 use crate::symbols::detect_ascii_mode;
 use crate::terminal::{TerminalGuard, write_osc52};
-use crate::theme::resolve_theme_kind;
+use crate::theme::{resolve_border_mode, resolve_theme_kind};
 use crate::v5_adapter::{
     compute_watch_signature, execute_answer_card, execute_decide, execute_handoff, execute_release,
     execute_toggle_mode, execute_unbind_seat, execute_wake_role, load_status_auto,
@@ -30,6 +30,7 @@ async fn run_async(opts: TuiOptions) -> Result<(), OrbitError> {
     let initial_status = load_status_auto(&opts.root)?;
     let ascii = detect_ascii_mode(opts.ascii);
     let theme_kind = resolve_theme_kind(opts.theme.as_deref(), &opts.root);
+    let border_mode = resolve_border_mode(&opts.root);
     let gfx_proto = detect_protocol(GraphicsConfig::load(&opts.root), ascii);
     let mut guard = TerminalGuard::enter(opts.inline)?;
     let size = guard.terminal.size()?;
@@ -43,6 +44,7 @@ async fn run_async(opts: TuiOptions) -> Result<(), OrbitError> {
         (size.width, size.height),
     );
     state.set_theme_kind(theme_kind);
+    state.set_border_mode(border_mode);
     state.set_graphics_protocol(gfx_proto);
     state.mouse_capture = !opts.inline;
     state.last_watch_sig = compute_watch_signature(&opts.root);

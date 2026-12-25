@@ -267,7 +267,7 @@ fn scenario_01_native_v5_readonly_load_and_torn_tail_safety() {
     assert!(state.v5_active);
     assert!(state.selected_v5_task.is_some());
     let screen = render_screen(&state, 120, 40);
-    assert!(screen.contains("[v5]"));
+    assert!(screen.contains("· v5 ·"));
     assert!(screen.contains("v5_task"));
     assert!(screen.contains("Native v5 TUI load"));
     assert_eq!(
@@ -315,8 +315,8 @@ fn scenario_02_interactive_four_primitive_decision_cards_and_readonly() {
 
     let mut state = fixture_state(root, "card_task", false, 140, 45);
     let board = render_screen(&state, 140, 45);
-    assert!(board.contains("[!] Pending Decision Cards (4)"));
-    assert!(board.contains("press a to answer"));
+    assert!(board.contains("Pending Decision Cards (4)"));
+    assert!(board.contains("a answer"));
     assert!(board.contains("ID Type"));
     assert!(board.contains("Deploy?"));
     assert!(board.contains("Release name"));
@@ -599,18 +599,24 @@ fn scenario_04_slices_panel_and_three_valued_liveness_badges() {
     assert!(!plain_screen.contains("Active Slices"));
     assert!(!plain_screen.contains("Pending Decision Cards"));
 
-    let rich = fixture_state(root, "rich_task", false, 220, 50);
+    let mut rich = fixture_state(root, "rich_task", false, 220, 50);
     let rich_screen = render_screen(&rich, 220, 50);
-    assert!(rich_screen.contains("[v5]"));
+    assert!(rich_screen.contains("· v5 ·"));
     assert!(rich_screen.contains("Active Slices (3)"));
-    assert!(rich_screen.contains("s1_done"));
-    assert!(rich_screen.contains("att#2"));
-    assert!(rich_screen.contains("outcome:succeeded"));
     assert!(rich_screen.contains("s2_blocked"));
-    assert!(rich_screen.contains("blocked_by:[s3_wait]"));
-    assert!(rich_screen.contains("planner:[live]"));
-    assert!(rich_screen.contains("executor:[unverif]"));
-    assert!(rich_screen.contains("reviewer:[exited]"));
+    assert!(rich_screen.contains("blocked by s3_wait"));
+    assert!(rich_screen.contains("planner"));
+    assert!(rich_screen.contains("idle"));
+    assert!(rich_screen.contains("executor"));
+    assert!(rich_screen.contains("unverif"));
+    assert!(rich_screen.contains("reviewer"));
+    assert!(rich_screen.contains("exited"));
+    // Done slice `s1_done` is collapsed by default; `z` reveals all slices.
+    assert!(press(&mut rich, KeyCode::Char('z')).is_empty());
+    let all_slices_screen = render_screen(&rich, 220, 50);
+    assert!(all_slices_screen.contains("s1_done"));
+    assert!(all_slices_screen.contains("att#2"));
+    assert!(all_slices_screen.contains("succeeded"));
 }
 
 #[test]
@@ -845,9 +851,9 @@ fn scenario_06_v4_coexistence_zero_regression() {
     assert!(!state.v5_active);
     assert!(state.selected_v5_task.is_none());
     let screen = render_screen(&state, 140, 40);
-    assert!(screen.contains("[v4]"));
+    assert!(screen.contains("· v4 ·"));
     assert!(screen.contains("v4_task"));
-    assert!(!screen.contains("[v5]"));
+    assert!(!screen.contains("· v5 ·"));
     assert!(!screen.contains("Active Slices"));
     assert!(!root.join(".orbit/tasks/v4_task/state.json").exists());
     assert!(!root.join(".orbit/tasks/v4_task/events.jsonl").exists());

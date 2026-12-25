@@ -11,7 +11,7 @@ use similar::{ChangeTag, TextDiff};
 use crate::app::{AppState, FocusPane};
 use crate::symbols::SymbolSet;
 use crate::theme::Theme;
-use crate::views::{themed_pane_block, truncate_display};
+use crate::views::{render_pane_frame, render_scrollbar_track, truncate_display};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DiffScope {
@@ -399,23 +399,19 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect) {
         ""
     };
     let title = format!(
-        " Diff [{} · {} · {} hunks]{vis_lbl} (v: layout · g: scope · ]/[: hunks · V+h: quote) ",
+        "Diff [{} · {} · {} hunks]{vis_lbl} (v: layout · g: scope · ]/[: hunks · V+h: quote)",
         state.diff.scope.label(),
         mode_lbl,
         state.diff.hunk_indices.len()
     );
-    let block = themed_pane_block(state, title, focused);
+    let inner = render_pane_frame(state, frame, area, &title, focused);
 
     if let Some(ref notice) = state.diff.notice {
         let p = Paragraph::new(notice.as_str())
-            .style(Style::default().fg(theme.muted).bg(theme.bg))
-            .block(block);
-        frame.render_widget(p, area);
+            .style(Style::default().fg(theme.muted).bg(theme.panel_bg));
+        frame.render_widget(p, inner);
         return;
     }
-
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
     let inner_h = inner.height as usize;
     let total = state.diff.rows.len();
     let start = state.diff.scroll.min(total.saturating_sub(1));
@@ -530,11 +526,11 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect) {
             }
         }
         frame.render_widget(
-            Paragraph::new(left_lines).style(theme.base_style()),
+            Paragraph::new(left_lines).style(theme.panel_style()),
             cols[0],
         );
         frame.render_widget(
-            Paragraph::new(right_lines).style(theme.base_style()),
+            Paragraph::new(right_lines).style(theme.panel_style()),
             cols[1],
         );
     } else {
@@ -615,12 +611,10 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect) {
                 }
             }
         }
-        frame.render_widget(Paragraph::new(unified).style(theme.base_style()), inner);
+        frame.render_widget(Paragraph::new(unified).style(theme.panel_style()), inner);
     }
     if let Some(hit) = crate::layout::ScrollbarHit::from_inner(inner) {
-        crate::views::render_scrollbar_track(
-            frame, hit.track, state, total, inner_h, start, focused,
-        );
+        render_scrollbar_track(frame, hit.track, state, total, inner_h, start, focused);
     }
 }
 

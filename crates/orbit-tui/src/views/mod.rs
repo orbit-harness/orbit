@@ -23,14 +23,14 @@ pub fn render(state: &AppState, frame: &mut Frame) {
     let area = frame.area();
     let theme = &state.theme;
 
-    // Paint uniform base canvas background so dark/light themes cover every cell cleanly.
+    // Paint uniform canvas background (forms crisp 1-col/1-row gutters in borderless mode).
     frame.render_widget(Block::default().style(theme.base_style()), area);
 
     let ui = layout::compute_layout(state, area);
-    render_top_bar(state, frame, ui.top_bar);
+    render_top_bar(state, frame, &ui);
 
     if let Some(rail_area) = ui.rail_area {
-        rail::render(state, frame, rail_area);
+        rail::render(state, frame, rail_area, &ui);
     }
 
     board::render(state, frame, &ui);
@@ -46,108 +46,177 @@ pub fn render(state: &AppState, frame: &mut Frame) {
     }
 }
 
-/// Shared helper for themed pane blocks with focus-aware accent border & bold title.
-pub fn themed_pane_block<'a>(state: &AppState, title: String, focused: bool) -> Block<'a> {
+/// Shared surface-elevated pane frame helper:
+/// - In modern borderless mode (`!state.use_borders()`): fills `area` with `panel_bg`,
+///   renders a 1-cell vertical `▎` accent focus bar on column 0 when focused, paints an
+///   in-pane bold header line on row 0, and returns `pane_inner_rect(area, false)`.
+/// - In bordered mode (`--ascii`, `ThemeKind::Terminal`, or `BorderMode::Box`): renders a
+///   themed Ratatui `Block` with `Borders::ALL` and returns `pane_inner_rect(area, true)`.
+pub fn render_pane_frame(
+    state: &AppState,
+    frame: &mut Frame,
+    area: Rect,
+    title: &str,
+    focused: bool,
+) -> Rect {
     let theme = &state.theme;
     let sym = SymbolSet::for_ascii(state.ascii);
-    Block::default()
-        .title(Span::styled(title, theme.pane_title_style(focused)))
-        .borders(Borders::ALL)
-        .border_set(sym.border_set)
-        .border_style(theme.pane_border_style(focused))
-        .style(theme.base_style())
+    let bordered = state.use_borders();
+    if bordered {
+        let block = Block::default()
+            .title(Span::styled(
+                format!(" {title} "),
+                theme.pane_title_style(focused),
+            ))
+            .borders(Borders::ALL)
+            .border_set(sym.border_set)
+            .border_style(theme.pane_border_style(focused))
+            .style(theme.panel_style());
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        return inner;
+    }
+
+    if area.width == 0 || area.height == 0 {
+        return area;
+    }
+    frame.render_widget(Block::default().style(theme.panel_style()), area);
+
+    // 1-cell left focus stripe (`▎` in accent when focused; clean subtle stripe otherwise)
+    let bar_glyph = if focused { sym.focus_bar } else { " " };
+    let bar_style = if focused {
+        Style::default().fg(theme.accent).bg(theme.panel_bg)
+    } else {
+        Style::default().fg(theme.border).bg(theme.panel_bg)
+    };
+    let bar_lines: Vec<Line> = (0..area.height)
+        .map(|_| Line::from(Span::styled(bar_glyph, bar_style)))
+        .collect();
+    frame.render_widget(
+        Paragraph::new(bar_lines).style(theme.panel_style()),
+        Rect::new(area.x, area.y, 1, area.height),
+    );
+
+    // In-pane bold title on row 0 (starts at x + 1)
+    let title_w = area.width.saturating_sub(1);
+    if title_w > 0 {
+        let trimmed = truncate_display(title, title_w.saturating_sub(1) as usize, state.ascii);
+        frame.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled(" ", theme.panel_style()),
+                Span::styled(trimmed, theme.pane_title_style(focused)),
+            ]))
+            .style(theme.panel_style()),
+            Rect::new(area.x.saturating_add(1), area.y, title_w, 1),
+        );
+    }
+
+    layout::pane_inner_rect(area, false)
 }
 
-/// Render a 1-line inline hairline section header (`── Title ──────── right ──`).
-pub fn hairline_rule_line(
+/// Shared clean section header line (zero `────` character dashes):
+/// bold accent/warning title on the left, muted action hint right-aligned.
+pub fn section_header_line(
     state: &AppState,
     title: &str,
     right_hint: &str,
     width: usize,
-    accent: bool,
+    warning: bool,
 ) -> Line<'static> {
     let theme = &state.theme;
-    let sym = SymbolSet::for_ascii(state.ascii);
-    let rule_style = Style::default().fg(theme.border);
-    let title_style = if accent {
-        Style::default()
-            .fg(theme.warning)
-            .add_modifier(Modifier::BOLD)
-    } else {
-        Style::default()
-            .fg(theme.accent)
-            .add_modifier(Modifier::BOLD)
-    };
-    let hint_style = Style::default().fg(theme.muted);
+    let bg = theme.panel_bg;
+    let title_style = Style::default()
+        .fg(if warning { theme.warning } else { theme.accent })
+        .bg(bg)
+        .add_modifier(Modifier::BOLD);
+    let hint_style = Style::default().fg(theme.muted).bg(bg);
 
-    let lead = format!("{}{} ", sym.h_rule, sym.h_rule);
-    let right_seg = if right_hint.is_empty() {
+    let left = format!(" {title}");
+    let right = if right_hint.is_empty() {
         String::new()
     } else {
-        format!(" {right_hint} {}", sym.h_rule)
+        format!("{right_hint} ")
     };
-    let used = UnicodeWidthStr::width(lead.as_str())
-        + UnicodeWidthStr::width(title)
-        + 1
-        + UnicodeWidthStr::width(right_seg.as_str());
-    let fill_n = width.saturating_sub(used);
-    let fill = sym.h_rule.repeat(fill_n);
+    let left_w = UnicodeWidthStr::width(left.as_str());
+    let right_w = UnicodeWidthStr::width(right.as_str());
+    let pad = width.saturating_sub(left_w + right_w);
 
-    let mut spans = vec![
-        Span::styled(lead, rule_style),
-        Span::styled(title.to_string(), title_style),
-        Span::styled(format!(" {fill}"), rule_style),
-    ];
-    if !right_seg.is_empty() {
-        spans.push(Span::styled(right_seg, hint_style));
+    let mut spans = vec![Span::styled(left, title_style)];
+    if !right.is_empty() && left_w + right_w < width {
+        spans.push(Span::styled(" ".repeat(pad), Style::default().bg(bg)));
+        spans.push(Span::styled(right, hint_style));
     }
     Line::from(spans)
 }
 
-fn render_top_bar(state: &AppState, frame: &mut Frame, area: Rect) {
+fn render_top_bar(state: &AppState, frame: &mut Frame, ui: &layout::UiLayout) {
+    let area = ui.top_bar;
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
     let theme = &state.theme;
     let sym = SymbolSet::for_ascii(state.ascii);
+    let two_rows = area.height >= 2;
 
-    let mut left_spans = Vec::new();
+    // Row 0: clean bracketless task tabs on left + `Board   Files   Diff` on right
+    let mut left_spans = vec![Span::styled(" ", theme.bar_style())];
     if state.open_tabs.is_empty() {
         left_spans.push(Span::styled(
-            " Orbit Cockpit ",
+            "Orbit",
             Style::default()
                 .fg(theme.accent)
+                .bg(theme.bar_bg)
                 .add_modifier(Modifier::BOLD),
         ));
     } else {
-        for tid in &state.open_tabs {
+        for (i, tid) in state.open_tabs.iter().enumerate() {
+            if i > 0 {
+                left_spans.push(Span::styled("   ", theme.bar_style()));
+            }
             let active = state.selected_task.as_deref() == Some(tid.as_str());
-            let style = if active {
-                theme.accent_pill_style()
-            } else {
-                Style::default().fg(theme.muted).bg(theme.surface_bg)
-            };
             let dot = if active { sym.dot_on } else { sym.dot_off };
-            left_spans.push(Span::styled(format!(" {dot} {tid} "), style));
-            left_spans.push(Span::styled(" ", theme.bar_style()));
+            let style = if active {
+                let mut st = Style::default()
+                    .fg(theme.accent)
+                    .bg(theme.bar_bg)
+                    .add_modifier(Modifier::BOLD);
+                if !two_rows {
+                    st = st.add_modifier(Modifier::UNDERLINED);
+                }
+                st
+            } else {
+                Style::default().fg(theme.muted).bg(theme.bar_bg)
+            };
+            left_spans.push(Span::styled(format!("{dot} {tid}"), style));
         }
     }
 
-    let pills = [
-        (ViewMode::Board, " 1 Board "),
-        (ViewMode::Files, " 2 Files "),
-        (ViewMode::Diff, " 3 Diff "),
+    let modes = [
+        (ViewMode::Board, "Board"),
+        (ViewMode::Files, "Files"),
+        (ViewMode::Diff, "Diff"),
     ];
     let mut right_spans = Vec::new();
-    for (mode, label) in pills {
-        let style = if state.active_mode == mode {
-            Style::default()
-                .fg(theme.accent_fg)
-                .bg(theme.warning)
-                .add_modifier(Modifier::BOLD)
+    for (idx, (mode, label)) in modes.iter().enumerate() {
+        if idx > 0 {
+            right_spans.push(Span::styled("   ", theme.bar_style()));
+        }
+        let active = state.active_mode == *mode;
+        let style = if active {
+            let mut st = Style::default()
+                .fg(theme.accent)
+                .bg(theme.bar_bg)
+                .add_modifier(Modifier::BOLD);
+            if !two_rows {
+                st = st.add_modifier(Modifier::UNDERLINED);
+            }
+            st
         } else {
             Style::default().fg(theme.muted).bg(theme.bar_bg)
         };
-        right_spans.push(Span::styled(label, style));
-        right_spans.push(Span::styled(" ", theme.bar_style()));
+        right_spans.push(Span::styled(*label, style));
     }
+    right_spans.push(Span::styled(" ", theme.bar_style()));
 
     let left_w: usize = left_spans
         .iter()
@@ -163,51 +232,97 @@ fn render_top_bar(state: &AppState, frame: &mut Frame, area: Rect) {
 
     frame.render_widget(
         Paragraph::new(Line::from(left_spans)).style(theme.bar_style()),
-        area,
+        Rect::new(area.x, area.y, area.width, 1),
     );
+
+    // Row 1 (when height >= 16): crisp accent `━` underline under active task tab & active mode tab
+    if two_rows {
+        let mut under = vec![(" ", Style::default().bg(theme.bar_bg)); area.width as usize];
+        // Active task underline
+        for (rect, tid) in &ui.task_tabs {
+            if state.selected_task.as_deref() == Some(tid.as_str()) {
+                let start = rect.x.saturating_sub(area.x) as usize;
+                let end = (start + rect.width as usize).min(area.width as usize);
+                for cell in &mut under[start..end] {
+                    *cell = (
+                        sym.tab_underline,
+                        Style::default().fg(theme.accent).bg(theme.bar_bg),
+                    );
+                }
+            }
+        }
+        // Active mode underline
+        for (rect, mode) in &ui.mode_pills {
+            if *mode == state.active_mode {
+                let start = rect.x.saturating_sub(area.x) as usize;
+                let end = (start + rect.width as usize).min(area.width as usize);
+                for cell in &mut under[start..end] {
+                    *cell = (
+                        sym.tab_underline,
+                        Style::default().fg(theme.accent).bg(theme.bar_bg),
+                    );
+                }
+            }
+        }
+        let spans: Vec<Span> = under
+            .into_iter()
+            .map(|(ch, st)| Span::styled(ch, st))
+            .collect();
+        frame.render_widget(
+            Paragraph::new(Line::from(spans)).style(theme.bar_style()),
+            Rect::new(area.x, area.y.saturating_add(1), area.width, 1),
+        );
+    }
 }
 
 fn render_status_bar(state: &AppState, frame: &mut Frame, area: Rect) {
     let theme = &state.theme;
     let sym = SymbolSet::for_ascii(state.ascii);
+    let sep = if state.ascii { " | " } else { " · " };
 
-    let focus_tag = match state.focus {
-        FocusPane::Rail => "[RAIL]",
+    let context_lbl = match state.focus {
+        FocusPane::Rail => "Rail",
         FocusPane::Main => match state.active_mode {
-            ViewMode::Board => "[BOARD]",
-            ViewMode::Files => "[FILES]",
-            ViewMode::Diff => "[DIFF]",
+            ViewMode::Board => "Board",
+            ViewMode::Files => "Files",
+            ViewMode::Diff => "Diff",
         },
-        FocusPane::Logs => "[LOGS]",
+        FocusPane::Logs => "Logs",
     };
 
     let (cas_icon, cas_text, cas_color) = match &state.cas_badge {
-        CasBadge::Ok => (sym.done, "CAS: OK".to_string(), theme.success),
-        CasBadge::Busy => (sym.blocked, "CAS: BUSY".to_string(), theme.warning),
-        CasBadge::Stale => (sym.error, "CAS: STALE!".to_string(), theme.error),
+        CasBadge::Ok => (sym.done, "CAS OK".to_string(), theme.success),
+        CasBadge::Busy => (sym.blocked, "CAS BUSY".to_string(), theme.warning),
+        CasBadge::Stale => (sym.error, "CAS STALE".to_string(), theme.error),
         CasBadge::ReadOnly => (sym.blocked, "READONLY".to_string(), theme.badge_protected),
-        CasBadge::Error(e) => (sym.error, format!("ERR: {e}"), theme.error),
+        CasBadge::Error(e) => (sym.error, format!("ERR {e}"), theme.error),
     };
 
-    // Left zone: Focus pill + task status glyph + CAS badge + optional toast
+    // Left zone: clean context + bracketless task status + CAS status + optional toast
     let mut left_spans = vec![
-        Span::styled(format!(" {focus_tag} "), theme.accent_pill_style()),
-        Span::styled(" ", theme.bar_style()),
+        Span::styled(
+            format!(" {context_lbl}"),
+            Style::default()
+                .fg(theme.accent)
+                .bg(theme.bar_bg)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(sep, Style::default().fg(theme.muted).bg(theme.bar_bg)),
     ];
 
     if let Some(t) = state.selected_task_summary() {
         let icon = sym.state_icon(&t.state);
         let st_color = theme.state_color(&t.state);
         left_spans.push(Span::styled(
-            format!("{icon} {} ", t.state),
+            format!("{icon} {}", t.state),
             Style::default()
                 .fg(st_color)
                 .bg(theme.bar_bg)
                 .add_modifier(Modifier::BOLD),
         ));
         left_spans.push(Span::styled(
-            format!("{} ", sym.separator),
-            Style::default().fg(theme.border).bg(theme.bar_bg),
+            sep,
+            Style::default().fg(theme.muted).bg(theme.bar_bg),
         ));
     }
 
@@ -226,8 +341,8 @@ fn render_status_bar(state: &AppState, frame: &mut Frame, area: Rect) {
             ToastLevel::Error => theme.error,
         };
         left_spans.push(Span::styled(
-            format!(" {} ", sym.separator),
-            Style::default().fg(theme.border).bg(theme.bar_bg),
+            sep,
+            Style::default().fg(theme.muted).bg(theme.bar_bg),
         ));
         left_spans.push(Span::styled(
             toast.text.clone(),
@@ -238,14 +353,18 @@ fn render_status_bar(state: &AppState, frame: &mut Frame, area: Rect) {
         ));
     }
 
-    // Right zone: concise shortcut hints & runtime toggles
-    let mouse_lbl = if state.mouse_capture { "ON" } else { "OFF" };
-    let theme_lbl = theme.kind.as_str();
-    let sep = if state.ascii { " | " } else { " · " };
+    // Right zone: muted shortcuts with exact chip positions matching `compute_status_bar_chips`
+    let mouse_chip = if state.mouse_capture {
+        "m mouse:on"
+    } else {
+        "m mouse:off"
+    };
+    let theme_chip = format!("T {}", theme.kind.as_str());
     let full_hints = format!(
-        "q quit{sep}h handoff{sep}m mouse:{mouse_lbl}{sep}T {theme_lbl}{sep}Ctrl-P palette{sep}? help "
+        "q quit{sep}h handoff{sep}{mouse_chip}{sep}{theme_chip}{sep}Ctrl-P palette{sep}? help "
     );
-    let short_hints = format!("q quit{sep}h handoff{sep}? help ");
+    let compact_hints = format!("{mouse_chip}{sep}{theme_chip}{sep}Ctrl-P palette{sep}? help ");
+    let short_hints = format!("q quit{sep}? help ");
 
     let left_w: usize = left_spans
         .iter()
@@ -261,6 +380,8 @@ fn render_status_bar(state: &AppState, frame: &mut Frame, area: Rect) {
         }
     } else if left_w + UnicodeWidthStr::width(full_hints.as_str()) + 2 <= total_w {
         full_hints
+    } else if left_w + UnicodeWidthStr::width(compact_hints.as_str()) + 2 <= total_w {
+        compact_hints
     } else if left_w + UnicodeWidthStr::width(short_hints.as_str()) + 2 <= total_w {
         short_hints
     } else {
@@ -285,7 +406,7 @@ fn render_status_bar(state: &AppState, frame: &mut Frame, area: Rect) {
     );
 }
 
-/// Render a themed native vertical Lazy/Ratatui scrollbar on `track` only when content overflows.
+/// Render a themed native vertical Ratatui scrollbar on `track` only when content overflows.
 pub fn render_scrollbar_track(
     frame: &mut Frame,
     track: Rect,

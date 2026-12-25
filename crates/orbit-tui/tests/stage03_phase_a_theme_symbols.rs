@@ -140,15 +140,17 @@ fn theme_dark_light_terminal_cycle_and_focus_colors() {
 
     assert_eq!(state.theme.kind, ThemeKind::Dark);
     let dark_buf = render_buffer(&state, 120, 32);
-    // Active tab pill & focus badge use theme.accent; bar filler uses distinct bar_bg.
-    assert_eq!(dark_buf[(0, 0)].bg, Theme::dark().accent);
+    // Top bar & bottom status bar use distinct bar_bg; row 1 underline uses accent fg.
     assert_eq!(dark_buf[(60, 0)].bg, Theme::dark().bar_bg);
-    assert_eq!(dark_buf[(0, 31)].bg, Theme::dark().accent);
+    assert_eq!(dark_buf[(1, 1)].fg, Theme::dark().accent);
     assert_eq!(dark_buf[(60, 31)].bg, Theme::dark().bar_bg);
-    // Rail (unfocused) top-left corner border uses theme.border.
-    assert_eq!(dark_buf[(0, 1)].fg, Theme::dark().border);
-    // Main pane (focused) top-left corner border starts at x = rail_w (34).
-    assert_eq!(dark_buf[(34, 1)].fg, Theme::dark().accent);
+    assert_eq!(dark_buf[(1, 31)].fg, Theme::dark().accent);
+    // BorderMode::Auto on Dark uses surface elevation: rail_bg gutter at x = rail_w (34),
+    // and focused Main pane renders 1-cell accent focus stripe `▎` at x = 35, y = 2.
+    assert_eq!(dark_buf[(34, 2)].bg, Theme::dark().bg);
+    assert_eq!(dark_buf[(35, 2)].symbol(), "▎");
+    assert_eq!(dark_buf[(35, 2)].fg, Theme::dark().accent);
+    assert_eq!(dark_buf[(1, 2)].bg, Theme::dark().panel_bg);
 
     // Press T -> Light theme
     state.reduce(key(KeyCode::Char('T')));
@@ -156,12 +158,15 @@ fn theme_dark_light_terminal_cycle_and_focus_colors() {
     let light_buf = render_buffer(&state, 120, 32);
     assert_eq!(light_buf[(60, 0)].bg, Theme::light().bar_bg);
     assert_eq!(light_buf[(60, 31)].bg, Theme::light().bar_bg);
-    assert_eq!(light_buf[(34, 1)].fg, Theme::light().accent);
+    assert_eq!(light_buf[(35, 2)].fg, Theme::light().accent);
     assert_ne!(light_buf[(60, 0)].bg, dark_buf[(60, 0)].bg);
 
-    // Press T -> Terminal theme, T -> back to Dark
+    // Press T -> Terminal theme (BorderMode::Auto switches to bordered), T -> back to Dark
     state.reduce(key(KeyCode::Char('T')));
     assert_eq!(state.theme.kind, ThemeKind::Terminal);
+    let term_buf = render_buffer(&state, 120, 32);
+    assert_eq!(term_buf[(34, 2)].symbol(), "┌");
+    assert_eq!(term_buf[(34, 2)].fg, Theme::terminal().accent);
     state.reduce(key(KeyCode::Char('T')));
     assert_eq!(state.theme.kind, ThemeKind::Dark);
 }
@@ -201,10 +206,10 @@ fn split_status_bar_and_mouse_capture_toggle() {
 
     let before = buffer_to_text(&render_buffer(&state, 130, 30));
     let last_line = before.lines().last().unwrap();
-    assert!(last_line.contains("[BOARD]"));
-    assert!(last_line.contains("CAS: OK"));
+    assert!(last_line.contains("Board"));
+    assert!(last_line.contains("CAS OK"));
     assert!(last_line.contains("q quit"));
-    assert!(last_line.contains("m mouse:ON"));
+    assert!(last_line.contains("m mouse:on"));
     assert!(last_line.contains("? help"));
 
     let actions = state.reduce(key(KeyCode::Char('m')));
@@ -214,7 +219,7 @@ fn split_status_bar_and_mouse_capture_toggle() {
     state.toast = None;
     let after = buffer_to_text(&render_buffer(&state, 130, 30));
     let after_last = after.lines().last().unwrap();
-    assert!(after_last.contains("m mouse:OFF"));
+    assert!(after_last.contains("m mouse:off"));
 }
 
 #[test]

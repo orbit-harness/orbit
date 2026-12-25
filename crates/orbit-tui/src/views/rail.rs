@@ -3,19 +3,24 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{List, ListItem, ListState};
+use unicode_width::UnicodeWidthStr;
 
-use crate::app::{AppState, FocusPane, RailRow};
+use crate::app::{AppState, BoardDocKind, FocusPane, RailRow};
+use crate::layout::UiLayout;
 use crate::symbols::SymbolSet;
-use crate::views::{themed_pane_block, truncate_display};
+use crate::views::{render_pane_frame, render_scrollbar_track, truncate_display};
 
-pub fn render(state: &AppState, frame: &mut Frame, area: Rect) {
+pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
     let theme = &state.theme;
     let sym = SymbolSet::for_ascii(state.ascii);
-    let inner_w = area.width.saturating_sub(2) as usize;
     let focused = state.focus == FocusPane::Rail;
 
-    let ro_tag = if state.readonly { " [RO]" } else { "" };
-    let block = themed_pane_block(state, format!(" Orbit{ro_tag} "), focused);
+    let ro_tag = if state.readonly { " · readonly" } else { "" };
+    let inner = render_pane_frame(state, frame, area, &format!("Orbit{ro_tag}"), focused);
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+    let inner_w = inner.width as usize;
 
     let rows = state.build_rail_rows();
     let (_, _, closed_list) = state.classified_tasks();
@@ -29,52 +34,66 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect) {
             let is_cur = idx == state.rail_cursor && focused;
             match row {
                 RailRow::SearchBar => {
-                    let label = truncate_display(
-                        &format!(" {} Palette  [Ctrl-P]", sym.arrow),
-                        inner_w,
-                        state.ascii,
+                    let left = format!(" {} Palette", sym.arrow);
+                    let right = "Ctrl-P ";
+                    let pad = inner_w.saturating_sub(
+                        UnicodeWidthStr::width(left.as_str()) + UnicodeWidthStr::width(right),
                     );
-                    ListItem::new(Line::from(Span::styled(
-                        label,
-                        Style::default().fg(theme.accent),
-                    )))
+                    ListItem::new(Line::from(vec![
+                        Span::styled(left, Style::default().fg(theme.accent).bg(theme.panel_bg)),
+                        Span::styled(" ".repeat(pad), theme.panel_style()),
+                        Span::styled(right, Style::default().fg(theme.muted).bg(theme.panel_bg)),
+                    ]))
                 }
-                RailRow::SectionHeader(title) => ListItem::new(Line::from(Span::styled(
-                    truncate_display(&format!(" {} {title}", sym.fold_open), inner_w, state.ascii),
-                    Style::default()
-                        .fg(theme.warning)
-                        .add_modifier(Modifier::BOLD),
-                ))),
+                RailRow::SectionHeader(raw_title) => {
+                    // Parse "ACTIVE (1)" -> left="ACTIVE", right="1" on subtle_bg band
+                    let (title, count) = split_header_count(raw_title);
+                    section_band_item(&title, &count, inner_w, theme, false, state.ascii)
+                }
                 RailRow::Task {
                     task_id,
                     needs_attention,
                     closed,
                 } => {
                     let t = state.status.tasks.iter().find(|t| &t.task == task_id);
-                    let badge = t.map(|t| short_state_badge(&t.state)).unwrap_or("[---]");
-                    let icon = t.map(|t| sym.state_icon(&t.state)).unwrap_or(sym.idle);
+                    let state_str = t.map(|t| t.state.as_str()).unwrap_or("ready");
+                    let icon = sym.state_icon(state_str);
                     let is_selected_task = state.selected_task.as_deref() == Some(task_id.as_str());
-                    let pfx = if is_cur {
-                        format!("{} ", sym.cursor)
-                    } else if is_selected_task {
-                        format!("{icon} ")
-                    } else {
-                        "  ".to_string()
-                    };
-                    let text =
-                        truncate_display(&format!("{pfx}{badge} {task_id}"), inner_w, state.ascii);
-                    let color = if *closed {
+                    let state_color = if *closed {
                         theme.muted
                     } else if *needs_attention {
-                        theme.error
+                        theme.warning
                     } else {
-                        theme.success
+                        theme.state_color(state_str)
                     };
-                    let mut st = Style::default().fg(color);
+                    let lead = if is_cur {
+                        format!(" {}", sym.cursor)
+                    } else {
+                        format!(" {icon}")
+                    };
+                    let right_lbl = format!(" {state_str} ");
+                    let right_w = UnicodeWidthStr::width(right_lbl.as_str());
+                    let name_budget =
+                        inner_w.saturating_sub(UnicodeWidthStr::width(lead.as_str()) + 1 + right_w);
+                    let name = truncate_display(task_id, name_budget.max(4), state.ascii);
+                    let used = UnicodeWidthStr::width(lead.as_str())
+                        + 1
+                        + UnicodeWidthStr::width(name.as_str())
+                        + right_w;
+                    let pad = inner_w.saturating_sub(used);
+
+                    let mut name_st =
+                        Style::default().fg(if *closed { theme.muted } else { theme.fg });
                     if is_selected_task {
-                        st = st.add_modifier(Modifier::BOLD);
+                        name_st = name_st.add_modifier(Modifier::BOLD);
                     }
-                    ListItem::new(Line::from(Span::styled(text, st)))
+                    ListItem::new(Line::from(vec![
+                        Span::styled(lead, Style::default().fg(state_color)),
+                        Span::raw(" "),
+                        Span::styled(name, name_st),
+                        Span::raw(" ".repeat(pad)),
+                        Span::styled(right_lbl, Style::default().fg(state_color)),
+                    ]))
                 }
                 RailRow::TaskDoc {
                     task_id,
@@ -84,57 +103,125 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect) {
                     let active = state.selected_task.as_deref() == Some(task_id.as_str())
                         && &state.active_doc == doc;
                     let mark = if active { sym.bullet } else { " " };
-                    let text =
-                        truncate_display(&format!("   {mark} {label}"), inner_w, state.ascii);
+                    let text = truncate_display(&format!("  {mark} {label}"), inner_w, state.ascii);
                     let st = if active {
-                        Style::default().fg(theme.fg).add_modifier(Modifier::BOLD)
+                        Style::default()
+                            .fg(theme.accent)
+                            .add_modifier(Modifier::BOLD)
+                    } else {
+                        Style::default().fg(theme.muted)
+                    };
+                    ListItem::new(Line::from(Span::styled(text, st)))
+                }
+                RailRow::StagesToggle { task_id, count } => {
+                    let expanded = state.expanded_stages.contains(task_id);
+                    let ic = if expanded {
+                        sym.fold_open
+                    } else {
+                        sym.fold_closed
+                    };
+                    let left = format!("  {ic} stages/");
+                    let right = format!("{count} ");
+                    let pad = inner_w.saturating_sub(
+                        UnicodeWidthStr::width(left.as_str())
+                            + UnicodeWidthStr::width(right.as_str()),
+                    );
+                    ListItem::new(Line::from(vec![
+                        Span::styled(
+                            left,
+                            Style::default().fg(theme.fg).add_modifier(Modifier::BOLD),
+                        ),
+                        Span::raw(" ".repeat(pad)),
+                        Span::styled(right, Style::default().fg(theme.muted)),
+                    ]))
+                }
+                RailRow::TaskDirToggle {
+                    dir_key,
+                    label,
+                    depth,
+                    ..
+                } => {
+                    let expanded = state.expanded_task_dirs.contains(dir_key);
+                    let ic = if expanded {
+                        sym.fold_open
+                    } else {
+                        sym.fold_closed
+                    };
+                    let indent = "  ".repeat(depth + 1);
+                    let text =
+                        truncate_display(&format!("{indent}{ic} {label}"), inner_w, state.ascii);
+                    ListItem::new(Line::from(Span::styled(
+                        text,
+                        Style::default()
+                            .fg(theme.warning)
+                            .add_modifier(Modifier::BOLD),
+                    )))
+                }
+                RailRow::TaskSubFile {
+                    task_id,
+                    path,
+                    label,
+                    depth,
+                    is_active_stage,
+                } => {
+                    let active = state.selected_task.as_deref() == Some(task_id.as_str())
+                        && matches!(
+                            &state.active_doc,
+                            BoardDocKind::Stage(p) | BoardDocKind::File(p) if p == path
+                        );
+                    let indent = "  ".repeat(depth + 1);
+                    let mark = if active || *is_active_stage {
+                        sym.dot_on
+                    } else {
+                        " "
+                    };
+                    let text =
+                        truncate_display(&format!("{indent}{mark} {label}"), inner_w, state.ascii);
+                    let st = if active {
+                        Style::default()
+                            .fg(theme.accent)
+                            .add_modifier(Modifier::BOLD)
+                    } else if *is_active_stage {
+                        Style::default()
+                            .fg(theme.success)
+                            .add_modifier(Modifier::BOLD)
                     } else {
                         Style::default().fg(theme.muted)
                     };
                     ListItem::new(Line::from(Span::styled(text, st)))
                 }
                 RailRow::ClosedToggle => {
-                    let ic = if state.show_closed {
-                        sym.fold_open
-                    } else {
-                        sym.fold_closed
-                    };
-                    let text = truncate_display(
-                        &format!(" {ic} CLOSED ({closed_count}) [c]"),
+                    let count_str = closed_count.to_string();
+                    section_band_item(
+                        "CLOSED",
+                        &count_str,
                         inner_w,
+                        theme,
+                        !state.show_closed,
                         state.ascii,
-                    );
-                    ListItem::new(Line::from(Span::styled(
-                        text,
-                        Style::default().fg(theme.muted),
-                    )))
+                    )
                 }
                 RailRow::ClaimsToggle => {
-                    let ic = if state.show_claims {
-                        sym.fold_open
-                    } else {
-                        sym.fold_closed
-                    };
-                    let text = truncate_display(
-                        &format!(" {ic} CLAIMS ({claims_count}) [C]"),
+                    let count_str = claims_count.to_string();
+                    section_band_item(
+                        "CLAIMS",
+                        &count_str,
                         inner_w,
+                        theme,
+                        !state.show_claims,
                         state.ascii,
-                    );
-                    ListItem::new(Line::from(Span::styled(
-                        text,
-                        Style::default().fg(theme.info),
-                    )))
+                    )
                 }
                 RailRow::ClaimRow(ci) => {
                     if let Some(c) = state.status.claims.get(*ci) {
                         let stale_tag = if c.stale_hints.is_empty() {
                             ""
                         } else {
-                            "[STALE?] "
+                            "stale "
                         };
                         let res = c.resources.join(",");
                         let text = truncate_display(
-                            &format!("   {stale_tag}{} {res}", c.task),
+                            &format!("  {stale_tag}{} {res}", c.task),
                             inner_w,
                             state.ascii,
                         );
@@ -157,21 +244,68 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect) {
         list_state.select(Some(state.rail_cursor.min(rows.len() - 1)));
     }
     let list = List::new(items)
-        .block(block)
+        .style(theme.panel_style())
         .highlight_style(theme.selected_row_style());
 
-    frame.render_stateful_widget(list, area, &mut list_state);
+    frame.render_stateful_widget(list, inner, &mut list_state);
+
+    if let Some(hit) = ui.rail_scrollbar {
+        render_scrollbar_track(
+            frame,
+            hit.track,
+            state,
+            rows.len(),
+            inner.height as usize,
+            state.rail_cursor.saturating_sub(inner.height as usize / 2),
+            focused,
+        );
+    }
 }
 
-fn short_state_badge(state: &str) -> &'static str {
-    match state.trim().to_ascii_lowercase().as_str() {
-        "blocked" => "[BLK]",
-        "review" => "[REV]",
-        "running" => "[RUN]",
-        "ready" => "[RDY]",
-        "done" => "[DON]",
-        "cancelled" => "[CAN]",
-        "archived" => "[ARC]",
-        _ => "[---]",
+fn split_header_count(raw: &str) -> (String, String) {
+    if let Some((left, rest)) = raw.rsplit_once('(')
+        && let Some(num) = rest.strip_suffix(')')
+    {
+        return (left.trim().to_string(), num.trim().to_string());
     }
+    (raw.trim().to_string(), String::new())
+}
+
+fn section_band_item(
+    title: &str,
+    count: &str,
+    width: usize,
+    theme: &crate::theme::Theme,
+    collapsed: bool,
+    ascii: bool,
+) -> ListItem<'static> {
+    let sym = SymbolSet::for_ascii(ascii);
+    let bg = theme.subtle_bg;
+    let lead = if collapsed {
+        format!(" {} {title}", sym.fold_closed)
+    } else {
+        format!(" {title}")
+    };
+    let right = if count.is_empty() {
+        String::new()
+    } else {
+        format!("{count} ")
+    };
+    let left_w = UnicodeWidthStr::width(lead.as_str());
+    let right_w = UnicodeWidthStr::width(right.as_str());
+    let pad = width.saturating_sub(left_w + right_w);
+
+    let title_fg = if collapsed { theme.muted } else { theme.fg };
+    ListItem::new(Line::from(vec![
+        Span::styled(
+            lead,
+            Style::default()
+                .fg(title_fg)
+                .bg(bg)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(" ".repeat(pad), Style::default().bg(bg)),
+        Span::styled(right, Style::default().fg(theme.muted).bg(bg)),
+    ]))
+    .style(Style::default().bg(bg))
 }
