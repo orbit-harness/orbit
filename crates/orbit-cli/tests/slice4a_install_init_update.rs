@@ -1234,9 +1234,11 @@ fn scenario_05_update_dry_run_apply_changelog_delta_and_tampered_checksum_fail_c
     let agents_before = fs::read_to_string(&agents_path).expect("global agents before update");
 
     // Local release staging dir with valid SHA256SUMS + CHANGELOG containing new and old sections.
-    let staging = area.base.join("release-0.3.1");
+    let next_ver = "99.0.1";
+    let tamper_ver = "99.0.2";
+    let staging = area.base.join(format!("release-{next_ver}"));
     fs::create_dir_all(&staging).expect("create staging dir");
-    let candidate_bytes = b"fake-orbit-binary-v0.3.1-updated-payload".to_vec();
+    let candidate_bytes = format!("fake-orbit-binary-v{next_ver}-updated-payload").into_bytes();
     fs::write(staging.join("orbit"), &candidate_bytes).expect("write candidate binary");
     let candidate_hash = sha256_hex_bytes(&candidate_bytes);
     fs::write(
@@ -1249,7 +1251,7 @@ fn scenario_05_update_dry_run_apply_changelog_delta_and_tampered_checksum_fail_c
         staging.join("CHANGELOG.md"),
         format!(
             "# Changelog\n\n\
-             ## [0.3.1] - 2026-12-25\n\
+             ## [{next_ver}] - 2026-12-25\n\
              - Added verified self-update\n\
              - Improved guided installer\n\n\
              ## [{cur_ver}] - 2026-12-24\n\
@@ -1269,21 +1271,21 @@ fn scenario_05_update_dry_run_apply_changelog_delta_and_tampered_checksum_fail_c
             "--source-dir",
             &staging_arg,
             "--target-version",
-            "0.3.1",
+            next_ver,
             "--format",
             "json",
         ],
     ));
     assert_eq!(dry["applied"], false);
     assert_eq!(dry["previous_version"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(dry["target_version"], "0.3.1");
+    assert_eq!(dry["target_version"], next_ver);
     assert_eq!(dry["verified_sha256"], candidate_hash);
     assert_eq!(dry["binary_path"], bin_path.to_string_lossy().as_ref());
     assert_eq!(dry["refreshed_skills"], json!(["bind-role", "fork-task"]));
     let delta = dry["changelog_delta"]
         .as_str()
         .expect("dry changelog delta");
-    assert!(delta.contains("0.3.1"));
+    assert!(delta.contains(next_ver));
     assert!(delta.contains("Added verified self-update"));
     assert!(delta.contains("Improved guided installer"));
     assert!(!delta.contains("Old release details must not print"));
@@ -1305,7 +1307,7 @@ fn scenario_05_update_dry_run_apply_changelog_delta_and_tampered_checksum_fail_c
             "--source-dir",
             &staging_arg,
             "--target-version",
-            "0.3.1",
+            next_ver,
             "--format",
             "text",
         ],
@@ -1327,14 +1329,14 @@ fn scenario_05_update_dry_run_apply_changelog_delta_and_tampered_checksum_fail_c
             "--source-dir",
             &staging_arg,
             "--target-version",
-            "0.3.1",
+            next_ver,
             "--format",
             "json",
         ],
     ));
     assert_eq!(applied["applied"], true);
     assert_eq!(applied["previous_version"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(applied["target_version"], "0.3.1");
+    assert_eq!(applied["target_version"], next_ver);
     assert_eq!(applied["verified_sha256"], candidate_hash);
     assert_eq!(
         applied["refreshed_skills"],
@@ -1358,7 +1360,7 @@ fn scenario_05_update_dry_run_apply_changelog_delta_and_tampered_checksum_fail_c
         & 0o777;
     assert_eq!(new_mode, 0o755);
     let settings_after = read_json(&settings_path);
-    assert_eq!(settings_after["orbit_version"], "0.3.1");
+    assert_eq!(settings_after["orbit_version"], next_ver);
     assert_eq!(settings_after["harnesses"], json!(["pi"]));
     assert_eq!(settings_after["skills"], json!(["bind-role", "fork-task"]));
     assert_eq!(settings_after["enable_tui_popup"], true);
@@ -1377,7 +1379,7 @@ fn scenario_05_update_dry_run_apply_changelog_delta_and_tampered_checksum_fail_c
     // Tampered SHA256SUMS fails closed exit 3 checksum_mismatch, leaving existing binary byte-identical.
     let tampered = area.base.join("release-tampered");
     fs::create_dir_all(&tampered).expect("create tampered staging");
-    let tampered_bytes = b"fake-orbit-binary-v0.3.2-tampered-payload".to_vec();
+    let tampered_bytes = format!("fake-orbit-binary-v{tamper_ver}-tampered-payload").into_bytes();
     fs::write(tampered.join("orbit"), &tampered_bytes).expect("write tampered candidate");
     let wrong_hash = sha256_hex_bytes(b"unrelated expected payload");
     fs::write(
@@ -1387,7 +1389,7 @@ fn scenario_05_update_dry_run_apply_changelog_delta_and_tampered_checksum_fail_c
     .expect("write tampered SHA256SUMS");
     fs::write(
         tampered.join("CHANGELOG.md"),
-        "# Changelog\n\n## [0.3.2] - 2026-12-26\n- Must never apply\n",
+        format!("# Changelog\n\n## [{tamper_ver}] - 2026-12-26\n- Must never apply\n"),
     )
     .expect("write tampered changelog");
     let tampered_arg = tampered.to_string_lossy().into_owned();
@@ -1401,7 +1403,7 @@ fn scenario_05_update_dry_run_apply_changelog_delta_and_tampered_checksum_fail_c
             "--source-dir",
             &tampered_arg,
             "--target-version",
-            "0.3.2",
+            tamper_ver,
             "--format",
             "json",
         ],
@@ -1425,7 +1427,7 @@ fn scenario_05_update_dry_run_apply_changelog_delta_and_tampered_checksum_fail_c
     );
     assert_eq!(
         read_json(&settings_path)["orbit_version"],
-        "0.3.1",
+        next_ver,
         "tampered update must not mutate settings.json"
     );
 }
