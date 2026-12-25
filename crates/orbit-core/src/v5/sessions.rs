@@ -75,6 +75,8 @@ pub struct SessionRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acp_session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pid: Option<u32>,
@@ -96,6 +98,7 @@ impl SessionRecord {
             pid: self.pid,
             handle: self.handle.clone(),
             acp_session_id: self.acp_session_id.clone(),
+            cwd: self.cwd.clone(),
             updated_at: self.updated_at.clone(),
         }
     }
@@ -140,6 +143,7 @@ pub struct BindRoleRequest {
     pub transport: TransportKind,
     pub handle: Option<String>,
     pub acp_session_id: Option<String>,
+    pub cwd: Option<String>,
     pub host: Option<String>,
     pub pid: Option<u32>,
     pub replace: bool,
@@ -316,6 +320,7 @@ pub fn bind_role(
         transport: req.transport,
         handle: req.handle,
         acp_session_id: req.acp_session_id,
+        cwd: req.cwd,
         host: req.host,
         pid: req.pid,
         liveness,

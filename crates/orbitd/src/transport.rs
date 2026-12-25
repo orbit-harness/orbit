@@ -762,21 +762,32 @@ impl WakeTransport for AcpTransport {
                 };
             };
 
+            let seat_cwd = ctx
+                .session
+                .cwd
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+                .filter(|p| p.is_dir())
+                .unwrap_or_else(|| ctx.root.clone());
+
             let (program, args) = (&argv[0], &argv[1..]);
             append_acp_run_log(
                 &ctx.root,
                 &ctx.task_id,
                 &ctx.ticket.id,
                 &format!(
-                    "[START] spawning ACP adapter `{}` for role={} session={acp_session_id} policy={}",
+                    "[START] spawning ACP adapter `{}` for role={} session={acp_session_id} cwd={} policy={}",
                     argv.join(" "),
                     ctx.target_role,
+                    seat_cwd.display(),
                     ctx.acp_permission_policy.as_str()
                 ),
             );
             let mut child = match Command::new(program)
                 .args(args)
-                .current_dir(&ctx.root)
+                .current_dir(&seat_cwd)
                 .stdin(std::process::Stdio::piped())
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped())
@@ -816,11 +827,13 @@ impl WakeTransport for AcpTransport {
                 };
             };
             let mut reader = BufReader::new(stdout);
-            let stderr_task = spawn_stderr_collector(child.stderr.take());
+            let mut stderr_task = spawn_stderr_collector(child.stderr.take());
 
-            // Split timeouts: short handshake/attach deadlines vs long streaming turn budgets.
-            let init_timeout = Duration::from_secs_f64(ctx.timeout_secs.clamp(2.0, 15.0));
-            let attach_timeout = Duration::from_secs_f64((ctx.timeout_secs * 2.0).clamp(3.0, 30.0));
+            // Split timeouts decoupled from orbitd's 2s file-lock timeout: real ACP adapters
+            // (e.g. `npx -y pi-acp`, `agy acp --stdio`) need 15-45s for cold init/session load.
+            let init_timeout = env_timeout_secs("ORBIT_ACP_INIT_TIMEOUT_SECS", 20.0, 1.0, 120.0);
+            let attach_timeout =
+                env_timeout_secs("ORBIT_ACP_ATTACH_TIMEOUT_SECS", 45.0, 2.0, 300.0);
             let idle_heartbeat_timeout =
                 env_timeout_secs("ORBIT_ACP_IDLE_TIMEOUT_SECS", 300.0, 1.0, 3600.0);
             let max_turn_timeout =
@@ -863,7 +876,7 @@ impl WakeTransport for AcpTransport {
             let Some(init_val) = init_val else {
                 let _ = child.start_kill();
                 let _ = tokio::time::timeout(Duration::from_secs(1), child.wait()).await;
-                let suffix = collect_stderr_summary(stderr_task)
+                let suffix = collect_stderr_summary(stderr_task.take())
                     .await
                     .map(|s| format!(" (stderr: {s})"))
                     .unwrap_or_default();
@@ -926,7 +939,7 @@ impl WakeTransport for AcpTransport {
                 "method": attach_method,
                 "params": {
                     "sessionId": acp_session_id,
-                    "cwd": ctx.root.display().to_string(),
+                    "cwd": seat_cwd.display().to_string(),
                     "mcpServers": []
                 }
             });
@@ -943,18 +956,26 @@ impl WakeTransport for AcpTransport {
             }
             let _ = stdin.flush().await;
 
-            let attach_deadline = tokio::time::Instant::now() + attach_timeout;
+            let attach_hard_deadline = tokio::time::Instant::now()
+                + attach_timeout.mul_f64(3.0).max(Duration::from_secs(180));
+            let mut attach_deadline = tokio::time::Instant::now() + attach_timeout;
             let mut attach_val: Option<Value> = None;
             let mut replay_updates: usize = 0;
-            while tokio::time::Instant::now() < attach_deadline {
+            loop {
+                let now = tokio::time::Instant::now();
+                let next_deadline = attach_hard_deadline.min(attach_deadline);
+                if now >= next_deadline {
+                    break;
+                }
                 line.clear();
-                let rem = attach_deadline.saturating_duration_since(tokio::time::Instant::now());
+                let rem = next_deadline.saturating_duration_since(now);
                 match tokio::time::timeout(rem, reader.read_line(&mut line)).await {
                     Ok(Ok(0)) => break,
                     Ok(Ok(_)) => {
                         if let Ok(val) = serde_json::from_str::<Value>(line.trim()) {
                             if val.get("method").and_then(Value::as_str) == Some("session/update") {
                                 replay_updates += 1;
+                                attach_deadline = tokio::time::Instant::now() + attach_timeout;
                                 continue;
                             }
                             if response_matches_id(&val, 2) {
@@ -968,13 +989,27 @@ impl WakeTransport for AcpTransport {
             }
             let Some(attach_val) = attach_val else {
                 let _ = child.start_kill();
+                let _ = tokio::time::timeout(Duration::from_secs(1), child.wait()).await;
+                let suffix = collect_stderr_summary(stderr_task.take())
+                    .await
+                    .map(|s| format!(" (stderr: {s})"))
+                    .unwrap_or_default();
+                append_acp_run_log(
+                    &ctx.root,
+                    &ctx.task_id,
+                    &ctx.ticket.id,
+                    &format!("[ERR] {attach_method} timeout/eof{suffix}"),
+                );
                 return DeliveryReceipt {
                     transport: TransportKind::Acp,
                     status: DeliveryStatus::FailedClosed {
                         reason: "acp_session_load_failed".to_string(),
-                        detail: format!("ACP adapter did not respond to {attach_method}"),
+                        detail: format!(
+                            "ACP adapter did not respond to {attach_method} (cwd={}){suffix}",
+                            seat_cwd.display()
+                        ),
                     },
-                    detail: format!("{attach_method} timeout/eof"),
+                    detail: format!("{attach_method} timeout/eof{suffix}"),
                     response_payload: None,
                 };
             };
@@ -1083,7 +1118,7 @@ impl WakeTransport for AcpTransport {
                                     }
                                     AcpPermissionPolicy::WorkspaceAuto => {
                                         let opts = extract_permission_options(params);
-                                        if is_workspace_safe_permission(params, &ctx.root)
+                                        if is_workspace_safe_permission(params, &seat_cwd)
                                             && let Some(allow) = opts
                                                 .iter()
                                                 .find(|o| o.kind == "allow_once")
@@ -1200,20 +1235,25 @@ impl WakeTransport for AcpTransport {
             }
 
             let Some(resp_val) = prompt_val else {
+                let suffix = collect_stderr_summary(stderr_task.take())
+                    .await
+                    .map(|s| format!(" (stderr: {s})"))
+                    .unwrap_or_default();
                 append_acp_run_log(
                     &ctx.root,
                     &ctx.task_id,
                     &ctx.ticket.id,
-                    "[END] timeout/eof waiting for session/prompt response",
+                    &format!("[END] timeout/eof waiting for session/prompt response{suffix}"),
                 );
                 return DeliveryReceipt {
                     transport: TransportKind::Acp,
                     status: DeliveryStatus::FailedClosed {
                         reason: "acp_no_ack".to_string(),
-                        detail: "ACP adapter did not return session/prompt stopReason response"
-                            .to_string(),
+                        detail: format!(
+                            "ACP adapter did not return session/prompt stopReason response{suffix}"
+                        ),
                     },
-                    detail: "missing ACP prompt response".to_string(),
+                    detail: format!("missing ACP prompt response{suffix}"),
                     response_payload: None,
                 };
             };
@@ -1846,6 +1886,7 @@ mod tests {
                 transport: TransportKind::Acp,
                 handle: Some("cmd:agy acp --stdio".to_string()),
                 acp_session_id: Some("conv-123".to_string()),
+                cwd: None,
                 host: None,
                 pid: None,
                 liveness: orbit_core::v5::schema::LivenessState::Live,

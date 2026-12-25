@@ -588,6 +588,7 @@ fn scenario_04_slices_panel_and_three_valued_liveness_badges() {
                 pid: None,
                 handle: None,
                 acp_session_id: None,
+                cwd: None,
                 updated_at: "2026-12-24 17:00".to_string(),
             },
         );

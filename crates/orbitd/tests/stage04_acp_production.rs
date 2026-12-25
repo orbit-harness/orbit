@@ -195,6 +195,7 @@ async fn scenario_01_hop_count_resets_on_human_checkin_and_still_caps_autonomous
                 transport: TransportKind::Acp,
                 handle: Some("cmd:true".to_string()),
                 acp_session_id: Some(format!("sess_{role}")),
+                cwd: None,
                 host: None,
                 pid: None,
                 replace: true,
@@ -391,6 +392,7 @@ for raw in sys.stdin:
             transport: TransportKind::Acp,
             handle: Some(format!("cmd:{}", mock_acp.display())),
             acp_session_id: Some("sess_local_pidless".to_string()),
+            cwd: None,
             host: None,
             pid: None,
             replace: false,
@@ -412,6 +414,7 @@ for raw in sys.stdin:
             transport: TransportKind::Acp,
             handle: Some(format!("cmd:{}", mock_acp.display())),
             acp_session_id: Some("sess_remote_1".to_string()),
+            cwd: None,
             host: Some("gpu-box-01".to_string()),
             pid: None,
             replace: false,
@@ -501,6 +504,7 @@ for raw in sys.stdin:
             transport: TransportKind::Acp,
             handle: Some(format!("cmd:{}", mock_resume.display())),
             acp_session_id: Some("sess_resume_42".to_string()),
+            cwd: None,
             host: None,
             pid: None,
             replace: true,
@@ -585,6 +589,7 @@ for raw in sys.stdin:
             transport: TransportKind::Acp,
             handle: Some(format!("cmd:{}", mock_load.display())),
             acp_session_id: Some("sess_load_99".to_string()),
+            cwd: None,
             host: None,
             pid: None,
             replace: true,
@@ -680,6 +685,7 @@ for raw in sys.stdin:
             transport: TransportKind::Acp,
             handle: Some(format!("cmd:{}", mock_stream.display())),
             acp_session_id: Some("sess_stream_1".to_string()),
+            cwd: None,
             host: None,
             pid: None,
             replace: true,
@@ -793,6 +799,7 @@ for raw in sys.stdin:
             transport: TransportKind::Acp,
             handle: Some(format!("cmd:{}", mock_perm.display())),
             acp_session_id: Some("sess_perm_1".to_string()),
+            cwd: None,
             host: None,
             pid: None,
             replace: true,
@@ -953,6 +960,7 @@ for raw in sys.stdin:
             transport: TransportKind::Acp,
             handle: Some(format!("cmd:{}", mock_auto.display())),
             acp_session_id: Some("sess_auto_1".to_string()),
+            cwd: None,
             host: None,
             pid: None,
             replace: true,
@@ -1073,6 +1081,7 @@ for raw in sys.stdin:
             transport: TransportKind::Acp,
             handle: Some(format!("cmd:{}", mock_auth.display())),
             acp_session_id: Some("sess_auth_1".to_string()),
+            cwd: None,
             host: None,
             pid: None,
             replace: true,
@@ -1192,6 +1201,7 @@ for raw in sys.stdin:
                 transport: TransportKind::Acp,
                 handle: Some(format!("cmd:{}", mock_slow.display())),
                 acp_session_id: Some(format!("sess_{role}")),
+                cwd: None,
                 host: None,
                 pid: None,
                 replace: true,
@@ -1251,4 +1261,102 @@ for raw in sys.stdin:
     let latest = EffectJournal::latest_by_ticket(&effects);
     assert_eq!(latest["wk_nb_fast"].status, EffectStatus::Delivered);
     assert_eq!(latest["wk_nb_slow"].status, EffectStatus::Delivered);
+}
+
+#[tokio::test]
+async fn scenario_08_acp_seat_cwd_propagates_to_worktree_and_load_replay_refreshes_deadline() {
+    let _guard = TEST_SERIAL.lock().await;
+    let _attach = EnvGuard::set("ORBIT_ACP_ATTACH_TIMEOUT_SECS", "2.0");
+
+    let area = TempArea::new("seat_cwd");
+    create_always_on_task(&area, "cwd_task", 10);
+    let exec_wt = area.base.join("linked_worktree");
+    fs::create_dir_all(&exec_wt).expect("create linked worktree");
+    let exec_wt = fs::canonicalize(&exec_wt).expect("canonical worktree");
+
+    let observed_path = area.base.join("observed_cwd.json");
+    let mock_cwd = area.write_script(
+        "mock_acp_cwd.py",
+        &format!(
+            r#"#!/usr/bin/env python3
+import json, os, sys, time
+obs_path = {:?}
+for raw in sys.stdin:
+    req = json.loads(raw)
+    rid = req.get("id")
+    m = req.get("method")
+    if m == "initialize":
+        resp = {{"jsonrpc": "2.0", "id": rid, "result": {{
+            "protocolVersion": 1,
+            "agentCapabilities": {{"loadSession": True}},
+        }}}}
+        sys.stdout.write(json.dumps(resp) + "\n")
+        sys.stdout.flush()
+    elif m == "session/load":
+        with open(obs_path, "w") as f:
+            json.dump({{"os_cwd": os.getcwd(), "param_cwd": req["params"]["cwd"]}}, f)
+        # Emit 4 replay updates spaced 0.7s apart (~2.8s > 2.0s attach_timeout!)
+        for i in range(4):
+            time.sleep(0.7)
+            replay = {{"jsonrpc": "2.0", "method": "session/update", "params": {{
+                "sessionId": req["params"]["sessionId"],
+                "update": {{"sessionUpdate": "agent_message_chunk", "content": {{"type": "text", "text": f"hist {{i}}"}}}}
+            }}}}
+            sys.stdout.write(json.dumps(replay) + "\n")
+            sys.stdout.flush()
+        resp = {{"jsonrpc": "2.0", "id": rid, "result": {{}}}}
+        sys.stdout.write(json.dumps(resp) + "\n")
+        sys.stdout.flush()
+    elif m == "session/prompt":
+        resp = {{"jsonrpc": "2.0", "id": rid, "result": {{"stopReason": "end_turn"}}}}
+        sys.stdout.write(json.dumps(resp) + "\n")
+        sys.stdout.flush()
+"#,
+            observed_path.display().to_string()
+        ),
+    );
+
+    bind_role(
+        area.root(),
+        BindRoleRequest {
+            task_id: "cwd_task".to_string(),
+            role: "executor".to_string(),
+            session_id: "executor/pi-acp".to_string(),
+            harness: Some("pi".to_string()),
+            transport: TransportKind::Acp,
+            handle: Some(format!("cmd:{}", mock_cwd.display())),
+            acp_session_id: Some("sess_exec_wt".to_string()),
+            cwd: Some(exec_wt.display().to_string()),
+            host: None,
+            pid: None,
+            replace: true,
+            liveness_override: None,
+        },
+        5.0,
+    )
+    .expect("bind worktree ACP seat");
+
+    enqueue_wake(
+        area.root(),
+        "cwd_task",
+        "executor",
+        "wk_cwd_1",
+        "Run in worktree",
+    );
+    let rep = run_tick(&LaneConfig::new(area.root()).with_trust_file(&area.trust_file))
+        .await
+        .expect("tick cwd");
+    let out = rep
+        .lane_outcomes
+        .iter()
+        .find(|o| o.ticket_id == "wk_cwd_1")
+        .expect("cwd outcome");
+    assert_eq!(out.status, EffectStatus::Delivered, "{out:?}");
+
+    let obs: Value =
+        serde_json::from_str(&fs::read_to_string(&observed_path).expect("read observed cwd"))
+            .expect("parse obs");
+    let expected_cwd = exec_wt.display().to_string();
+    assert_eq!(obs["os_cwd"], expected_cwd);
+    assert_eq!(obs["param_cwd"], expected_cwd);
 }

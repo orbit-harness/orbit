@@ -396,7 +396,10 @@ fn acp_sessions_and_bind_latest_new_session_persist_live_pidless_seat() {
     assert_eq!(bound_latest["liveness"], "live");
     assert!(bound_latest.get("pid").is_none() || bound_latest["pid"].is_null());
 
-    // --new-session creates a fresh session and binds its returned id.
+    // --new-session with explicit --cwd creates a fresh session in that worktree dir and persists cwd.
+    let exec_wt = area.base.join("exec_worktree");
+    fs::create_dir_all(&exec_wt).expect("create exec worktree");
+    let exec_wt = fs::canonicalize(&exec_wt).expect("canonical exec worktree");
     let bound_new = success_json(&orbit_root(
         &area,
         &[
@@ -412,11 +415,17 @@ fn acp_sessions_and_bind_latest_new_session_persist_live_pidless_seat() {
             "--transport",
             "acp",
             "--new-session",
+            "--cwd",
+            exec_wt.to_string_lossy().as_ref(),
             "--replace",
         ],
     ));
     assert_eq!(bound_new["acp_session_id"], "sess_new_123");
     assert_eq!(bound_new["liveness"], "live");
+    assert_eq!(
+        bound_new["cwd"].as_str(),
+        Some(exec_wt.to_string_lossy().as_ref())
+    );
     assert!(bound_new.get("pid").is_none() || bound_new["pid"].is_null());
 
     // Both records persisted in .orbit/sessions.json with live liveness and no pid.

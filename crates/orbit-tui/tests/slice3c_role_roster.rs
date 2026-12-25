@@ -210,6 +210,7 @@ fn bind_seat(
             transport,
             handle: None,
             acp_session_id: acp_session_id.map(str::to_string),
+            cwd: None,
             host: host.map(str::to_string),
             pid: Some(pid),
             replace: false,

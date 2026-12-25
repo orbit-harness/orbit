@@ -321,6 +321,9 @@ enum Commands {
         /// ACP only: create a fresh session via `initialize` + `session/new` and bind it
         #[arg(long, conflicts_with_all = ["acp_session", "latest"])]
         new_session: bool,
+        /// Working directory for this seat (e.g. a linked Git worktree path for Executor ACP sessions)
+        #[arg(long)]
+        cwd: Option<PathBuf>,
         #[arg(long)]
         host: Option<String>,
         #[arg(long)]
@@ -1645,6 +1648,7 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
             acp_session,
             latest,
             new_session,
+            cwd,
             host,
             pid,
             replace,
@@ -1656,10 +1660,23 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                     "--latest and --new-session require --transport acp",
                 ));
             }
-            let resolved_acp_session = if latest || new_session {
-                resolve_bind_acp_session(&root, &task, harness.as_deref(), latest, new_session)?
+            let bind_cwd = resolve_bind_cwd(&root, &task, cwd.as_deref())?;
+            let (resolved_acp_session, effective_cwd) = if latest || new_session {
+                resolve_bind_acp_session(
+                    &root,
+                    &bind_cwd,
+                    harness.as_deref(),
+                    latest,
+                    new_session,
+                    acp_timeout,
+                )?
             } else {
-                acp_session
+                let stored_cwd = if cwd.is_some() || parsed_transport == TransportKind::Acp {
+                    Some(bind_cwd.display().to_string())
+                } else {
+                    None
+                };
+                (acp_session, stored_cwd)
             };
             let record = bind_role(
                 &root,
@@ -1671,6 +1688,7 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                     transport: parsed_transport,
                     handle,
                     acp_session_id: resolved_acp_session,
+                    cwd: effective_cwd,
                     host,
                     pid,
                     replace,
@@ -1939,6 +1957,7 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                     transport: parsed_transport,
                     handle: Some(handle),
                     acp_session_id: acp_session,
+                    cwd: Some(run_cwd.display().to_string()),
                     host: None,
                     pid: Some(wrapper_pid),
                     replace,
@@ -2759,13 +2778,45 @@ fn acp_cwd_matches(session_cwd: Option<&str>, target: &std::path::Path) -> bool 
     canon == target_canon
 }
 
-fn resolve_bind_acp_session(
+fn resolve_bind_cwd(
     root: &std::path::Path,
     task: &str,
+    explicit_cwd: Option<&std::path::Path>,
+) -> Result<PathBuf, OrbitError> {
+    if let Some(p) = explicit_cwd {
+        let abs = if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            std::env::current_dir()
+                .unwrap_or_else(|_| root.to_path_buf())
+                .join(p)
+        };
+        return Ok(fs::canonicalize(&abs).unwrap_or(abs));
+    }
+    // If invoked from inside a linked Git worktree belonging to `root`, prefer that worktree cwd!
+    if let Ok(cur) = std::env::current_dir() {
+        let cur_canon = fs::canonicalize(&cur).unwrap_or(cur);
+        if let Ok(resolved_from_cur) = resolve_root(None, Some(&cur_canon))
+            && resolved_from_cur == root
+        {
+            return Ok(cur_canon);
+        }
+    }
+    let ro = JsonlDirStorage::open(root, OpenMode::ReadOnly)?;
+    let state = ro.get_task(task)?;
+    let ws = orbit_core::v4::resolve_workspace(root, &state.workspace);
+    let path = PathBuf::from(ws.path);
+    Ok(fs::canonicalize(&path).unwrap_or(path))
+}
+
+fn resolve_bind_acp_session(
+    root: &std::path::Path,
+    cwd: &std::path::Path,
     harness: Option<&str>,
     latest: bool,
     new_session: bool,
-) -> Result<Option<String>, OrbitError> {
+    timeout_secs: f64,
+) -> Result<(Option<String>, Option<String>), OrbitError> {
     let harness = harness
         .map(str::trim)
         .filter(|h| !h.is_empty())
@@ -2775,18 +2826,14 @@ fn resolve_bind_acp_session(
             )
         })?;
     let (spec, argv) = resolve_harness_command(root, harness)?;
-    let ro = JsonlDirStorage::open(root, OpenMode::ReadOnly)?;
-    let state = ro.get_task(task)?;
-    let ws = orbit_core::v4::resolve_workspace(root, &state.workspace);
-    let cwd = PathBuf::from(ws.path);
     #[cfg(feature = "daemon")]
     {
         let rt = build_tokio_runtime()?;
         if latest {
-            let sessions = rt.block_on(orbitd::list_acp_sessions(&argv, &cwd, 10.0))?;
+            let sessions = rt.block_on(orbitd::list_acp_sessions(&argv, cwd, timeout_secs))?;
             let chosen = sessions
                 .iter()
-                .find(|s| acp_cwd_matches(s.cwd.as_deref(), &cwd))
+                .find(|s| acp_cwd_matches(s.cwd.as_deref(), cwd))
                 .or_else(|| sessions.first())
                 .ok_or_else(|| {
                     OrbitError::invalid(format!(
@@ -2795,17 +2842,21 @@ fn resolve_bind_acp_session(
                         cwd.display()
                     ))
                 })?;
-            return Ok(Some(chosen.session_id.clone()));
+            let effective_cwd = chosen
+                .cwd
+                .clone()
+                .unwrap_or_else(|| cwd.display().to_string());
+            return Ok((Some(chosen.session_id.clone()), Some(effective_cwd)));
         }
         if new_session {
-            let id = rt.block_on(orbitd::create_acp_session(&argv, &cwd, 10.0))?;
-            return Ok(Some(id));
+            let id = rt.block_on(orbitd::create_acp_session(&argv, cwd, timeout_secs))?;
+            return Ok((Some(id), Some(cwd.display().to_string())));
         }
-        Ok(None)
+        Ok((None, Some(cwd.display().to_string())))
     }
     #[cfg(not(feature = "daemon"))]
     {
-        let _ = (argv, cwd, spec, latest, new_session);
+        let _ = (argv, cwd, spec, latest, new_session, timeout_secs);
         Err(OrbitError::invalid(
             "orbit-cli was compiled without the `daemon` feature; rebuild with `--features daemon`",
         ))
