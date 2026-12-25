@@ -179,6 +179,7 @@ pub fn require_trusted_for_automation(
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)]
 pub enum WakeDecision {
     SkipManual,
     Enqueue {

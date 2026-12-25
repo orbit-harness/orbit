@@ -11,8 +11,9 @@ use clap::{Parser, Subcommand, ValueEnum};
 use orbit_core::bundle::{EMBEDDED_SKILLS, SUPPORTED_HARNESSES, skills_for_profile};
 use orbit_core::install::{
     InitRepoRequest, InstallGlobalRequest, OrbitGlobalPaths, UpdateGlobalRequest, detect_harnesses,
-    init_repo, install_global, normalize_harnesses, normalize_skills,
-    resolve_configured_acp_harnesses, save_acp_harnesses, update_global,
+    init_repo, install_global, normalize_harnesses, normalize_skills, resolve_acp_profile,
+    resolve_all_acp_profiles, resolve_configured_acp_harnesses, save_acp_harnesses,
+    save_acp_profile, update_global,
 };
 use orbit_core::storage::{
     AcquireClaimRequest, AnswerCardRequest, CreateTaskRequest, DecisionV5Request, HandoffV5Request,
@@ -324,6 +325,12 @@ enum Commands {
         /// Working directory for this seat (e.g. a linked Git worktree path for Executor ACP sessions)
         #[arg(long)]
         cwd: Option<PathBuf>,
+        /// Optional per-seat ACP model override (overrides global/repo `acp_profiles`)
+        #[arg(long)]
+        model: Option<String>,
+        /// Optional per-seat ACP thinking/reasoning level override (e.g. `low`, `medium`, `high`, `xhigh`, `max`)
+        #[arg(long)]
+        thinking: Option<String>,
         #[arg(long)]
         host: Option<String>,
         #[arg(long)]
@@ -749,6 +756,36 @@ enum AcpCommands {
         harness: String,
         #[arg(long)]
         cwd: Option<PathBuf>,
+        #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
+        format: OutputFormat,
+    },
+    /// Live-discover available ACP models and thinking levels for a harness (zero LLM spend)
+    #[command(visible_alias = "model")]
+    Models {
+        #[arg(long)]
+        harness: String,
+        #[arg(long)]
+        cwd: Option<PathBuf>,
+        /// Optional existing ACP session ID to probe via `session/resume` instead of `session/new`
+        #[arg(long)]
+        session: Option<String>,
+        #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
+        format: OutputFormat,
+    },
+    /// View or configure default ACP model & thinking profile per harness (global or repo settings.json)
+    Config {
+        #[arg(long)]
+        harness: Option<String>,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long)]
+        thinking: Option<String>,
+        /// Save to repo-local `.orbit/settings.json` instead of `~/.config/orbit/settings.json`
+        #[arg(long)]
+        local: bool,
+        /// Clear saved profile for `--harness`
+        #[arg(long)]
+        clear: bool,
         #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
         format: OutputFormat,
     },
@@ -1649,6 +1686,8 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
             latest,
             new_session,
             cwd,
+            model,
+            thinking,
             host,
             pid,
             replace,
@@ -1689,6 +1728,12 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                     handle,
                     acp_session_id: resolved_acp_session,
                     cwd: effective_cwd,
+                    model: model
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty()),
+                    thinking: thinking
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty()),
                     host,
                     pid,
                     replace,
@@ -1958,6 +2003,8 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                     handle: Some(handle),
                     acp_session_id: acp_session,
                     cwd: Some(run_cwd.display().to_string()),
+                    model: None,
+                    thinking: None,
                     host: None,
                     pid: Some(wrapper_pid),
                     replace,
@@ -2423,7 +2470,251 @@ fn handle_acp_command(
             cwd,
             format,
         } => handle_acp_sessions(root, &harness, cwd, timeout_secs, format),
+        AcpCommands::Models {
+            harness,
+            cwd,
+            session,
+            format,
+        } => handle_acp_models(
+            root,
+            &harness,
+            cwd,
+            session.as_deref(),
+            timeout_secs,
+            format,
+        ),
+        AcpCommands::Config {
+            harness,
+            model,
+            thinking,
+            local,
+            clear,
+            format,
+        } => handle_acp_config(root, harness, model, thinking, local, clear, format),
     }
+}
+
+fn handle_acp_config(
+    root: &std::path::Path,
+    harness: Option<String>,
+    model: Option<String>,
+    thinking: Option<String>,
+    local: bool,
+    clear: bool,
+    format: OutputFormat,
+) -> Result<i32, OrbitError> {
+    let mutating = clear || model.is_some() || thinking.is_some();
+    if mutating {
+        let raw_harness = harness.as_deref().ok_or_else(|| {
+            OrbitError::invalid(
+                "`orbit acp config` requires --harness <h> when setting or clearing",
+            )
+        })?;
+        let spec = find_acp_harness(raw_harness, Some(root)).ok_or_else(|| {
+            OrbitError::invalid(format!(
+                "unknown ACP harness '{raw_harness}'; run `orbit acp list` to see available harnesses"
+            ))
+        })?;
+        if clear && (model.is_some() || thinking.is_some()) {
+            return Err(OrbitError::invalid(
+                "pass either --clear or --model/--thinking, not both",
+            ));
+        }
+        let target_root = if local { Some(root) } else { None };
+        let new_profile = if clear {
+            None
+        } else {
+            let mut existing = resolve_acp_profile(&spec.id, target_root);
+            if let Some(m) = model {
+                let t = m.trim();
+                existing.model = if t.is_empty() {
+                    None
+                } else {
+                    Some(t.to_string())
+                };
+            }
+            if let Some(th) = thinking {
+                let t = th.trim();
+                existing.thinking = if t.is_empty() {
+                    None
+                } else {
+                    Some(t.to_string())
+                };
+            }
+            Some(existing)
+        };
+        let path = save_acp_profile(&spec.id, new_profile.clone(), target_root)?;
+        let effective = resolve_acp_profile(&spec.id, Some(root));
+        let scope = if local { "repo" } else { "global" };
+        match format {
+            OutputFormat::Json => print_json(&json!({
+                "harness": spec.id,
+                "scope": scope,
+                "path": path.display().to_string(),
+                "profile": new_profile.unwrap_or_default(),
+                "effective": effective,
+            }))?,
+            OutputFormat::Text => {
+                if clear {
+                    println!(
+                        "Cleared ACP profile for '{}' in {}",
+                        spec.id,
+                        path.display()
+                    );
+                } else {
+                    println!(
+                        "Saved ACP profile ({scope}) for '{}' in {}: model={} thinking={}",
+                        spec.id,
+                        path.display(),
+                        effective.model.as_deref().unwrap_or("(default)"),
+                        effective.thinking.as_deref().unwrap_or("(default)")
+                    );
+                }
+            }
+        }
+        return Ok(0);
+    }
+
+    if let Some(raw_harness) = harness {
+        let spec = find_acp_harness(&raw_harness, Some(root)).ok_or_else(|| {
+            OrbitError::invalid(format!(
+                "unknown ACP harness '{raw_harness}'; run `orbit acp list` to see available harnesses"
+            ))
+        })?;
+        let profile = resolve_acp_profile(&spec.id, Some(root));
+        match format {
+            OutputFormat::Json => print_json(&json!({
+                "harness": spec.id,
+                "profile": profile,
+            }))?,
+            OutputFormat::Text => {
+                println!(
+                    "ACP profile '{}': model={} thinking={}",
+                    spec.id,
+                    profile.model.as_deref().unwrap_or("(default)"),
+                    profile.thinking.as_deref().unwrap_or("(default)")
+                );
+            }
+        }
+        return Ok(0);
+    }
+
+    let profiles = resolve_all_acp_profiles(Some(root));
+    match format {
+        OutputFormat::Json => print_json(&profiles)?,
+        OutputFormat::Text => {
+            if profiles.is_empty() {
+                println!(
+                    "(no ACP model/thinking profiles configured; set via `orbit acp config --harness <h> --model <m> --thinking <t>`)"
+                );
+            } else {
+                println!("{:<14} {:<32} THINKING", "HARNESS", "MODEL");
+                for (h, p) in &profiles {
+                    println!(
+                        "{:<14} {:<32} {}",
+                        h,
+                        p.model.as_deref().unwrap_or("(default)"),
+                        p.thinking.as_deref().unwrap_or("(default)")
+                    );
+                }
+            }
+        }
+    }
+    Ok(0)
+}
+
+#[cfg(feature = "daemon")]
+fn handle_acp_models(
+    root: &std::path::Path,
+    harness: &str,
+    cwd: Option<PathBuf>,
+    session_id: Option<&str>,
+    timeout_secs: f64,
+    format: OutputFormat,
+) -> Result<i32, OrbitError> {
+    let (spec, argv) = resolve_harness_command(root, harness)?;
+    let cwd_path = match cwd {
+        Some(path) => {
+            if path.is_absolute() {
+                path
+            } else {
+                root.join(path)
+            }
+        }
+        None => root.to_path_buf(),
+    };
+    let rt = build_tokio_runtime()?;
+    let report = rt.block_on(orbitd::probe_acp_models(
+        &spec.id,
+        &argv,
+        &cwd_path,
+        session_id,
+        timeout_secs,
+    ))?;
+    let saved = resolve_acp_profile(&spec.id, Some(root));
+    match format {
+        OutputFormat::Json => print_json(&json!({
+            "harness": report.harness,
+            "argv": report.argv,
+            "current_model": report.current_model,
+            "models": report.models,
+            "current_thinking": report.current_thinking,
+            "thinking_levels": report.thinking_levels,
+            "configured_profile": saved,
+        }))?,
+        OutputFormat::Text => {
+            println!(
+                "ACP models for '{}' (active={} | orbit_default={}):",
+                report.harness,
+                report.current_model.as_deref().unwrap_or("-"),
+                saved.model.as_deref().unwrap_or("(unset)")
+            );
+            if report.models.is_empty() {
+                println!("  (adapter reported no selectable models)");
+            } else {
+                for m in &report.models {
+                    let cur = if report.current_model.as_deref() == Some(m.value.as_str()) {
+                        "*"
+                    } else {
+                        " "
+                    };
+                    println!("  {cur} {:<34} {}", m.value, m.name);
+                }
+            }
+            println!(
+                "\nThinking levels (active={} | orbit_default={}):",
+                report.current_thinking.as_deref().unwrap_or("-"),
+                saved.thinking.as_deref().unwrap_or("(unset)")
+            );
+            if report.thinking_levels.is_empty() {
+                println!("  (adapter reported no selectable thinking levels)");
+            } else {
+                for t in &report.thinking_levels {
+                    let cur = if report.current_thinking.as_deref() == Some(t.value.as_str()) {
+                        "*"
+                    } else {
+                        " "
+                    };
+                    println!("  {cur} {:<14} {}", t.value, t.name);
+                }
+            }
+        }
+    }
+    Ok(0)
+}
+
+#[cfg(not(feature = "daemon"))]
+fn handle_acp_models(
+    _root: &std::path::Path,
+    _harness: &str,
+    _cwd: Option<PathBuf>,
+    _session_id: Option<&str>,
+    _timeout_secs: f64,
+    _format: OutputFormat,
+) -> Result<i32, OrbitError> {
+    Err(OrbitError::invalid(
+        "orbit-cli was compiled without the `daemon` feature; rebuild with `--features daemon`",
+    ))
 }
 
 fn acp_list_entry(spec: &AcpHarnessSpec, root: &std::path::Path, configured: bool) -> AcpListEntry {

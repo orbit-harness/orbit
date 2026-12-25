@@ -29,8 +29,8 @@ use orbit_core::v5::{evaluate_pid_liveness, now_board_timestamp};
 use serde::{Deserialize, Serialize};
 
 pub use acp_client::{
-    AcpAuthMethod, AcpPermissionOption, AcpProbeReport, AcpSessionInfo, create_acp_session,
-    list_acp_sessions, probe_acp_adapter,
+    AcpAuthMethod, AcpConfigChoice, AcpModelsReport, AcpPermissionOption, AcpProbeReport,
+    AcpSessionInfo, create_acp_session, list_acp_sessions, probe_acp_adapter, probe_acp_models,
 };
 pub use effect_log::{
     DaemonPidInfo, EffectJournal, EffectRecord, EffectStatus, V5_DAEMON_DIR, V5_EFFECTS_REL,

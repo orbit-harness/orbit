@@ -196,6 +196,8 @@ async fn scenario_01_hop_count_resets_on_human_checkin_and_still_caps_autonomous
                 handle: Some("cmd:true".to_string()),
                 acp_session_id: Some(format!("sess_{role}")),
                 cwd: None,
+                model: None,
+                thinking: None,
                 host: None,
                 pid: None,
                 replace: true,
@@ -393,6 +395,8 @@ for raw in sys.stdin:
             handle: Some(format!("cmd:{}", mock_acp.display())),
             acp_session_id: Some("sess_local_pidless".to_string()),
             cwd: None,
+            model: None,
+            thinking: None,
             host: None,
             pid: None,
             replace: false,
@@ -415,6 +419,8 @@ for raw in sys.stdin:
             handle: Some(format!("cmd:{}", mock_acp.display())),
             acp_session_id: Some("sess_remote_1".to_string()),
             cwd: None,
+            model: None,
+            thinking: None,
             host: Some("gpu-box-01".to_string()),
             pid: None,
             replace: false,
@@ -505,6 +511,8 @@ for raw in sys.stdin:
             handle: Some(format!("cmd:{}", mock_resume.display())),
             acp_session_id: Some("sess_resume_42".to_string()),
             cwd: None,
+            model: None,
+            thinking: None,
             host: None,
             pid: None,
             replace: true,
@@ -590,6 +598,8 @@ for raw in sys.stdin:
             handle: Some(format!("cmd:{}", mock_load.display())),
             acp_session_id: Some("sess_load_99".to_string()),
             cwd: None,
+            model: None,
+            thinking: None,
             host: None,
             pid: None,
             replace: true,
@@ -686,6 +696,8 @@ for raw in sys.stdin:
             handle: Some(format!("cmd:{}", mock_stream.display())),
             acp_session_id: Some("sess_stream_1".to_string()),
             cwd: None,
+            model: None,
+            thinking: None,
             host: None,
             pid: None,
             replace: true,
@@ -800,6 +812,8 @@ for raw in sys.stdin:
             handle: Some(format!("cmd:{}", mock_perm.display())),
             acp_session_id: Some("sess_perm_1".to_string()),
             cwd: None,
+            model: None,
+            thinking: None,
             host: None,
             pid: None,
             replace: true,
@@ -961,6 +975,8 @@ for raw in sys.stdin:
             handle: Some(format!("cmd:{}", mock_auto.display())),
             acp_session_id: Some("sess_auto_1".to_string()),
             cwd: None,
+            model: None,
+            thinking: None,
             host: None,
             pid: None,
             replace: true,
@@ -1082,6 +1098,8 @@ for raw in sys.stdin:
             handle: Some(format!("cmd:{}", mock_auth.display())),
             acp_session_id: Some("sess_auth_1".to_string()),
             cwd: None,
+            model: None,
+            thinking: None,
             host: None,
             pid: None,
             replace: true,
@@ -1202,6 +1220,8 @@ for raw in sys.stdin:
                 handle: Some(format!("cmd:{}", mock_slow.display())),
                 acp_session_id: Some(format!("sess_{role}")),
                 cwd: None,
+                model: None,
+                thinking: None,
                 host: None,
                 pid: None,
                 replace: true,
@@ -1327,6 +1347,8 @@ for raw in sys.stdin:
             handle: Some(format!("cmd:{}", mock_cwd.display())),
             acp_session_id: Some("sess_exec_wt".to_string()),
             cwd: Some(exec_wt.display().to_string()),
+            model: None,
+            thinking: None,
             host: None,
             pid: None,
             replace: true,
@@ -1359,4 +1381,132 @@ for raw in sys.stdin:
     let expected_cwd = exec_wt.display().to_string();
     assert_eq!(obs["os_cwd"], expected_cwd);
     assert_eq!(obs["param_cwd"], expected_cwd);
+}
+
+#[tokio::test]
+async fn scenario_09_acp_model_and_thinking_config_applied_via_set_config_option() {
+    let _guard = TEST_SERIAL.lock().await;
+    let area = TempArea::new("model_thinking");
+    create_always_on_task(&area, "cfg_task", 10);
+
+    let frames_log = area.base.join("cfg_frames.jsonl");
+    let mock_cfg = area.write_script(
+        "mock_acp_cfg.py",
+        &format!(
+            r#"#!/usr/bin/env python3
+import json, sys
+log_path = {:?}
+for raw in sys.stdin:
+    req = json.loads(raw)
+    with open(log_path, "a") as f:
+        f.write(json.dumps(req) + "\n")
+    rid = req.get("id")
+    m = req.get("method")
+    if m == "initialize":
+        resp = {{"jsonrpc": "2.0", "id": rid, "result": {{
+            "protocolVersion": 1,
+            "agentCapabilities": {{"loadSession": True, "sessionCapabilities": {{"resume": {{}}}}}},
+        }}}}
+    elif m == "session/new":
+        resp = {{"jsonrpc": "2.0", "id": rid, "result": {{
+            "sessionId": "sess_probe_1",
+            "configOptions": [
+                {{"id": "model", "category": "model", "type": "select", "currentValue": "m-default",
+                  "options": [{{"value": "m-default", "name": "Default"}}, {{"value": "m-pro", "name": "Pro"}}]}},
+                {{"id": "thought_level", "category": "thought_level", "type": "select", "currentValue": "medium",
+                  "options": [{{"value": "low", "name": "Low"}}, {{"value": "high", "name": "High"}}]}},
+            ],
+        }}}}
+    elif m == "session/resume":
+        resp = {{"jsonrpc": "2.0", "id": rid, "result": {{"sessionId": req["params"]["sessionId"]}}}}
+    elif m == "session/set_config_option":
+        resp = {{"jsonrpc": "2.0", "id": rid, "result": {{"configOptions": []}}}}
+    elif m == "session/prompt":
+        resp = {{"jsonrpc": "2.0", "id": rid, "result": {{"stopReason": "end_turn"}}}}
+    else:
+        continue
+    sys.stdout.write(json.dumps(resp) + "\n")
+    sys.stdout.flush()
+"#,
+            frames_log.display().to_string()
+        ),
+    );
+
+    // 1. Verify probe_acp_models extracts both model & thought_level choices cleanly.
+    let argv = vec![mock_cfg.display().to_string()];
+    let probed = orbitd::probe_acp_models("mock", &argv, area.root(), None, 5.0)
+        .await
+        .expect("probe_acp_models");
+    assert_eq!(probed.current_model.as_deref(), Some("m-default"));
+    assert_eq!(probed.models.len(), 2);
+    assert_eq!(probed.current_thinking.as_deref(), Some("medium"));
+    assert_eq!(probed.thinking_levels.len(), 2);
+
+    // 2. Bind seat with explicit model + thinking overrides and verify AcpTransport sends
+    //    session/set_config_option for both before session/prompt!
+    bind_role(
+        area.root(),
+        BindRoleRequest {
+            task_id: "cfg_task".to_string(),
+            role: "executor".to_string(),
+            session_id: "executor/acp-cfg".to_string(),
+            harness: Some("pi".to_string()),
+            transport: TransportKind::Acp,
+            handle: Some(format!("cmd:{}", mock_cfg.display())),
+            acp_session_id: Some("sess_cfg_1".to_string()),
+            cwd: None,
+            model: Some("m-pro".to_string()),
+            thinking: Some("high".to_string()),
+            host: None,
+            pid: None,
+            replace: true,
+            liveness_override: None,
+        },
+        5.0,
+    )
+    .expect("bind seat with model/thinking");
+
+    enqueue_wake(
+        area.root(),
+        "cfg_task",
+        "executor",
+        "wk_cfg_1",
+        "Run with m-pro high",
+    );
+    let rep = run_tick(&LaneConfig::new(area.root()).with_trust_file(&area.trust_file))
+        .await
+        .expect("tick cfg");
+    let out = rep
+        .lane_outcomes
+        .iter()
+        .find(|o| o.ticket_id == "wk_cfg_1")
+        .expect("cfg outcome");
+    assert_eq!(out.status, EffectStatus::Delivered, "{out:?}");
+
+    let frames: Vec<Value> = fs::read_to_string(&frames_log)
+        .expect("read cfg frames")
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("parse frame"))
+        .collect();
+    assert!(frames.iter().any(|f| {
+        f["method"] == "session/set_config_option"
+            && f["params"]["configId"] == "model"
+            && f["params"]["value"] == "m-pro"
+    }));
+    assert!(frames.iter().any(|f| {
+        f["method"] == "session/set_config_option"
+            && f["params"]["configId"] == "thought_level"
+            && f["params"]["value"] == "high"
+    }));
+
+    let log_text = fs::read_to_string(
+        area.root()
+            .join(".orbit/tasks/cfg_task/runs/wk_cfg_1/acp.log"),
+    )
+    .expect("read acp.log");
+    assert!(log_text.contains("[CONFIG] model=m-pro ok"), "{log_text}");
+    assert!(
+        log_text.contains("[CONFIG] thought_level=high ok"),
+        "{log_text}"
+    );
 }

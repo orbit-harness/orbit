@@ -57,6 +57,30 @@ pub struct AcpPermissionOption {
     pub kind: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AcpConfigChoice {
+    pub value: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AcpModelsReport {
+    pub harness: String,
+    pub argv: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_model: Option<String>,
+    #[serde(default)]
+    pub models: Vec<AcpConfigChoice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_thinking: Option<String>,
+    #[serde(default)]
+    pub thinking_levels: Vec<AcpConfigChoice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+}
+
 pub fn build_initialize_request(id: u64) -> Value {
     json!({
         "jsonrpc": "2.0",
@@ -744,4 +768,219 @@ pub async fn create_acp_session(
         .and_then(Value::as_str)
         .map(str::to_string)
         .ok_or_else(|| OrbitError::invalid("ACP session/new response missing sessionId"))
+}
+
+/// Parse available `model` and `thought_level` choices from an ACP `session/new` or
+/// `session/resume` / `session/load` response (supports both standard `configOptions`
+/// and legacy `models.availableModels`).
+pub fn extract_models_and_thinking(
+    result: &Value,
+) -> (
+    Option<String>,
+    Vec<AcpConfigChoice>,
+    Option<String>,
+    Vec<AcpConfigChoice>,
+) {
+    let mut current_model: Option<String> = None;
+    let mut models: Vec<AcpConfigChoice> = Vec::new();
+    let mut current_thinking: Option<String> = None;
+    let mut thinking_levels: Vec<AcpConfigChoice> = Vec::new();
+
+    if let Some(opts) = result.get("configOptions").and_then(Value::as_array) {
+        for opt in opts {
+            let id = opt.get("id").and_then(Value::as_str).unwrap_or("");
+            let cat = opt.get("category").and_then(Value::as_str).unwrap_or("");
+            let cur = opt
+                .get("currentValue")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let choices: Vec<AcpConfigChoice> = opt
+                .get("options")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|item| {
+                            let val = item.get("value").and_then(Value::as_str)?.to_string();
+                            let name = item
+                                .get("name")
+                                .and_then(Value::as_str)
+                                .unwrap_or(&val)
+                                .to_string();
+                            let description = item
+                                .get("description")
+                                .and_then(Value::as_str)
+                                .map(str::to_string);
+                            Some(AcpConfigChoice {
+                                value: val,
+                                name,
+                                description,
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            if cat == "model" || id == "model" {
+                current_model = cur;
+                models = choices;
+            } else if cat == "thought_level" || id == "thought_level" || id == "thinking" {
+                current_thinking = cur;
+                thinking_levels = choices;
+            }
+        }
+    }
+
+    // Legacy `models` fallback when `configOptions` omits a model selector.
+    if models.is_empty()
+        && let Some(m_obj) = result.get("models")
+    {
+        if current_model.is_none() {
+            current_model = m_obj
+                .get("currentModelId")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+        }
+        if let Some(arr) = m_obj.get("availableModels").and_then(Value::as_array) {
+            models = arr
+                .iter()
+                .filter_map(|item| {
+                    let val = item
+                        .get("modelId")
+                        .or_else(|| item.get("id"))
+                        .and_then(Value::as_str)?
+                        .to_string();
+                    let name = item
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or(&val)
+                        .to_string();
+                    let description = item
+                        .get("description")
+                        .and_then(Value::as_str)
+                        .map(str::to_string);
+                    Some(AcpConfigChoice {
+                        value: val,
+                        name,
+                        description,
+                    })
+                })
+                .collect();
+        }
+    }
+
+    (current_model, models, current_thinking, thinking_levels)
+}
+
+/// Live-discover available ACP `model` and `thought_level` options (zero LLM spend).
+/// When `existing_session_id` is supplied and the adapter supports `session/resume`,
+/// probes via `session/resume`; otherwise opens a probe via `session/new`.
+pub async fn probe_acp_models(
+    harness: &str,
+    argv: &[String],
+    cwd: &Path,
+    existing_session_id: Option<&str>,
+    timeout_secs: f64,
+) -> Result<AcpModelsReport, OrbitError> {
+    let (mut child, mut stdin, mut reader, stderr_task) = spawn_acp_stdio(argv, cwd).await?;
+    let timeout = Duration::from_secs_f64(timeout_secs.clamp(1.0, 30.0));
+    let init_val = send_and_read_response(
+        &mut stdin,
+        &mut reader,
+        &build_initialize_request(1),
+        1,
+        timeout,
+    )
+    .await;
+    let init_val = match init_val {
+        Ok(v) => v,
+        Err(e) => {
+            drop(stdin);
+            let _ = child.start_kill();
+            let _ = tokio::time::timeout(Duration::from_secs(1), child.wait()).await;
+            let suffix = collect_stderr_summary(stderr_task)
+                .await
+                .map(|s| format!(" (stderr: {s})"))
+                .unwrap_or_default();
+            return Err(OrbitError::invalid(format!("{}{suffix}", e.message)));
+        }
+    };
+    if let Some(err) = init_val.get("error") {
+        drop(stdin);
+        let _ = child.start_kill();
+        return Err(OrbitError::invalid(format!("ACP initialize failed: {err}")));
+    }
+    let init_res = &init_val["result"];
+
+    let (method, req) = match existing_session_id {
+        Some(sid) if supports_resume_session(init_res) => (
+            "session/resume",
+            json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "session/resume",
+                "params": {
+                    "sessionId": sid,
+                    "cwd": cwd.display().to_string(),
+                    "mcpServers": []
+                }
+            }),
+        ),
+        _ => (
+            "session/new",
+            json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "session/new",
+                "params": {
+                    "cwd": cwd.display().to_string(),
+                    "mcpServers": []
+                }
+            }),
+        ),
+    };
+
+    let sess_val = send_and_read_response(&mut stdin, &mut reader, &req, 2, timeout).await;
+    drop(stdin);
+    let _ = child.start_kill();
+    let _ = tokio::time::timeout(Duration::from_secs(1), child.wait()).await;
+
+    let sess_val = match sess_val {
+        Ok(v) => v,
+        Err(e) => {
+            let suffix = collect_stderr_summary(stderr_task)
+                .await
+                .map(|s| format!(" (stderr: {s})"))
+                .unwrap_or_default();
+            return Err(OrbitError::invalid(format!("{}{suffix}", e.message)));
+        }
+    };
+    if let Some(err) = sess_val.get("error") {
+        let hint = if is_auth_error(err) {
+            format!(" ({})", format_auth_hint(&extract_auth_methods(init_res)))
+        } else {
+            String::new()
+        };
+        return Err(OrbitError::invalid(format!(
+            "ACP {method} failed: {err}{hint}"
+        )));
+    }
+
+    let res = &sess_val["result"];
+    let (current_model, models, current_thinking, thinking_levels) =
+        extract_models_and_thinking(res);
+    let session_id = res
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .or_else(|| existing_session_id.map(str::to_string));
+
+    Ok(AcpModelsReport {
+        harness: harness.to_string(),
+        argv: argv.to_vec(),
+        current_model,
+        models,
+        current_thinking,
+        thinking_levels,
+        session_id,
+    })
 }

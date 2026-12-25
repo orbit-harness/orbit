@@ -2,7 +2,7 @@
 //! (`orbit init [--vendor]`), declarative `.orbit/settings.json` skill scoping,
 //! and SHA-256 verified self-update (`orbit update --dry-run | --apply`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -157,6 +157,20 @@ pub fn normalize_skills(raw: &[String]) -> Result<Vec<String>, OrbitError> {
     Ok(out)
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AcpHarnessProfile {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<String>,
+}
+
+impl AcpHarnessProfile {
+    pub fn is_empty(&self) -> bool {
+        self.model.is_none() && self.thinking.is_none()
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct GlobalSettingsV5 {
     pub schema_version: u32,
@@ -165,6 +179,9 @@ pub struct GlobalSettingsV5 {
     /// Explicitly chosen ACP harnesses (e.g. `["antigravity", "pi"]`) scoped by `orbit acp doctor`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub acp_harnesses: Vec<String>,
+    /// Optional per-harness default ACP model & thinking profiles.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub acp_profiles: BTreeMap<String, AcpHarnessProfile>,
     pub skills: Vec<String>,
     #[serde(default)]
     pub enable_tui_popup: bool,
@@ -212,6 +229,9 @@ pub struct RepoSettingsV5 {
     /// Optional repo-local ACP harness override (takes precedence over global `acp_harnesses`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub acp_harnesses: Vec<String>,
+    /// Optional repo-local per-harness ACP model & thinking overrides.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub acp_profiles: BTreeMap<String, AcpHarnessProfile>,
     #[serde(default = "default_true")]
     pub autoload: bool,
 }
@@ -222,6 +242,7 @@ impl Default for RepoSettingsV5 {
             schema_version: 1,
             skills: Vec::new(),
             acp_harnesses: Vec::new(),
+            acp_profiles: BTreeMap::new(),
             autoload: true,
         }
     }
@@ -284,6 +305,7 @@ pub fn save_acp_harnesses(
         orbit_version: env!("CARGO_PKG_VERSION").to_string(),
         harnesses: Vec::new(),
         acp_harnesses: Vec::new(),
+        acp_profiles: BTreeMap::new(),
         skills: Vec::new(),
         enable_tui_popup: false,
         enable_global_router: false,
@@ -291,6 +313,94 @@ pub fn save_acp_harnesses(
         updated_at: now_board_timestamp(),
     });
     settings.acp_harnesses = acp_harnesses;
+    settings.updated_at = now_board_timestamp();
+    write_atomic_json(&paths.settings_file, &settings)?;
+    Ok(paths.settings_file)
+}
+
+/// Resolve the merged ACP model/thinking profile for `harness` (repo overrides global per-field).
+pub fn resolve_acp_profile(harness: &str, root: Option<&Path>) -> AcpHarnessProfile {
+    let mut merged = load_global_settings()
+        .and_then(|g| g.acp_profiles.get(harness).cloned())
+        .unwrap_or_default();
+    if let Some(root) = root
+        && let Some(repo) = load_repo_settings(root)
+        && let Some(over) = repo.acp_profiles.get(harness)
+    {
+        if over.model.is_some() {
+            merged.model = over.model.clone();
+        }
+        if over.thinking.is_some() {
+            merged.thinking = over.thinking.clone();
+        }
+    }
+    merged
+}
+
+/// Resolve all configured ACP profiles merged across global + optional repo settings.
+pub fn resolve_all_acp_profiles(root: Option<&Path>) -> BTreeMap<String, AcpHarnessProfile> {
+    let mut merged = load_global_settings()
+        .map(|g| g.acp_profiles)
+        .unwrap_or_default();
+    if let Some(root) = root
+        && let Some(repo) = load_repo_settings(root)
+    {
+        for (k, over) in repo.acp_profiles {
+            let entry = merged.entry(k).or_default();
+            if over.model.is_some() {
+                entry.model = over.model;
+            }
+            if over.thinking.is_some() {
+                entry.thinking = over.thinking;
+            }
+        }
+    }
+    merged
+}
+
+/// Save or clear (`profile == None`) a per-harness ACP model/thinking profile in
+/// `<root>/.orbit/settings.json` (`repo_root = Some`) or `~/.config/orbit/settings.json` (`None`).
+pub fn save_acp_profile(
+    harness: &str,
+    profile: Option<AcpHarnessProfile>,
+    repo_root: Option<&Path>,
+) -> Result<PathBuf, OrbitError> {
+    if let Some(root) = repo_root {
+        let canonical = validate_canonical_root(root)?;
+        let path = canonical.join(".orbit").join("settings.json");
+        let mut settings = load_repo_settings(&canonical).unwrap_or_default();
+        match profile {
+            Some(p) if !p.is_empty() => {
+                settings.acp_profiles.insert(harness.to_string(), p);
+            }
+            _ => {
+                settings.acp_profiles.remove(harness);
+            }
+        }
+        write_atomic_json(&path, &settings)?;
+        return Ok(path);
+    }
+    let paths = OrbitGlobalPaths::resolve(None);
+    let mut settings = load_global_settings().unwrap_or_else(|| GlobalSettingsV5 {
+        schema_version: 1,
+        orbit_version: env!("CARGO_PKG_VERSION").to_string(),
+        harnesses: Vec::new(),
+        acp_harnesses: Vec::new(),
+        acp_profiles: BTreeMap::new(),
+        skills: Vec::new(),
+        enable_tui_popup: false,
+        enable_global_router: false,
+        enable_local_index: true,
+        updated_at: now_board_timestamp(),
+    });
+    match profile {
+        Some(p) if !p.is_empty() => {
+            settings.acp_profiles.insert(harness.to_string(), p);
+        }
+        _ => {
+            settings.acp_profiles.remove(harness);
+        }
+    }
     settings.updated_at = now_board_timestamp();
     write_atomic_json(&paths.settings_file, &settings)?;
     Ok(paths.settings_file)
@@ -466,14 +576,18 @@ pub fn install_global(req: InstallGlobalRequest) -> Result<InstallGlobalReport, 
     };
 
     // 5. Initialize ~/.config/orbit/{settings.json,repos.json,trust.json} without wiping existing trust/repos
-    let preserved_acp_harnesses = load_global_settings()
-        .map(|g| g.acp_harnesses)
+    let existing_global = load_global_settings();
+    let preserved_acp_harnesses = existing_global
+        .as_ref()
+        .map(|g| g.acp_harnesses.clone())
         .unwrap_or_default();
+    let preserved_acp_profiles = existing_global.map(|g| g.acp_profiles).unwrap_or_default();
     let settings = GlobalSettingsV5 {
         schema_version: 1,
         orbit_version: req.orbit_version.clone(),
         harnesses: harnesses.clone(),
         acp_harnesses: preserved_acp_harnesses,
+        acp_profiles: preserved_acp_profiles,
         skills: skills.clone(),
         enable_tui_popup: req.enable_tui_popup,
         enable_global_router: req.enable_global_router,
@@ -1050,6 +1164,7 @@ mod tests {
                 "+learn-from-target".to_string(),
             ],
             acp_harnesses: Vec::new(),
+            acp_profiles: BTreeMap::new(),
             autoload: true,
         };
         let eff = resolve_effective_skills(&global, &overrides);

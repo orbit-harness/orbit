@@ -261,6 +261,8 @@ fn v5_bind_and_unbind_executor_syncs_state_md_executors_field() {
             handle: Some("%3".to_string()),
             acp_session_id: None,
             cwd: None,
+            model: None,
+            thinking: None,
             host: None,
             pid: Some(std::process::id()),
             replace: false,

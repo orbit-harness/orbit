@@ -175,6 +175,8 @@ fn bind_seat_with_acp(
             handle,
             acp_session_id,
             cwd: None,
+            model: None,
+            thinking: None,
             host: host.map(str::to_string),
             pid: Some(std::process::id()),
             replace: false,

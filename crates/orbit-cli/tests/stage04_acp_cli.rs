@@ -165,7 +165,32 @@ for raw in sys.stdin:
             {{"sessionId": "sess_other", "cwd": "/tmp/other-workspace", "title": "Other", "updatedAt": "2025-01-01T00:00:00Z"}}
         ]}}}}
     elif method == "session/new":
-        resp = {{"jsonrpc": "2.0", "id": rid, "result": {{"sessionId": "sess_new_123"}}}}
+        resp = {{"jsonrpc": "2.0", "id": rid, "result": {{
+            "sessionId": "sess_new_123",
+            "configOptions": [
+                {{
+                    "id": "model",
+                    "category": "model",
+                    "type": "select",
+                    "currentValue": "mock-fast",
+                    "options": [
+                        {{"value": "mock-fast", "name": "Mock Fast"}},
+                        {{"value": "mock-pro", "name": "Mock Pro"}}
+                    ]
+                }},
+                {{
+                    "id": "thought_level",
+                    "category": "thought_level",
+                    "type": "select",
+                    "currentValue": "medium",
+                    "options": [
+                        {{"value": "low", "name": "Low"}},
+                        {{"value": "medium", "name": "Medium"}},
+                        {{"value": "high", "name": "High"}}
+                    ]
+                }}
+            ]
+        }}}}
     elif method == "session/load" or method == "session/resume":
         resp = {{"jsonrpc": "2.0", "id": rid, "result": {{"sessionId": req.get("params", {{}}).get("sessionId", "")}}}}
     elif method == "session/prompt":
@@ -661,4 +686,110 @@ fn acp_use_scopes_doctor_surfaces_stderr_and_session_alias() {
     );
     let cleared = success_json(&orbit_root(&area, &["acp", "use", "--local", "--clear"]));
     assert_eq!(cleared["acp_harnesses"], serde_json::json!([]));
+}
+
+#[test]
+fn acp_models_config_and_bind_model_thinking_round_trip() {
+    let area = TempArea::new("models_config");
+    let (script, _) = write_mock_acp(&area);
+    install_mock_override(&area, &script);
+
+    // 1. `orbit acp models --harness mock` lists live models & thinking levels.
+    let models_json = success_json(&orbit_root(
+        &area,
+        &["acp", "models", "--harness", "mock", "--format", "json"],
+    ));
+    assert_eq!(models_json["current_model"], "mock-fast");
+    assert_eq!(models_json["models"].as_array().unwrap().len(), 2);
+    assert_eq!(models_json["current_thinking"], "medium");
+    assert_eq!(models_json["thinking_levels"].as_array().unwrap().len(), 3);
+
+    // 2. `orbit acp config` saves global default, then `--local` overrides per-field, then `--clear`.
+    let g_cfg = success_json(&orbit_root(
+        &area,
+        &[
+            "acp",
+            "config",
+            "--harness",
+            "mock-acp",
+            "--model",
+            "mock-pro",
+            "--thinking",
+            "high",
+        ],
+    ));
+    assert_eq!(g_cfg["harness"], "mock");
+    assert_eq!(g_cfg["scope"], "global");
+    assert_eq!(g_cfg["effective"]["model"], "mock-pro");
+    assert_eq!(g_cfg["effective"]["thinking"], "high");
+
+    let l_cfg = success_json(&orbit_root(
+        &area,
+        &[
+            "acp",
+            "config",
+            "--harness",
+            "mock",
+            "--local",
+            "--thinking",
+            "low",
+        ],
+    ));
+    assert_eq!(l_cfg["scope"], "repo");
+    assert_eq!(l_cfg["effective"]["model"], "mock-pro");
+    assert_eq!(l_cfg["effective"]["thinking"], "low");
+
+    let text_models = orbit_root(
+        &area,
+        &["acp", "models", "--harness", "mock", "--format", "text"],
+    );
+    assert_exit(&text_models, 0);
+    let txt = String::from_utf8_lossy(&text_models.stdout);
+    assert!(txt.contains("orbit_default=mock-pro"), "{txt}");
+    assert!(txt.contains("orbit_default=low"), "{txt}");
+
+    // 3. `orbit bind --model --thinking` persists per-seat overrides.
+    success_json(&orbit_root(
+        &area,
+        &[
+            "init-task",
+            "--task",
+            "cfg_bind_task",
+            "--goal",
+            "Test bind model/thinking",
+            "--by",
+            "planner/p1",
+        ],
+    ));
+    let bound = success_json(&orbit_root(
+        &area,
+        &[
+            "bind",
+            "--task",
+            "cfg_bind_task",
+            "--role",
+            "executor",
+            "--session",
+            "executor/e1",
+            "--harness",
+            "mock",
+            "--transport",
+            "acp",
+            "--new-session",
+            "--model",
+            "mock-fast",
+            "--thinking",
+            "high",
+        ],
+    ));
+    assert_eq!(bound["model"], "mock-fast");
+    assert_eq!(bound["thinking"], "high");
+
+    // 4. Clear local override and verify effective falls back to global.
+    let cleared = success_json(&orbit_root(
+        &area,
+        &["acp", "config", "--harness", "mock", "--local", "--clear"],
+    ));
+    assert_eq!(cleared["effective"]["model"], "mock-pro");
+    assert_eq!(cleared["effective"]["thinking"], "high");
 }

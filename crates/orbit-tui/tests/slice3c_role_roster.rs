@@ -211,6 +211,8 @@ fn bind_seat(
             handle: None,
             acp_session_id: acp_session_id.map(str::to_string),
             cwd: None,
+            model: None,
+            thinking: None,
             host: host.map(str::to_string),
             pid: Some(pid),
             replace: false,

@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use orbit_core::OrbitError;
+use orbit_core::install::resolve_acp_profile;
 use orbit_core::storage::{JsonlDirStorage, OpenCardRequest, OpenMode, Storage};
 use orbit_core::v5::acp_catalog::resolve_acp_command;
 use orbit_core::v5::now_board_timestamp;
@@ -603,6 +604,35 @@ fn append_acp_run_log(root: &Path, task_id: &str, ticket_id: &str, line: &str) {
     }
 }
 
+async fn send_acp_config_rpc(
+    stdin: &mut tokio::process::ChildStdin,
+    reader: &mut BufReader<tokio::process::ChildStdout>,
+    req: &Value,
+    req_id: u64,
+    timeout: Duration,
+) -> Option<Value> {
+    stdin.write_all(format!("{req}\n").as_bytes()).await.ok()?;
+    stdin.flush().await.ok()?;
+    let deadline = tokio::time::Instant::now() + timeout;
+    let mut line = String::new();
+    while tokio::time::Instant::now() < deadline {
+        line.clear();
+        let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+        match tokio::time::timeout(rem, reader.read_line(&mut line)).await {
+            Ok(Ok(0)) => break,
+            Ok(Ok(_)) => {
+                if let Ok(val) = serde_json::from_str::<Value>(line.trim())
+                    && response_matches_id(&val, req_id)
+                {
+                    return Some(val);
+                }
+            }
+            _ => break,
+        }
+    }
+    None
+}
+
 enum PermissionResolution {
     Selected(String),
     HumanCancelled,
@@ -1042,6 +1072,155 @@ impl WakeTransport for AcpTransport {
                 &ctx.ticket.id,
                 &format!("[ATTACH] {attach_method} ok (replay_updates={replay_updates})"),
             );
+
+            // 2b. Apply configured ACP model / thinking overrides (seat -> repo -> global profile)
+            let profile = ctx
+                .session
+                .harness
+                .as_deref()
+                .map(|h| resolve_acp_profile(h, Some(&ctx.root)))
+                .unwrap_or_default();
+            let desired_model = ctx
+                .session
+                .model
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .or(profile.model);
+            let desired_thinking = ctx
+                .session
+                .thinking
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .or(profile.thinking);
+
+            if let Some(model_id) = desired_model.as_deref() {
+                let set_opt = json!({
+                    "jsonrpc": "2.0",
+                    "id": 20,
+                    "method": "session/set_config_option",
+                    "params": {
+                        "sessionId": acp_session_id,
+                        "configId": "model",
+                        "value": model_id
+                    }
+                });
+                let resp = send_acp_config_rpc(
+                    &mut stdin,
+                    &mut reader,
+                    &set_opt,
+                    20,
+                    Duration::from_secs(10),
+                )
+                .await;
+                let method_not_found = resp
+                    .as_ref()
+                    .and_then(|v| v.get("error"))
+                    .and_then(|e| e.get("code"))
+                    .and_then(Value::as_i64)
+                    == Some(-32601);
+                if method_not_found {
+                    let legacy_set = json!({
+                        "jsonrpc": "2.0",
+                        "id": 21,
+                        "method": "session/set_model",
+                        "params": {
+                            "sessionId": acp_session_id,
+                            "modelId": model_id
+                        }
+                    });
+                    match send_acp_config_rpc(
+                        &mut stdin,
+                        &mut reader,
+                        &legacy_set,
+                        21,
+                        Duration::from_secs(10),
+                    )
+                    .await
+                    {
+                        Some(v) if v.get("error").is_none() => {
+                            append_acp_run_log(
+                                &ctx.root,
+                                &ctx.task_id,
+                                &ctx.ticket.id,
+                                &format!("[CONFIG] model={model_id} ok (session/set_model)"),
+                            );
+                        }
+                        other => {
+                            append_acp_run_log(
+                                &ctx.root,
+                                &ctx.task_id,
+                                &ctx.ticket.id,
+                                &format!(
+                                    "[CONFIG] WARN model={model_id} fallback error: {other:?}"
+                                ),
+                            );
+                        }
+                    }
+                } else if let Some(v) = resp {
+                    if let Some(err) = v.get("error") {
+                        append_acp_run_log(
+                            &ctx.root,
+                            &ctx.task_id,
+                            &ctx.ticket.id,
+                            &format!("[CONFIG] WARN model={model_id} rejected: {err}"),
+                        );
+                    } else {
+                        append_acp_run_log(
+                            &ctx.root,
+                            &ctx.task_id,
+                            &ctx.ticket.id,
+                            &format!("[CONFIG] model={model_id} ok"),
+                        );
+                    }
+                }
+            }
+
+            if let Some(thinking_val) = desired_thinking.as_deref() {
+                let set_think = json!({
+                    "jsonrpc": "2.0",
+                    "id": 22,
+                    "method": "session/set_config_option",
+                    "params": {
+                        "sessionId": acp_session_id,
+                        "configId": "thought_level",
+                        "value": thinking_val
+                    }
+                });
+                match send_acp_config_rpc(
+                    &mut stdin,
+                    &mut reader,
+                    &set_think,
+                    22,
+                    Duration::from_secs(10),
+                )
+                .await
+                {
+                    Some(v) if v.get("error").is_none() => {
+                        append_acp_run_log(
+                            &ctx.root,
+                            &ctx.task_id,
+                            &ctx.ticket.id,
+                            &format!("[CONFIG] thought_level={thinking_val} ok"),
+                        );
+                    }
+                    Some(v) => {
+                        append_acp_run_log(
+                            &ctx.root,
+                            &ctx.task_id,
+                            &ctx.ticket.id,
+                            &format!(
+                                "[CONFIG] WARN thought_level={thinking_val} rejected: {}",
+                                v["error"]
+                            ),
+                        );
+                    }
+                    None => {}
+                }
+            }
 
             // 3. ACP v1 `session/prompt` with standard content blocks
             let prompt_req = json!({
@@ -1887,6 +2066,8 @@ mod tests {
                 handle: Some("cmd:agy acp --stdio".to_string()),
                 acp_session_id: Some("conv-123".to_string()),
                 cwd: None,
+                model: None,
+                thinking: None,
                 host: None,
                 pid: None,
                 liveness: orbit_core::v5::schema::LivenessState::Live,
