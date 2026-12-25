@@ -22,6 +22,10 @@ use orbit_core::v4::{
     CoordBridge, DecideRequest, HandoffRequest, ReleaseRequest, read_global_status,
     read_task_status,
 };
+use orbit_core::v5::acp_catalog::{
+    AcpHarnessSpec, find_acp_harness, find_executable_in_path, load_acp_catalog,
+    resolve_acp_command,
+};
 use orbit_core::v5::migrate::{MigrationOptions, migrate_v4_to_v5};
 use orbit_core::v5::now_board_timestamp;
 use orbit_core::v5::policy::{
@@ -29,12 +33,12 @@ use orbit_core::v5::policy::{
     untrust_root,
 };
 use orbit_core::v5::schema::{
-    CardOption, CardStatus, DecisionCardKind, DepEdge, DepKind, ExecutionMode, InboxMessage,
-    SliceOutcome, TaskMode, WorkState,
+    AcpPermissionPolicy, CardOption, CardStatus, DecisionCardKind, DepEdge, DepKind, ExecutionMode,
+    InboxMessage, SliceOutcome, TaskMode, WorkState,
 };
 use orbit_core::v5::sessions::{
     BindRoleRequest, TransportKind, UnbindRoleRequest, bind_role, increment_task_hop_count,
-    list_sessions, set_task_execution_policy, unbind_role,
+    list_sessions, set_task_acp_permission_policy, set_task_execution_policy, unbind_role,
 };
 use orbit_core::{OrbitError, guide, resolve_root};
 use serde_json::{Value, json};
@@ -55,7 +59,7 @@ struct Cli {
     root: Option<PathBuf>,
 
     /// Lock timeout in seconds (0..=30)
-    #[arg(long, global = true, default_value_t = 2.0)]
+    #[arg(long, default_value_t = 2.0)]
     timeout: f64,
 
     #[command(subcommand)]
@@ -275,6 +279,11 @@ enum Commands {
         #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
         format: OutputFormat,
     },
+    /// Inspect ACP (Agent Client Protocol v1) harnesses, probe adapters, and list sessions
+    Acp {
+        #[command(subcommand)]
+        action: AcpCommands,
+    },
     /// Manage the disposable local-SSD SQLite query cache (`~/.cache/orbit/index.sqlite`)
     Index {
         #[command(subcommand)]
@@ -303,8 +312,14 @@ enum Commands {
         #[arg(long)]
         handle: Option<String>,
         /// Bound ACP v1 `sessionId` for `session/load` or `session/resume` wake (never auto-spawns)
-        #[arg(long)]
+        #[arg(long, conflicts_with_all = ["latest", "new_session"])]
         acp_session: Option<String>,
+        /// ACP only: probe `session/list` for task workspace cwd and bind most recent session
+        #[arg(long, conflicts_with_all = ["acp_session", "new_session"])]
+        latest: bool,
+        /// ACP only: create a fresh session via `initialize` + `session/new` and bind it
+        #[arg(long, conflicts_with_all = ["acp_session", "latest"])]
+        new_session: bool,
         #[arg(long)]
         host: Option<String>,
         #[arg(long)]
@@ -337,7 +352,9 @@ enum Commands {
         #[arg(long)]
         by: String,
         #[arg(long)]
-        execution: String,
+        execution: Option<String>,
+        #[arg(long = "acp-permissions")]
+        acp_permissions: Option<String>,
         #[arg(long)]
         max_hops: Option<u32>,
         #[arg(long)]
@@ -346,6 +363,8 @@ enum Commands {
         confirm_wake: Option<bool>,
         #[arg(long)]
         reset_hops: bool,
+        #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
+        format: OutputFormat,
     },
     /// Manage explicit project trust (`~/.config/orbit/trust.json`) for always-on wake & hooks
     Trust {
@@ -687,6 +706,62 @@ enum DaemonCommands {
     },
     /// Stop a locally running orbitd daemon process cleanly
     Stop,
+}
+
+#[derive(Debug, Subcommand)]
+enum AcpCommands {
+    /// List all configured ACP harnesses from the merged catalog (embedded + overrides)
+    List {
+        #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
+        format: OutputFormat,
+    },
+    /// Live-probe one or all installed ACP adapters via JSON-RPC `initialize` (zero LLM spend)
+    Doctor {
+        #[arg(long)]
+        harness: Option<String>,
+        #[arg(long = "timeout", default_value_t = 5.0)]
+        probe_timeout: f64,
+        #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
+        format: OutputFormat,
+    },
+    /// List discoverable ACP sessions via `initialize` + `session/list`
+    Sessions {
+        #[arg(long)]
+        harness: String,
+        #[arg(long)]
+        cwd: Option<PathBuf>,
+        #[arg(long = "timeout", default_value_t = 5.0)]
+        probe_timeout: f64,
+        #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
+        format: OutputFormat,
+    },
+}
+
+#[derive(serde::Serialize)]
+struct AcpListEntry {
+    id: String,
+    harness: String,
+    name: String,
+    tier: u8,
+    kind: String,
+    official: bool,
+    protocol_version: u32,
+    bin: Option<String>,
+    args: Vec<String>,
+    npx_package: Option<String>,
+    npx_args: Vec<String>,
+    aliases: Vec<String>,
+    argv: Vec<String>,
+    resolved_command: Vec<String>,
+    command: Vec<String>,
+    source: String,
+    available: bool,
+    binary_available: bool,
+    bin_available: bool,
+    npx_available: bool,
+    npx_fallback: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
 }
 
 fn read_text_flag(
@@ -1518,6 +1593,10 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
             }
             Ok(if report.ok { 0 } else { 1 })
         }
+        Commands::Acp { action } => {
+            let root = resolve_root(cli.root.as_deref(), None)?;
+            handle_acp_command(&root, action)
+        }
         Commands::Index { action } => {
             let root = resolve_root(cli.root.as_deref(), None)?;
             handle_index_command(&root, action)?;
@@ -1547,12 +1626,24 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
             transport,
             handle,
             acp_session,
+            latest,
+            new_session,
             host,
             pid,
             replace,
         } => {
             let root = resolve_root(cli.root.as_deref(), None)?;
             let parsed_transport = TransportKind::parse_str(&transport)?;
+            if (latest || new_session) && parsed_transport != TransportKind::Acp {
+                return Err(OrbitError::invalid(
+                    "--latest and --new-session require --transport acp",
+                ));
+            }
+            let resolved_acp_session = if latest || new_session {
+                resolve_bind_acp_session(&root, &task, harness.as_deref(), latest, new_session)?
+            } else {
+                acp_session
+            };
             let record = bind_role(
                 &root,
                 BindRoleRequest {
@@ -1562,7 +1653,7 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                     harness,
                     transport: parsed_transport,
                     handle,
-                    acp_session_id: acp_session,
+                    acp_session_id: resolved_acp_session,
                     host,
                     pid,
                     replace,
@@ -1621,25 +1712,49 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
             task,
             by,
             execution,
+            acp_permissions,
             max_hops,
             restart_limit,
             confirm_wake,
             reset_hops,
+            format,
         } => {
             let root = resolve_root(cli.root.as_deref(), None)?;
-            let mode = ExecutionMode::parse_str(&execution)?;
-            let updated = set_task_execution_policy(
-                &root,
-                &task,
-                &by,
-                mode,
-                max_hops,
-                restart_limit,
-                confirm_wake,
-                reset_hops,
-                None,
-                cli.timeout,
-            )?;
+            if execution.is_none() && acp_permissions.is_none() {
+                return Err(OrbitError::invalid(
+                    "orbit mode requires --execution and/or --acp-permissions",
+                ));
+            }
+            let mut updated_opt = None;
+            if let Some(exec_raw) = execution {
+                let mode = ExecutionMode::parse_str(&exec_raw)?;
+                updated_opt = Some(set_task_execution_policy(
+                    &root,
+                    &task,
+                    &by,
+                    mode,
+                    max_hops,
+                    restart_limit,
+                    confirm_wake,
+                    reset_hops,
+                    None,
+                    cli.timeout,
+                )?);
+            }
+            if let Some(policy_raw) = acp_permissions {
+                let policy = AcpPermissionPolicy::parse_str(&policy_raw)?;
+                updated_opt = Some(set_task_acp_permission_policy(
+                    &root,
+                    &task,
+                    &by,
+                    policy,
+                    cli.timeout,
+                )?);
+            }
+            let updated = match updated_opt {
+                Some(u) => u,
+                None => JsonlDirStorage::open(&root, OpenMode::ReadOnly)?.get_task(&task)?,
+            };
             let mut warnings: Vec<String> = Vec::new();
             if updated.execution_mode == ExecutionMode::AlwaysOn {
                 #[cfg(feature = "daemon")]
@@ -1675,16 +1790,35 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                     }
                 }
             }
-            print_json(&json!({
-                "task": updated.task_id,
-                "execution_mode": updated.execution_mode.as_str(),
-                "max_hops": updated.max_hops,
-                "restart_limit": updated.restart_limit,
-                "confirm_wake": updated.confirm_wake,
-                "hop_count": updated.hop_count,
-                "revision": updated.board_revision,
-                "warnings": warnings,
-            }))?;
+            match format {
+                OutputFormat::Json => print_json(&json!({
+                    "task": updated.task_id,
+                    "execution_mode": updated.execution_mode.as_str(),
+                    "acp_permission_policy": updated.acp_permission_policy.as_str(),
+                    "acp_permissions": updated.acp_permission_policy.as_str(),
+                    "max_hops": updated.max_hops,
+                    "restart_limit": updated.restart_limit,
+                    "confirm_wake": updated.confirm_wake,
+                    "hop_count": updated.hop_count,
+                    "revision": updated.board_revision,
+                    "warnings": warnings,
+                }))?,
+                OutputFormat::Text => {
+                    println!(
+                        "Mode: task={} execution={} acp_permission_policy={} max_hops={} restart_limit={} confirm_wake={} hop_count={}",
+                        updated.task_id,
+                        updated.execution_mode.as_str(),
+                        updated.acp_permission_policy.as_str(),
+                        updated.max_hops,
+                        updated.restart_limit,
+                        updated.confirm_wake,
+                        updated.hop_count
+                    );
+                    for w in &warnings {
+                        println!("  WARN: {w}");
+                    }
+                }
+            }
             Ok(0)
         }
         Commands::Trust { action } => {
@@ -2105,6 +2239,357 @@ fn prompt_guided_install(
         enable_global_router,
         enable_local_index,
     })
+}
+
+#[cfg(feature = "daemon")]
+fn build_tokio_runtime() -> Result<tokio::runtime::Runtime, OrbitError> {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| OrbitError::invalid(format!("build tokio runtime: {e}")))
+}
+
+fn handle_acp_command(root: &std::path::Path, action: AcpCommands) -> Result<i32, OrbitError> {
+    match action {
+        AcpCommands::List { format } => {
+            let catalog = load_acp_catalog(Some(root));
+            let entries: Vec<AcpListEntry> = catalog
+                .into_iter()
+                .map(|spec| acp_list_entry(&spec, root))
+                .collect();
+            match format {
+                OutputFormat::Json => print_json(&entries)?,
+                OutputFormat::Text => {
+                    for e in &entries {
+                        let argv = if e.argv.is_empty() {
+                            "(unresolved)".to_string()
+                        } else {
+                            e.argv.join(" ")
+                        };
+                        println!(
+                            "tier={} {} ({}) proto={} available={} bin_available={} npx_available={} source={} argv={}",
+                            e.tier,
+                            e.id,
+                            e.name,
+                            e.protocol_version,
+                            e.available,
+                            e.binary_available,
+                            e.npx_available,
+                            e.source,
+                            argv
+                        );
+                    }
+                }
+            }
+            Ok(0)
+        }
+        AcpCommands::Doctor {
+            harness,
+            probe_timeout,
+            format,
+        } => handle_acp_doctor(root, harness, probe_timeout, format),
+        AcpCommands::Sessions {
+            harness,
+            cwd,
+            probe_timeout,
+            format,
+        } => handle_acp_sessions(root, &harness, cwd, probe_timeout, format),
+    }
+}
+
+fn acp_list_entry(spec: &AcpHarnessSpec, root: &std::path::Path) -> AcpListEntry {
+    let binary_available = spec
+        .bin
+        .as_deref()
+        .is_some_and(|bin| find_executable_in_path(bin).is_some());
+    let npx_available = spec.npx_package.is_some() && find_executable_in_path("npx").is_some();
+    match resolve_acp_command(Some(&spec.id), None, Some(root)) {
+        Ok(resolved) => AcpListEntry {
+            id: spec.id.clone(),
+            harness: spec.id.clone(),
+            name: spec.name.clone(),
+            tier: spec.tier,
+            kind: spec.kind.clone(),
+            official: spec.official,
+            protocol_version: spec.protocol_version,
+            bin: spec.bin.clone(),
+            args: spec.args.clone(),
+            npx_package: spec.npx_package.clone(),
+            npx_args: spec.npx_args.clone(),
+            aliases: spec.aliases.clone(),
+            argv: resolved.argv.clone(),
+            resolved_command: resolved.argv.clone(),
+            command: resolved.argv,
+            npx_fallback: resolved.source == "npx",
+            source: resolved.source,
+            available: resolved.available,
+            binary_available,
+            bin_available: binary_available,
+            npx_available,
+            error: None,
+        },
+        Err(err) => AcpListEntry {
+            id: spec.id.clone(),
+            harness: spec.id.clone(),
+            name: spec.name.clone(),
+            tier: spec.tier,
+            kind: spec.kind.clone(),
+            official: spec.official,
+            protocol_version: spec.protocol_version,
+            bin: spec.bin.clone(),
+            args: spec.args.clone(),
+            npx_package: spec.npx_package.clone(),
+            npx_args: spec.npx_args.clone(),
+            aliases: spec.aliases.clone(),
+            argv: Vec::new(),
+            resolved_command: Vec::new(),
+            command: Vec::new(),
+            source: "error".to_string(),
+            available: false,
+            binary_available,
+            bin_available: binary_available,
+            npx_available,
+            npx_fallback: false,
+            error: Some(err),
+        },
+    }
+}
+
+fn resolve_harness_command(
+    root: &std::path::Path,
+    harness: &str,
+) -> Result<(AcpHarnessSpec, Vec<String>), OrbitError> {
+    let spec = find_acp_harness(harness, Some(root)).ok_or_else(|| {
+        OrbitError::invalid(format!(
+            "unknown ACP harness '{harness}'; run `orbit acp list` to see configured harnesses"
+        ))
+    })?;
+    let resolved =
+        resolve_acp_command(Some(&spec.id), None, Some(root)).map_err(OrbitError::invalid)?;
+    if !resolved.available {
+        return Err(OrbitError::invalid(format!(
+            "ACP adapter for harness '{}' is not installed: {} (run `orbit acp list`)",
+            spec.id,
+            resolved.argv.join(" ")
+        )));
+    }
+    Ok((spec, resolved.argv))
+}
+
+#[cfg(feature = "daemon")]
+fn handle_acp_doctor(
+    root: &std::path::Path,
+    harness: Option<String>,
+    timeout_secs: f64,
+    format: OutputFormat,
+) -> Result<i32, OrbitError> {
+    let rt = build_tokio_runtime()?;
+    if let Some(harness) = harness {
+        let (spec, argv) = resolve_harness_command(root, &harness)?;
+        let report = rt.block_on(orbitd::probe_acp_adapter(
+            &spec.id,
+            &argv,
+            root,
+            timeout_secs,
+        ));
+        match format {
+            OutputFormat::Json => print_json(&report)?,
+            OutputFormat::Text => print_acp_probe_text(&report),
+        }
+        return Ok(if report.ok { 0 } else { 1 });
+    }
+
+    let catalog = load_acp_catalog(Some(root));
+    let mut reports = Vec::new();
+    for spec in catalog {
+        let Ok(resolved) = resolve_acp_command(Some(&spec.id), None, Some(root)) else {
+            continue;
+        };
+        if !resolved.available {
+            continue;
+        }
+        let report = rt.block_on(orbitd::probe_acp_adapter(
+            &spec.id,
+            &resolved.argv,
+            root,
+            timeout_secs,
+        ));
+        reports.push(report);
+    }
+    match format {
+        OutputFormat::Json => print_json(&reports)?,
+        OutputFormat::Text => {
+            if reports.is_empty() {
+                println!("(no installed ACP adapters found on PATH)");
+            } else {
+                for report in &reports {
+                    print_acp_probe_text(report);
+                }
+            }
+        }
+    }
+    Ok(if reports.iter().all(|r| r.ok) { 0 } else { 1 })
+}
+
+#[cfg(feature = "daemon")]
+fn print_acp_probe_text(report: &orbitd::AcpProbeReport) {
+    println!(
+        "ACP doctor: ok={} harness={} protocolVersion={} agentInfo={} {}",
+        report.ok,
+        report.harness,
+        report
+            .protocol_version
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| "-".to_string()),
+        report.agent_name.as_deref().unwrap_or("-"),
+        report.agent_version.as_deref().unwrap_or("-")
+    );
+    println!(
+        "  loadSession={} session/resume={} session/list={} session/fork={} authMethods={}",
+        report.load_session,
+        report.session_resume,
+        report.session_list,
+        report.session_fork,
+        report
+            .auth_methods
+            .iter()
+            .map(|m| m.id.as_str())
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    if let Some(err) = report.error.as_deref() {
+        println!("  error: {err}");
+    }
+}
+
+#[cfg(feature = "daemon")]
+fn handle_acp_sessions(
+    root: &std::path::Path,
+    harness: &str,
+    cwd: Option<PathBuf>,
+    timeout_secs: f64,
+    format: OutputFormat,
+) -> Result<i32, OrbitError> {
+    let (_, argv) = resolve_harness_command(root, harness)?;
+    let cwd_path = match cwd {
+        Some(path) => {
+            if path.is_absolute() {
+                path
+            } else {
+                root.join(path)
+            }
+        }
+        None => root.to_path_buf(),
+    };
+    let rt = build_tokio_runtime()?;
+    let sessions = rt.block_on(orbitd::list_acp_sessions(&argv, &cwd_path, timeout_secs))?;
+    match format {
+        OutputFormat::Json => print_json(&sessions)?,
+        OutputFormat::Text => {
+            if sessions.is_empty() {
+                println!("(no ACP sessions discovered)");
+            } else {
+                for s in &sessions {
+                    println!(
+                        "sessionId={} title={} updatedAt={} cwd={}",
+                        s.session_id,
+                        s.title.as_deref().unwrap_or("-"),
+                        s.updated_at.as_deref().unwrap_or("-"),
+                        s.cwd.as_deref().unwrap_or("-")
+                    );
+                }
+            }
+        }
+    }
+    Ok(0)
+}
+
+#[cfg(not(feature = "daemon"))]
+fn handle_acp_doctor(
+    _root: &std::path::Path,
+    _harness: Option<String>,
+    _timeout_secs: f64,
+    _format: OutputFormat,
+) -> Result<i32, OrbitError> {
+    Err(OrbitError::invalid(
+        "orbit-cli was compiled without the `daemon` feature; rebuild with `--features daemon`",
+    ))
+}
+
+#[cfg(not(feature = "daemon"))]
+fn handle_acp_sessions(
+    _root: &std::path::Path,
+    _harness: &str,
+    _cwd: Option<PathBuf>,
+    _timeout_secs: f64,
+    _format: OutputFormat,
+) -> Result<i32, OrbitError> {
+    Err(OrbitError::invalid(
+        "orbit-cli was compiled without the `daemon` feature; rebuild with `--features daemon`",
+    ))
+}
+
+fn acp_cwd_matches(session_cwd: Option<&str>, target: &std::path::Path) -> bool {
+    let Some(raw) = session_cwd else {
+        return true;
+    };
+    let p = PathBuf::from(raw);
+    let canon = fs::canonicalize(&p).unwrap_or(p);
+    let target_canon = fs::canonicalize(target).unwrap_or_else(|_| target.to_path_buf());
+    canon == target_canon
+}
+
+fn resolve_bind_acp_session(
+    root: &std::path::Path,
+    task: &str,
+    harness: Option<&str>,
+    latest: bool,
+    new_session: bool,
+) -> Result<Option<String>, OrbitError> {
+    let harness = harness
+        .map(str::trim)
+        .filter(|h| !h.is_empty())
+        .ok_or_else(|| {
+            OrbitError::invalid(
+                "--latest/--new-session with --transport acp requires --harness <h>",
+            )
+        })?;
+    let (spec, argv) = resolve_harness_command(root, harness)?;
+    let ro = JsonlDirStorage::open(root, OpenMode::ReadOnly)?;
+    let state = ro.get_task(task)?;
+    let ws = orbit_core::v4::resolve_workspace(root, &state.workspace);
+    let cwd = PathBuf::from(ws.path);
+    #[cfg(feature = "daemon")]
+    {
+        let rt = build_tokio_runtime()?;
+        if latest {
+            let sessions = rt.block_on(orbitd::list_acp_sessions(&argv, &cwd, 10.0))?;
+            let chosen = sessions
+                .iter()
+                .find(|s| acp_cwd_matches(s.cwd.as_deref(), &cwd))
+                .or_else(|| sessions.first())
+                .ok_or_else(|| {
+                    OrbitError::invalid(format!(
+                        "no ACP sessions found for harness '{}' and cwd {}",
+                        spec.id,
+                        cwd.display()
+                    ))
+                })?;
+            return Ok(Some(chosen.session_id.clone()));
+        }
+        if new_session {
+            let id = rt.block_on(orbitd::create_acp_session(&argv, &cwd, 10.0))?;
+            return Ok(Some(id));
+        }
+        Ok(None)
+    }
+    #[cfg(not(feature = "daemon"))]
+    {
+        let _ = (argv, cwd, spec, latest, new_session);
+        Err(OrbitError::invalid(
+            "orbit-cli was compiled without the `daemon` feature; rebuild with `--features daemon`",
+        ))
+    }
 }
 
 #[cfg(feature = "daemon")]
