@@ -10,7 +10,7 @@ All official channels verify `SHA256SUMS` before replacing the binary.
 
     ```bash
     # Recommended (explicit release tag, avoids shared-IP API limits):
-    curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.1
+    curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.2
 
     # Or auto-resolve the latest release:
     curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh

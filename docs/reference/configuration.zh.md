@@ -34,7 +34,7 @@ Orbit 将配置清晰划分为三层：**用户全局配置**（`~/.config/orbit
 ```json
 {
   "schema_version": 1,
-  "orbit_version": "0.3.1",
+  "orbit_version": "0.3.2",
   "language": "zh",
   "harnesses": ["antigravity", "pi"],
   "acp_harnesses": ["antigravity", "pi"],

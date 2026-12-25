@@ -10,7 +10,7 @@ Orbit 以单一 Rust 二进制（`orbit`）交付，内置 CLI、原生 4 标签
 
     ```bash
     # 推荐（显式指定版本标签，避免云主机共享 IP 触发 GitHub API 限流）：
-    curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.1
+    curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.2
 
     # 或自动获取最新正式版：
     curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh

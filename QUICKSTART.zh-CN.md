@@ -2,7 +2,7 @@
 
 [English](QUICKSTART.md) | [简体中文](QUICKSTART.zh-CN.md) | [README](README.zh-CN.md) | [安装手册](INSTALL.md) | [TUI 指南](docs/guides/tui.md) | [ACP Always-On](docs/guides/acp-always-on.md) | [实战示例](examples/README.md)
 
-5 分钟跑通 **Orbit v0.3.1**——单二进制 CLI、原生 4 标签 `orbit tui` 终端驾驶舱、分档模型协同，以及可选的 ACP `always-on` 自动唤醒。
+5 分钟跑通 **Orbit v0.3.2**——单二进制 CLI、原生 4 标签 `orbit tui` 终端驾驶舱、分档模型协同，以及可选的 ACP `always-on` 自动唤醒。
 
 ---
 
@@ -10,7 +10,7 @@
 
 ```bash
 # 1. 安装单二进制 orbit CLI（macOS / Linux，自动校验 SHA256SUMS）：
-curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.1
+curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.2
 # 或：brew install orbit-harness/tap/orbit   |   cargo binstall orbit-cli
 
 # 2. 运行交互式中英文安装向导（语言选择 -> 档位/多选技能 -> 自动探测 Harness -> UI 模式）：

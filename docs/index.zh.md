@@ -13,7 +13,7 @@
 下载并校验 SHA-256 后，将 `orbit`（内置原生 `orbit tui`）安装到 `~/.local/bin/orbit`。
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.1
+curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.2
 ```
 
 *你应该看到：* `Installed orbit (..., sha256=...) -> ~/.local/bin/orbit`
@@ -26,7 +26,7 @@ curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/in
 orbit install --global
 ```
 
-*你应该看到：* `✓ Orbit 全局安装完成（v0.3.1）` 以及简明快速上手提示。
+*你应该看到：* `✓ Orbit 全局安装完成（v0.3.2）` 以及简明快速上手提示。
 
 ### 3. 初始化当前工作区
 

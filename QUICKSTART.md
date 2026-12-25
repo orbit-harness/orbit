@@ -2,7 +2,7 @@
 
 [English](QUICKSTART.md) | [简体中文](QUICKSTART.zh-CN.md) | [README](README.md) | [Install](INSTALL.md) | [TUI Guide](docs/guides/tui.md) | [ACP Always-On](docs/guides/acp-always-on.md) | [Worked Examples](examples/README.md)
 
-A 5-minute walkthrough to go from zero to running **Orbit v0.3.1** — single-binary CLI, native 4-tab `orbit tui`, model-tiered Cowork, and optional ACP `always-on` wake-ups.
+A 5-minute walkthrough to go from zero to running **Orbit v0.3.2** — single-binary CLI, native 4-tab `orbit tui`, model-tiered Cowork, and optional ACP `always-on` wake-ups.
 
 ---
 
@@ -10,7 +10,7 @@ A 5-minute walkthrough to go from zero to running **Orbit v0.3.1** — single-bi
 
 ```bash
 # 1. Install the SHA256SUMS-verified single binary (macOS / Linux):
-curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.1
+curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.2
 # Or: brew install orbit-harness/tap/orbit   |   cargo binstall orbit-cli
 
 # 2. Run the guided EN/ZH interactive installer (Language -> Profile/Skills -> Harnesses -> UI):

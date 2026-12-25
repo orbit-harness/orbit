@@ -34,13 +34,13 @@
 
 ```bash
 # 1. 下载并校验 SHA-256，将 orbit 安装到 ~/.local/bin/orbit
-curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.1
+curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.2
 
 # 2. 运行交互式向导（选择中文/英文、技能档位、Harness 与 TUI）
 orbit install --global
 ```
 
-*你应该看到：* `✓ Orbit 全局安装完成（v0.3.1）`，并列出已安装的 Harness 和技能。
+*你应该看到：* `✓ Orbit 全局安装完成（v0.3.2）`，并列出已安装的 Harness 和技能。
 
 按你使用的 Harness 重载技能，使 `/task` 命令生效：
 

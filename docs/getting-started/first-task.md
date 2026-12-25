@@ -34,13 +34,13 @@ Run the two one-time global install commands:
 
 ```bash
 # 1. Install the SHA-256 verified binary to ~/.local/bin/orbit
-curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.1
+curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.2
 
 # 2. Run the guided setup wizard (choose language, profile, harnesses, TUI)
 orbit install --global
 ```
 
-*What you should see:* `✓ Orbit global install complete (v0.3.1)` with your installed harnesses and skills.
+*What you should see:* `✓ Orbit global install complete (v0.3.2)` with your installed harnesses and skills.
 
 Now reload skills/prompts in your harness so `/task` is available:
 

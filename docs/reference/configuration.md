@@ -34,7 +34,7 @@ Override the directory location with `ORBIT_CONFIG_DIR` (or `ORBIT_HOME` to relo
 ```json
 {
   "schema_version": 1,
-  "orbit_version": "0.3.1",
+  "orbit_version": "0.3.2",
   "language": "en",
   "harnesses": ["antigravity", "pi"],
   "acp_harnesses": ["antigravity", "pi"],

@@ -13,7 +13,7 @@ Run these 5 commands to create your first task and see it live in `orbit tui` �
 Downloads the SHA-256 verified single binary (`orbit` + native `orbit tui`) into `~/.local/bin/orbit`.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.1
+curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.2
 ```
 
 *What you should see:* `Installed orbit (..., sha256=...) -> ~/.local/bin/orbit`
@@ -26,7 +26,7 @@ Launches the interactive setup wizard (language, skill profile, detected harness
 orbit install --global
 ```
 
-*What you should see:* `✓ Orbit global install complete (v0.3.1)` followed by a short quick-start summary.
+*What you should see:* `✓ Orbit global install complete (v0.3.2)` followed by a short quick-start summary.
 
 ### 3. Initialize a workspace
 

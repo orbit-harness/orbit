@@ -4,6 +4,20 @@ All notable changes to Orbit are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and releases adhere to Semantic Versioning. `orbit update` reads this file to display only the entries between your installed version and the target release.
 
+## [0.3.2] - 2026-12-26
+
+First-run CLI onboarding polish, resilient installer resolution, and bilingual MkDocs documentation site:
+
+### Added
+- **Friendly Bare `orbit` Overview:** Running `orbit` with no subcommand prints a concise EN/ZH getting-started card outside Orbit workspaces and a live workspace summary (root, active tasks, `orbitd` status, config paths) inside initialized repos, instead of dumping Clap's full 29-command usage list (`orbit --help` remains unchanged).
+- **Human-Readable TTY Default & Quick-Start Guides for `install` / `init`:** `orbit install --global` and `orbit init` now default to clean human-readable text output on interactive terminals (preserving JSON default when piped or `--format json`), printing a concise summary, config file paths, `$PATH` reminder if needed, and a bilingual EN/ZH next-steps card.
+- **Bilingual MkDocs Handbook & CI Enforcement (`https://orbit-harness.github.io/orbit/`):** Published a `mkdocs-material` + `mkdocs-static-i18n` docs site (English default + top-bar `简体中文` switcher) featuring a 5-step completable onboarding path, annotated TUI SVGs (`Board`, `Live`, `Files`, `Diff`), 3-page Getting Started (`First Task → Install Details → Cowork`), configuration files reference (`docs/reference/configuration.md`), and strict `mkdocs build --strict` CI validation.
+
+### Fixed
+- **Clearer Uninitialized Workspace Error (`orbit-core`):** Running `orbit init-task` in an empty non-Git directory now explicitly advises `run 'orbit init' in this directory first or pass --root <path>`.
+- **Rate-Limit-Free `scripts/install.sh` Latest Tag Resolution:** Resolves `VERSION=latest` via the GitHub `/releases/latest` HTTP redirect before falling back to the REST API, avoiding shared cloud-IP API rate limits, and prints a `$PATH` hint when `$PREFIX` is not on `PATH`.
+- **Future-Proof Update Test Fixture (`orbit-cli`):** Replaced hardcoded `"0.3.1"`/`"0.3.2"` synthetic versions in `slice4a_install_init_update` (`scenario_05`) with `"99.0.1"`/`"99.0.2"` so future SemVer bumps never collide with `CARGO_PKG_VERSION`.
+
 ## [0.3.1] - 2026-12-25
 
 Major TUI, ACP-first `always-on`, live transcript streaming, and guided-install release following `v0.3.0`:

@@ -963,7 +963,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "orbit-cli"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "chrono",
  "clap",
@@ -979,7 +979,7 @@ dependencies = [
 
 [[package]]
 name = "orbit-core"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "chrono",
  "serde",
@@ -990,7 +990,7 @@ dependencies = [
 
 [[package]]
 name = "orbit-index"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "orbit-core",
  "rusqlite",
@@ -1001,7 +1001,7 @@ dependencies = [
 
 [[package]]
 name = "orbit-tui"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "base64 0.22.1",
  "ignore",
@@ -1018,7 +1018,7 @@ dependencies = [
 
 [[package]]
 name = "orbitd"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "chrono",
  "orbit-core",

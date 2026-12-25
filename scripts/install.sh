@@ -164,7 +164,7 @@ else
         | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1 || true)"
     fi
     if [ -z "$VERSION" ]; then
-      echo "error: could not resolve latest release tag for ${REPO}; pass --version <tag> (e.g. --version v0.3.1)" >&2
+      echo "error: could not resolve latest release tag for ${REPO}; pass --version <tag> (e.g. --version v0.3.2)" >&2
       exit 2
     fi
   fi
