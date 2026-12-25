@@ -4,3 +4,4 @@ scratch/
 .pi/
 __pycache__/
 /target
+/site

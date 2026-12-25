@@ -1,10 +1,10 @@
 # Orbit
 
-[English](README.md) | [简体中文](README.zh-CN.md) | [快速上手](QUICKSTART.zh-CN.md) | [安装手册](INSTALL.md) | [扩展协议](orbit/PROTOCOL.md) | [实战示例](examples/README.md) | [演进路线图](docs/rfcs/0002-orbit-v03-architecture-and-roadmap.md) | [更新日志](CHANGELOG.md) | [贡献指南](CONTRIBUTING.md) | [安全说明](SECURITY.md)
+[English](README.md) | [简体中文](README.zh-CN.md) | [文档站点](https://orbit-harness.github.io/orbit/) | [快速上手](QUICKSTART.zh-CN.md) | [安装手册](INSTALL.md) | [TUI 指南](docs/guides/tui.md) | [ACP Always-On](docs/guides/acp-always-on.md) | [技能集](skills/README.md) | [实战示例](examples/README.md) | [更新日志](CHANGELOG.md) | [贡献指南](CONTRIBUTING.md) | [安全说明](SECURITY.md)
 
 **Keep agents in orbit around a single shared board — 让多个 Agent 围绕同一块共享任务板轻量协同。**
 
-一套面向编码任务、轻量且低成本的多 Agent 与人机协同工作流，打通 **Pi、Antigravity、Codex CLI、Claude Code** 之间的跨 Harness 协作。围绕**面向分层模型的分层规则**设计——以极低上下文按需加载，让高推理 Planner 与低成本 Executor 围绕纯 Markdown 状态库安全接力；以模块化本地资产与零守护进程标准库 CLI 交付，而**不是**另一套重型 Agent 运行时。
+一套面向编码任务、本地优先的多 Agent 与人机协同工作流，打通 **Antigravity、Pi、Codex CLI、Claude Code 及 10+ ACP v1 Harness** 之间的跨工具协作。围绕**面向分层模型的分层规则**设计——以极低上下文按需加载，让高推理 Planner 与低成本 Executor 围绕纯 Markdown 状态库安全接力；以单二进制 Rust CLI（`orbit`，内置 4 标签原生 `orbit tui` 与可选 ACP 唤醒守护进程 `orbitd`）、模块化技能集及可选零依赖 Python 兜底（`coord.py`）交付。
 
 ![Orbit 架构概览](assets/orbit-arch.jpg)
 
@@ -12,37 +12,53 @@
 
 **厂商让单个技术栈里的 Agent 更聪明；Orbit 让不同 Agent 与人类围绕同一块可审计任务板协同。**
 
-编码 Agent 已经自带 subagent、goal 与 swarm，但这些循环通常被困在单一产品与单一不透明线程里。Orbit 是一层轻量的文件式协作层：一块共享任务板、由人类绑定的角色会话、分档模型的怀疑式验证、显式交接与人类决策点，可跨越 Pi、Codex、Antigravity、Claude Code 以及你明天接入的任何工具。它不想成为更聪明的 Agent 运行时或另一个 IDE；当多个 Agent——或人类——必须共同负责同一份工作时，它让协作始终清晰、可移植，并保持低上下文成本。
+编码 Agent 已经自带 subagent、goal 与 swarm，但这些循环通常被困在单一产品与单一不透明线程里。Orbit 是一层轻量的文件式协作层：一块共享任务板、由人类绑定的角色会话、分档模型的怀疑式验证、显式交接与人类决策点，可跨越 Antigravity、Pi、Codex、Claude Code 以及任何支持 ACP v1 的工具。当多个 Agent——或人类——必须共同负责同一份工作时，它让协作始终清晰、可移植，并保持低上下文成本。
 
 ### 何时选用原生 Subagent，何时选用 Orbit
 
 | 场景 | 更适合的选择 |
 |---|---|
 | 只在一个编码 Agent 内做快速拆分，不需要跨厂商交接，也不太在意“谁在何时决定了什么” | **原生 Subagent / Goal / Swarm** |
-| 不同 Agent、Harness 或人类需要共享同一份可审计任务真相、显式交接、人工关卡与低上下文角色隔离 | **Orbit**（工作区本地 `.orbit/` 任务板 + `coord.py`） |
+| 不同 Agent、Harness 或人类需要共享同一份可审计任务真相、显式交接、人工关卡与低上下文角色隔离 | **Orbit**（`orbit` CLI + `.orbit/` 共享任务板） |
+
+## 快速安装（v0.3.1）
+
+安装单二进制 `orbit` CLI（内置原生 `orbit tui`、可选 `orbitd`、全部嵌入技能与模板，所有渠道均校验 `SHA256SUMS`）：
+
+```bash
+# macOS / Linux（SHA256SUMS 校验）：
+curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh
+# Windows PowerShell：irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
+# Homebrew / cargo-binstall / 极简无头源码编译：
+brew install orbit-harness/tap/orbit
+cargo binstall orbit-cli                                 # 极简 CLI：cargo install --path crates/orbit-cli --no-default-features
+
+# 交互式中英文向导（语言选择 -> 配置档/多选技能 -> Harness 自动探测 -> UI 模式）：
+orbit install --global                                   # 无人值守：orbit install --global --yes --profile full
+orbit init                                               # 1 秒初始化任意仓库（加 --vendor 附带独立 coord.py）
+orbit tui                                                # 原生 4 标签终端驾驶舱（从旧版迁移：orbit-ui --uninstall）
+```
+
+> **安全边界说明：** `orbit init` 默认绝不开启自动执行；`always-on` ACP 唤醒与 `.orbit/hooks/*` 必须经 `~/.config/orbit/trust.json` 显式授权（`orbit trust add`）。该机制属于**输入加载与授权边界，而非 OS 内核沙箱**（详见 [SECURITY.md](SECURITY.md) 或运行 `orbit guide trust`）。
 
 ## 模块化架构 — 按需选用，轻装上阵
 
-Orbit 在单一仓库内解耦为三个独立模块，通过清晰、版本化的核心协议（[orbit/PROTOCOL.md](orbit/PROTOCOL.md)）衔接：
+Orbit 在单一仓库内解耦为清晰模块，通过版本化协议（[orbit/PROTOCOL.md](orbit/PROTOCOL.md)）衔接：
 
 | 模块 | 定位 | 包含内容 | 文档入口 |
 |---|---|---|---|
-| **[`orbit/`](orbit/README.md)** *（核心）* | 共享任务板工作流内核 | `≤110` 词极简路由（`AGENTS.md`）、`WORKFLOW.md`、模板（`ORBIT.md` + `.orbit/`）、零依赖 `coord.py` + `coord_lib/`、Harness 适配器 `adapters/`（`harnesses.json` + `/task`） | [orbit/README.md](orbit/README.md) · [orbit/INSTALL.md](orbit/INSTALL.md) |
-| **[`skills/`](skills/README.md)** *（按需插件）* | 可选显式技能集 | `manifest.json` + 独立技能：**核心生命周期**（`fork-task`、`task-cleaner`、`update-orbit`）与**独立/增强技能**（`learn-from-target`、`dream-reflect`） | [skills/README.md](skills/README.md) |
-| **[`ui/`](ui/README.md)** *（无状态 UI 插件）* | 可选终端/可视化面板 | 内置 Rust 原生 `orbit tui`；旧版 **[`ui/orbit-ui/`](ui/orbit-ui/README.md)**（Neovim 驾驶舱，v0.3 标记弃用、v0.4 移除）在 `v0.3.x` 期间保持可用并受 CI 测试 | [ui/README.md](ui/README.md) · [ui/orbit-ui/README.md](ui/orbit-ui/README.md) |
+| **`orbit` CLI + [`orbit/`](orbit/README.md)** *（核心）* | 共享任务板内核 | `≤110` 词极简路由（`AGENTS.md`）、`WORKFLOW.md`、模板、Rust `orbit` + `orbitd`（可选 ACP 唤醒）、独立 `coord.py` 兜底与 Harness 适配器 | [orbit/README.md](orbit/README.md) · [orbit/INSTALL.md](orbit/INSTALL.md) |
+| **[`skills/`](skills/README.md)** *（按需插件）* | 7 个显式技能 | **核心生命周期：** `bind-role`、`fork-task`、`task-cleaner`、`update-orbit`<br>**独立 / 增强：** `learn-from-target`、`dream-reflect`、`report-issue` | [skills/README.md](skills/README.md) · [技能指南](docs/guides/skills.md) |
+| **原生 `orbit tui` 与 [`ui/`](ui/README.md)** *（驾驶舱）* | 人类可视化控制面 | 内置 Ratatui TUI（`看板`、`实时` ACP 流体、`文件`、6 层 `差异`、多主题、鼠标、`--ascii`、中英文界面）；旧版 Neovim [`ui/orbit-ui/`](ui/orbit-ui/README.md) 已于 v0.3 弃用、v0.4 移除 | [ui/README.md](ui/README.md) · [TUI 指南](docs/guides/tui.md) |
 
-**常见安装组合（Profiles）：**
-- **极简核心（Core only）：** 仅装 `orbit/` + 对应 Harness 适配器，零额外技能与 UI 负担。
-- **核心 + 自选技能：** 只安装需要的技能；`coord.py install-diff` 仅追踪已选技能（`.orbit/install-manifest.json`），绝不催装未选插件。
-- **仅装独立技能：** 例如直接拷贝 `skills/learn-from-target/`，无需引入 `.orbit/`。
-- **+ UI 插件：** 用户级安装 `ui/orbit-ui/`（`~/.local/bin/orbit-ui`），对接入项目零侵入。
+**常见安装档位（Profiles）：** `Full` *（推荐：CLI + 原生 `orbit tui` + 全部 7 个技能）* · `Core` *（CLI + 核心生命周期技能）* · `Minimal` *（仅 CLI 与路由）* · `Custom` *（交互向导多选技能）*。
 
 ## 核心特性
 
-- **以任务为中心的聚合目录：** 每个任务收拢在 `.orbit/tasks/<id>/`（人类总览 `README.md`、实时状态板 `state.md`、可选 `stages/`、`assets/`、`runs/`），跨任务 GPU/端口/工作区互斥锁与可复用评测基线统一位于 `.orbit/shared/`。
-- **分档模型协同（Cowork 默认）与 Solo 模式：** 用高推理 **Planner** 负责方案设计、核心代码与独立代码/原始结果复核，用更快、低成本 **Executor** 跑边界清晰的子任务与测试循环（可选 **Reviewer**）；小任务直接切 **Solo** 单会话端到端推进。
-- **跨 Harness、零守护进程协调（`coord.py`）：** 在 Pi、Antigravity、Codex CLI、Claude Code 间共享同一份纯 Markdown 状态库，支持 `flock` 锁、CAS `--expected` 校验、`--pid`/`--ttl` 过期提示、无损压缩及 `v3 (.coworkers/) → v4 (.orbit/)` 平滑迁移。
-- **无缝断点续做与跨工具接力：** 换窗口、换模型或换 Harness 时，执行 `/task <id> <role|solo>` 即可秒接当前状态，无需重复交代历史。
+- **原生 4 标签终端驾驶舱（`orbit tui`）：** `1 看板`（实时任务/阶段/角色席位与决策卡）、`2 实时`（ACP 实时执行流、`Single`/`Merged` 双视图、`v` 切换思考过程、行内 `[PERM]` `a/y/n` 审批）、`3 文件`（折叠 Git 文件树 + Markdown 渲染）、`4 差异`（并排 diff + 6 层视图切换），内置 `terminal`/`gray`/`dark`/`light` 主题、鼠标交互、`--ascii` 降级与中英文界面。
+- **ACP 优先的 Always-On 自动唤醒（`orbit acp` + `orbitd`）：** 覆盖 14 个 ACP v1 Harness（`antigravity`、`claude-code`、`codex`、`gemini`、`opencode`、`copilot`、`cursor`、`goose`、`kimi-code`、`pi` 等），支持 `orbit acp models` 发现模型/思考档位，以及 `workspace_auto` / `supervised` 权限桥接与 `max_hops` 防循环熔断。
+- **分档模型协同（Cowork 默认）与 Solo 模式：** 用高推理 **Planner** 负责方案设计、核心代码与独立代码/原始结果复核，用更快、低成本 **Executor** 跑边界清晰的子任务与测试循环（可选 **Reviewer**）；小任务直接切 **Solo** 单会话推进。
+- **以任务为中心的本地存储：** 每个任务收拢在 `.orbit/tasks/<id>/`（`state.md`、`README.md`、`stages/`、`assets/`、`runs/`），GPU/端口/工作区互斥锁位于 `.orbit/shared/`，支持跨工具 `/task <id> <role|solo>` 秒级断点续做。
 
 ## 设计理念
 
@@ -64,63 +80,44 @@ Orbit 在单一仓库内解耦为三个独立模块，通过清晰、版本化�
 
 ## 支持的编码 Harness
 
-所有 Harness 共享同一套 `ORBIT.md` + `.orbit/` 目录，详见 [INSTALL.md](INSTALL.md) 与 [orbit/adapters/](orbit/adapters/README.md)：
+所有 Harness 共享同一套 `ORBIT.md` + `.orbit/` 目录，详见 [INSTALL.md](INSTALL.md)、[orbit/adapters/](orbit/adapters/README.md) 与 [ACP Always-On 指南](docs/guides/acp-always-on.md)：
 
-| Harness | 路由入口 | 技能目录 | 可选 `/task` | 适配说明 |
+| Harness | 路由入口 | 技能目录 | `/task` | ACP v1 唤醒 |
 |---|---|---|---|---|
-| **Pi（`1.6.x`）** | `AGENTS.md`（带标记合并） | `.agents/skills/<name>/` | `.pi/prompts/task.md`（`/task`） | [pi/README.md](orbit/adapters/pi/README.md) |
-| **Antigravity（`1.5.x`）** | `AGENTS.md`（带标记合并） | `.agents/skills/<name>/` | `.agents/skills/task/`（`/task`） | [antigravity/README.md](orbit/adapters/antigravity/README.md) |
-| **Codex CLI** | `AGENTS.md`（带标记合并） | `.agents/skills/<name>/`（含 `openai.yaml`） | `.agents/skills/task/`（`$task`） | [codex/README.md](orbit/adapters/codex/README.md) |
-| **Claude Code（`v2.1.277+`）** | `AGENTS.md` 或 `.claude/rules/orbit.md` | `.claude/skills/<name>/` | `.claude/skills/task/SKILL.md`（`/task`） | [claude-code/README.md](orbit/adapters/claude-code/README.md) |
+| **Antigravity（`1.5.x+`）** | `AGENTS.md`（带标记合并） | `.agents/skills/<name>/` | `/task` | 原生（`agy acp --stdio`） |
+| **Pi（`1.6.x`）** | `AGENTS.md`（带标记合并） | `.agents/skills/<name>/` | `/task` | `npx -y pi-acp`（或 Pi RPC） |
+| **Codex CLI** | `AGENTS.md`（带标记合并） | `.agents/skills/<name>/` | `$task` | `npx -y @agentclientprotocol/codex-acp` |
+| **Claude Code（`v2.1.277+`）** | `AGENTS.md` 或 `.claude/rules/orbit.md` | `.claude/skills/<name>/` | `/task` | `npx -y @agentclientprotocol/claude-agent-acp` |
+| **其余 10 个 ACP Harness** | `AGENTS.md` | 各工具技能目录 | 可选 | `orbit acp list`（`gemini`、`opencode`、`copilot`、`cursor`、`goose`、`kimi-code`、`cline`、`grok-build`、`qwen-code`、`amp`） |
 
-## 一行命令安装 Rust CLI 与交互式模块引导（v0.3）
+## Agent 驱动安装、更新与卸载（纯文件拷贝 / 手动兜底）
 
-安装单二进制 `orbit` CLI（内置 `orbit tui`、可选 `orbitd` 与全部嵌入资产；所有渠道均校验 `SHA256SUMS`）：
-
-```bash
-# macOS / Linux（带 SHA256SUMS 校验）：
-curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh
-# 或通过 Homebrew / cargo-binstall / 极简无头源码编译：
-brew install orbit-harness/tap/orbit
-cargo binstall orbit-cli                                 # 极简 CLI：cargo install --path crates/orbit-cli --no-default-features
-
-# 交互式引导挑选模块（Harness、核心/可选 Skills、tmux 弹窗、全局路由、本地 SQLite 索引）：
-orbit install --global                                   # 无人值守：orbit install --global --yes
-orbit init                                               # 1 秒初始化任意仓库（加 --vendor 附带独立 coord.py）
-orbit tui                                                # 原生 Ratatui 终端驾驶舱（从旧版迁移：orbit-ui --uninstall）
-```
-
-> **安全边界说明：** `orbit init` 默认绝不开启自动执行；`always-on` 唤醒与 `.orbit/hooks/*` 必须经 `~/.config/orbit/trust.json` 显式授权（`orbit trust add`）。该机制属于**输入加载与授权边界，而非 OS 内核沙箱**（详见 [SECURITY.md](SECURITY.md) 或运行 `orbit guide trust`）。
-
-## 快速安装、更新与卸载（复制给 Agent）
-
-Orbit 采用“保留优先、人工确认、本地拷贝”的部署契约，详见 [INSTALL.md](INSTALL.md)：
+如需由 Agent 逐项审阅并拷贝本地文件（或仅使用 Python `coord.py`），可复制以下提示词（完整契约见 [INSTALL.md](INSTALL.md)）：
 
 ### 首次安装
 
 ```text
 请全程使用简体中文回复（文件路径、CLI 命令和 Harness/技能标识保持原样）。
-请阅读 https://github.com/orbit-harness/orbit/blob/main/INSTALL.md（如果本地已克隆 Orbit 仓库，直接读取本地文件）并严格按 Setup procedure 在当前项目中安装 Orbit（针对当前使用的 Agent Harness，或指定 pi / antigravity / codex / claude-code），先询问我希望采用哪种安装组合（极简核心 core-only、核心 + 自选技能、或仅装独立技能）。
+请阅读 https://github.com/orbit-harness/orbit/blob/main/INSTALL.md（如果本地已克隆 Orbit 仓库，直接读取本地文件）并严格按 Setup procedure 在当前项目中安装 Orbit（针对当前使用的 Agent Harness，或指定 pi / antigravity / codex / claude-code），先询问我希望采用哪种安装组合（Full、Core、Minimal 或 Custom 自选技能）。
 如果源仓库路径、当前项目根目录或目标 Harness 缺失或不明确，请先询问我，不要猜测或继续。
 完整保留现有项目说明、任务板、运行中的任务、资源锁和历史产物，以及 AGENTS.md、CLAUDE.md、.agents/、.pi/、.claude/ 中与 Orbit 无关的配置。
 在修改已被 Git 追踪的 AGENTS.md、CLAUDE.md 或 .gitignore、解决冲突、创建任务或迁移旧版任务板之前，必须先向我确认。
-使用本地常规文件拷贝（包含完整的 .orbit/tools/{coord.py,coord_lib/}），不要使用软链接；未经我同意不要修改全局配置（或安装 ~/.local/bin/orbit-ui）、不要启动或清理任务、也不要执行 commit/push。
-完成后请执行校验（coord.py snapshot、coord.py check --links --format text、coord.py install-diff --source <orbit-checkout> --write-manifest 以及 git check-ignore -v），汇报新增/保留/跳过项、重载步骤，并附一份简明快速上手卡片。
-同时请询问我是否希望为当前用户安装可选的 ui/orbit-ui 终端驾驶舱（如同意，请再确认默认启动模式为普通终端或 tmux 弹窗及可选 --name 别名，然后执行 --install、--sync、--init-config 和 --checkhealth）。
+使用本地常规文件拷贝（不要使用软链接）；未经我同意不要修改全局配置、不要启动或清理任务、也不要执行 commit/push。
+完成后请执行校验（orbit doctor 或 coord.py check --links --format text、install-diff --write-manifest 以及 git check-ignore -v），汇报新增/保留/跳过项、重载步骤，并附一份简明快速上手卡片。
 ```
 
 ### 更新已有安装
 
-若已安装 `/update-orbit`，直接输入 `/update-orbit`（Pi: `/skill:update-orbit`，Codex: `$update-orbit`）。旧版 Orbit 或 Blueberry（`v0.1.x`）用户可复制以下提示词：
+Rust CLI 用户直接运行 `orbit update --dry-run && orbit update --apply`。仓库本地拷贝用户可直接输入 `/update-orbit`（Pi: `/skill:update-orbit`，Codex: `$update-orbit`），或复制：
 
 ```text
 请全程使用简体中文回复（文件路径、CLI 命令和 Harness/技能标识保持原样）。
 请阅读 https://github.com/orbit-harness/orbit/blob/main/INSTALL.md（如果本地已克隆 Orbit 仓库，直接读取本地文件）并按 Update procedure 更新当前项目中的 Orbit（或旧版 Blueberry）安装。
 如果源仓库路径、项目根目录或目标 Harness 缺失或不明确，或尚未安装，请先询问我。
-先使用新版源码中的 helper 做只读体检（orbit/tools/coord.py check --links --format text 与 install-diff --source <orbit-checkout> --format text），识别旧版 Blueberry（.coworkers/ + COWORKERS.md、toolkit/ 路径、update-blueberry、.pi/APPEND_SYSTEM.md 或 local-tests-cleaner）。
+先使用新版源码中的 helper 做只读体检（check --links --format text 与 install-diff --source <orbit-checkout> --format text），识别旧版 Blueberry（.coworkers/ + COWORKERS.md）布局。
 给出保留本地修改与无关 Harness 配置的增量合并方案；未经批准不要强行安装未选用的可选技能。
-若存在版本/布局不兼容（含 v3 .coworkers/ -> v4 .orbit/ 迁移）或活跃任务板结构不一致，严禁留下混用状态：必须先征得我批准暂停写入窗口并备份，再无损迁移（coord.py migrate-layout --dry-run -> --apply，已关闭任务正文保持字节级不变）；若无法暂停或我拒绝迁移，请中止并保持原样。
-批准更新后，执行 coord.py install-diff --source <orbit-checkout> --write-manifest、coord.py check --links --format text（须通过 Check: OK）、coord.py status --all --format json 并检查 git worktree list。执行任何用户级 orbit-ui 命令前必须先询问我；不要运行任务、清理或 commit/push。
+若存在版本/布局不兼容，严禁留下混用状态：必须先征得我批准暂停写入窗口并备份再无损迁移；若拒绝请中止并保持原样。
+批准更新后写入最新 manifest，验证 Check: OK 与 status --all --format json，检查 git worktree list；不要运行任务、清理或 commit/push。
 ```
 
 ### 卸载
@@ -129,15 +126,10 @@ Orbit 采用“保留优先、人工确认、本地拷贝”的部署契约，�
 请全程使用简体中文回复（文件路径、CLI 命令和 Harness/技能标识保持原样）。
 请阅读 https://github.com/orbit-harness/orbit/blob/main/INSTALL.md（如果本地已克隆 Orbit 仓库，直接读取本地文件）并按 Uninstall procedure 从当前项目中卸载指定 Harness 的 Orbit 安装。
 如果源仓库路径、项目根目录或目标 Harness 缺失或不明确，请先询问我；删除前先列出清点清单。
-仅移除 Orbit 安装的路由块、技能、提示词、coord helper 和工作流指南；仅撤回已删文件的忽略规则（保留未删状态的排除项）。默认保留 ORBIT.md、.orbit/ 记录、状态、runs 与历史证据，除非我明确批准删除。校验并汇报已移除、保留与剩余项。
+仅移除 Orbit 安装的路由块、技能、提示词、helper 和工作流指南；仅撤回已删文件的忽略规则，默认保留 ORBIT.md 与 .orbit/ 历史证据除非明确批准删除。校验并汇报已移除、保留与剩余项。
 ```
 
-## 下一步与验证
+## 文档与本地验证
 
-- **5 分钟实战指南：** [QUICKSTART.zh-CN.md](QUICKSTART.zh-CN.md) · **完整双任务示例：** [examples/README.md](examples/README.md) · **演进路线图：** [RFC 0002](docs/rfcs/0002-orbit-v03-architecture-and-roadmap.md)
-- **各模块指南：** [orbit/README.md](orbit/README.md) · [skills/README.md](skills/README.md) · [ui/orbit-ui/README.md](ui/orbit-ui/README.md)
-- **运行隔离测试套件：**
-  ```bash
-  PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v
-  ```
-  完整测试矩阵见 [tests/README.md](tests/README.md)。可选 [package.json](package.json) 仅为 Pi 导出 `skills/`，不会初始化或修改 `.orbit/`。
+- **用户手册：** [在线文档](https://orbit-harness.github.io/orbit/) · [5 分钟快速上手](QUICKSTART.zh-CN.md) · [典型用例](docs/guides/use-cases.md) · [TUI 指南](docs/guides/tui.md) · [ACP Always-On](docs/guides/acp-always-on.md) · [技能详解](docs/guides/skills.md) · [实战示例](examples/README.md) · [演进路线图](docs/rfcs/0002-orbit-v03-architecture-and-roadmap.md)
+- **本地运行测试：** `cargo test --workspace` 与 `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v`（详见 [tests/README.md](tests/README.md)）。可选 [package.json](package.json) 仅为 Pi 导出 `skills/`。

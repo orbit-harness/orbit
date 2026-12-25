@@ -1,57 +1,72 @@
 # Orbit Quick Start
 
-[English](QUICKSTART.md) | [简体中文](QUICKSTART.zh-CN.md) | [README](README.md) | [Install](INSTALL.md) | [Worked Examples](examples/README.md)
+[English](QUICKSTART.md) | [简体中文](QUICKSTART.zh-CN.md) | [README](README.md) | [Install](INSTALL.md) | [TUI Guide](docs/guides/tui.md) | [ACP Always-On](docs/guides/acp-always-on.md) | [Worked Examples](examples/README.md)
 
-A 5-minute modular walkthrough — start with **`orbit/` Core**, then opt into **`skills/`** and **`ui/orbit-ui/`** only when you need them.
+A 5-minute walkthrough to go from zero to running **Orbit v0.3.1** — single-binary CLI, native 4-tab `orbit tui`, model-tiered Cowork, and optional ACP `always-on` wake-ups.
 
 ---
 
-## Step 1 — Start with `orbit/` Core (3 minutes)
+## Step 1 — Install & Initialize (1 minute)
 
-### 60-second mental model
+```bash
+# 1. Install the SHA256SUMS-verified single binary (macOS / Linux):
+curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh
+# Or: brew install orbit-harness/tap/orbit   |   cargo binstall orbit-cli
 
-Orbit keeps agent context small by keeping all state in plain Markdown and loading **only the task you select**:
+# 2. Run the guided EN/ZH interactive installer (Language -> Profile/Skills -> Harnesses -> UI):
+orbit install --global
+# Non-interactive shortcut: orbit install --global --yes --profile full
+
+# 3. Initialize your project repository (~1 second, worktree-aware):
+cd /path/to/your-repo
+orbit init                           # add --vendor if you also want standalone Python coord.py
+```
+
+Reload rules/skills in your harness (**Pi:** `/reload` + `/trust`; **Antigravity:** `/skills reload`; **Codex CLI / Claude Code:** start a **fresh session**), then open a **fresh session** so setup chatter stays out of your working context.
+
+---
+
+## Step 2 — 60-Second Mental Model
+
+Orbit keeps agent context small by storing state locally and loading **only the task you select**:
 
 | Concept | What it is | Where it lives |
 |---|---|---|
 | **Task** | One folder holding overview, live board, stages, durable assets, and runs. | `.orbit/tasks/<id>/README.md` & `.orbit/tasks/<id>/state.md` |
 | **Stage** | Optional plan/review file for multi-step tasks (skip for small/`solo` tasks). | `.orbit/tasks/<id>/stages/NN_*.md` |
 | **Cowork (default) vs Solo** | **Cowork:** `Planner` + `Executor` (+ optional `Reviewer`).<br>**Solo (opt-in):** single session owns the task end-to-end. | `Mode: cowork` or `Mode: solo` in `state.md` |
-| **Shared & Claims** | Atomic locks on GPUs/ports/scratch plus reusable eval scripts & baselines. | `.orbit/shared/README.md` (`coord.py` claims) |
+| **Shared & Claims** | Atomic locks on GPUs/ports/scratch plus reusable eval scripts & baselines. | `.orbit/shared/README.md` (`orbit claim` / `coord.py`) |
 
-### Install & open a fresh session
+---
 
-1. Paste the **Setup prompt** from [README.md](README.md#setup) into your agent (choose `core-only` or `core + selected skills`).
-2. Reload rules/skills if required (**Pi:** `/reload` + `/trust`; **Antigravity:** `/skills reload`; **Codex CLI / Claude Code:** fresh session).
-3. **Open a fresh session** for real project work so setup chatter stays out of your working context.
+## Step 3 — Everyday Workflows
 
-### Everyday core workflows
-
-#### A. Solo task (1 session, zero role ceremony)
+### A. Solo task (1 session, zero role ceremony)
 
 ```text
 Start a solo task `fix_retry_timeout` to cap HTTP retries at 3s and add a regression test.
 ```
 
-*(Or rebind later with `/task fix_retry_timeout solo`.)* Uses `Mode: solo`, logs concise milestones, still acquires `coord.py claim` for shared resources, and can escalate to `cowork` anytime.
+*(Or rebind later with `/task fix_retry_timeout solo`.)* Sets `Mode: solo`, tracks concise decisions/milestones, still supports `orbit claim` for shared resources, and can escalate to `cowork` anytime.
 
-#### B. Model-tiered Cowork across 2 sessions (complex / GPU work)
+### B. Model-tiered Cowork across 2 sessions (complex / GPU work)
 
 > **Recommended model pairing:**
 > - **Planner → high-reasoning / high-thinking model:** owns scope, architecture, core/tricky code, Planner-owned acceptance checks, and independently audits Executor diffs and raw outputs (never taking summaries at face value).
 > - **Executor → faster, lower-cost / low-thinking model:** executes bounded slices, runs iterative test/benchmark loops under `runs/`, and reports raw evidence back.
 > - **Reviewer (optional):** independent second model for risky diffs.
 
-1. **Terminal A (Planner):** `"Start task startup_latency as Planner to cut cold-start load time below 12s."` → aligns plan, adds acceptance check, runs `coord.py handoff --print-prompt`.
-2. **Terminal B (Executor):** `/task startup_latency executor` *(Codex: `$task`)* → reads only `tasks/startup_latency/state.md` (+ active stage), claims GPU/ports via `coord.py claim`, runs tests, hands evidence back (`State: review`).
-3. **Terminal A (Planner):** independently verifies actual diffs & raw logs, updates `tasks/startup_latency/README.md`, releases claims, and runs `coord.py close-task`.
+1. **Terminal A (Planner):** `"Start task startup_latency as Planner to cut cold-start load time below 12s."` → aligns plan, adds acceptance check, runs `orbit handoff`.
+2. **Terminal B (Executor):** `/task startup_latency executor` *(Codex: `$task`)* → reads only `tasks/startup_latency/state.md` (+ active stage), acquires GPU/ports via `orbit claim`, runs tests, hands evidence back (`State: review`).
+3. **Terminal A (Planner):** independently verifies diffs & raw logs, updates `tasks/startup_latency/README.md`, releases claims, and closes the task.
 
-#### C. Seamless session resume (or cross-harness handoff)
+### C. Seamless session resume (or cross-harness handoff)
 
 Context full or switching harnesses? Check status and rebind in two lines:
 
 ```bash
-python3 .orbit/tools/coord.py status --format text
+orbit status --format text
+# (Vendored Python fallback: python3 .orbit/tools/coord.py status --format text)
 ```
 
 ```text
@@ -60,63 +75,77 @@ python3 .orbit/tools/coord.py status --format text
 
 ---
 
-## Step 2 — Add Opt-in Skills (`skills/`, optional)
+## Step 4 — Launch the Native Terminal Cockpit (`orbit tui`)
 
-Install only the skills you want from [skills/README.md](skills/README.md) (`coord.py install-diff` tracks only opted-in skills):
-
-- **Core lifecycle (`requires: orbit`):**
-  - `/fork-task <src> <new> "<goal>"` — branch a parallel track or risky detour while keeping the origin board & claims byte-for-byte untouched.
-  - `/task-cleaner task <id>` — explicitly clean low-risk disposable `runs/` scratch and compact excess handoffs (`coord.py compact-task`) while protecting `shared/` baselines and durable `README.md`/`assets/`.
-  - `/update-orbit [source]` — thin delegator auditing & updating Orbit (or migrating legacy Blueberry `.coworkers/` → `.orbit/`).
-- **Standalone / enhanced:**
-  - `/learn-from-target <targetA> [targetB]` — proposal-first, necessity-gated synthesis of external skills/repos tailored to `.orbit/project-profile.md` (also works standalone without `.orbit/`).
-  - `/dream-reflect [task_ids|--pr <num>]` — evidence-based reflection over task `[correction]`s & optional PR reviews using `.orbit/dream-log.md`.
-
-### Cross-harness command cheat sheet
-
-| Action | Pi | Antigravity | Codex CLI | Claude Code |
-|---|---|---|---|---|
-| Bind task & role/solo | `/task [id] [role\|solo]` | `/task [id] [role\|solo]` | `$task` | `/task [id] [role\|solo]` |
-| Fork task cleanly | `/skill:fork-task` | `/fork-task` | `$fork-task` | `/fork-task` |
-| Clean runs & compact board | `/skill:task-cleaner` | `/task-cleaner` | `$task-cleaner` | `/task-cleaner` |
-| Synthesize external skill/repo | `/skill:learn-from-target` | `/learn-from-target` | `$learn-from-target` | `/learn-from-target` |
-| Reflect on tasks & PRs | `/skill:dream-reflect` | `/dream-reflect` | `$dream-reflect` | `/dream-reflect` |
-| Audit & update Orbit | `/skill:update-orbit` | `/update-orbit` | `$update-orbit` | `/update-orbit` |
-| Cross-task status (with `[STALE?]` hints) | `python3 .orbit/tools/coord.py status --format text` | same | same | same |
-| Compact excess handoffs | `python3 .orbit/tools/coord.py compact-task --task <id>` | same | same | same |
-| Launch isolated cockpit (`orbit-ui`) | `orbit-ui` (or `orbit-ui --popup`) | same | same | same |
-
----
-
-## Step 3 — Add Optional Terminal Cockpit (`ui/orbit-ui/`, optional)
-
-Juggling several parallel agents over SSH? Install the zero-pollution Neovim `0.10+` cockpit ([ui/orbit-ui/README.md](ui/orbit-ui/README.md), isolated under `NVIM_APPNAME=orbit`):
+Run `orbit tui` in any Orbit repo (pure Rust Ratatui — zero Neovim needed, SSH-friendly):
 
 ```bash
-/path/to/orbit/ui/orbit-ui/bin/orbit-ui --install   # or add --name orbit
-orbit-ui --sync                                     # one-time pinned plugin install
-orbit-ui --init-config                              # optional ~/.config/orbit/config.toml
+orbit tui                       # default theme matches your terminal (`--theme gray|dark|light`)
+orbit tui --ascii               # pure ASCII borders & symbols for minimal/SSH terminals
+ORBIT_LANG=zh orbit tui         # switch UI chrome to Chinese (or set during `orbit install --global`)
 ```
 
-Launch `orbit-ui` (or `orbit-ui --popup` inside `tmux >= 3.2`) in any Orbit project:
-- Press **`1` / `2` / `3`** to switch **`[Board]`** (rendered Markdown), **`[Files]`** (git-badged tree, `f` fuzzy find, `F` grep), and **`[Diff]`** (side-by-side hunks, `z` full file).
-- Press **`l`** to auto-tail `runs/*.log`, **`h`** for a CAS-safe floating `handoff`, **`p`** to copy the pickup prompt (OSC 52), **`<Ctrl-p>`** for the command palette, **`?`** for help, and **`q`** to quit.
+- **`1 Board`** — Active/closed task rail (`stages/` progress badges), rendered `state.md`/stage Markdown, live Role Seat Roster (syncs active `working`/`idle` status in real time), Pending Decision Cards (`a`), and `l` live log tail.
+- **`2 Live`** — Real-time ACP transcript viewer: `Single` / `Merged` (`m`), show/hide `[THOUGHT]` rail (`v`), fold/unfold tool calls (`t`), auto-scroll (`f` / `End`), and inline `[PERM]` approvals (`a` / `y` / `n`).
+- **`3 Files`** — Default-folded Git-badged workspace tree + rendered Markdown preview (`r` raw toggle, `f` fuzzy find, `F` grep, `V` then `h` quote line range into handoff).
+- **`4 Diff`** — Side-by-Side Git diff (`v` toggle) with a clickable 6-layer diff bar (`Unstaged`, `Staged`, `Local`, `Unpushed`, `Branch`, `History`) and hunk navigation (`]c` / `[c`).
+- **Actions anywhere:** `h` Handoff · `D` Decide · `S` Set-State · `p` copy pickup prompt (OSC 52) · `T` cycle theme · `Ctrl-P` Command Palette · `?` Help · `q` Quit.
+
+See the full [TUI Cockpit Guide](docs/guides/tui.md).
 
 ---
 
-## Five common pitfalls (Do / Don't)
+## Step 5 — Optional ACP Always-On Wake-Ups
+
+Want Planner ↔ Executor handoffs to wake bound sessions automatically without `tmux`?
+
+```bash
+orbit acp list --format text                         # inspect 14 supported ACP v1 harnesses
+orbit acp use antigravity pi --format text           # save your preferred harnesses globally
+orbit acp doctor --format text                       # probe ACP capabilities (zero LLM spend)
+orbit trust add --root .                             # explicit trust opt-in for always-on
+orbit bind --task startup_latency --role executor --session executor/pi-acp \
+  --harness pi --transport acp --new-session --replace
+orbit mode --task startup_latency --by planner --execution always_on --acp-permissions workspace_auto
+orbit daemon start --background --root .             # watch handoffs & stream to `orbit tui` Live tab
+```
+
+See the full [ACP Always-On Guide](docs/guides/acp-always-on.md).
+
+---
+
+## Step 6 — All 7 Opt-in Skills
+
+Install the skills you need via `orbit install --global` (full guide in [skills/README.md](skills/README.md) and [docs/guides/skills.md](docs/guides/skills.md)):
+
+| Skill | Pi | Antigravity / Claude | Codex CLI | Purpose |
+|---|---|---|---|---|
+| **Bind task & role** | `/task [id] [role\|solo]` | `/task [id] [role\|solo]` | `$task` | Select task + role without bulk-loading sibling boards |
+| `bind-role` | `/skill:bind-role` | `/bind-role` | `$bind-role` | Bind a human-controlled session seat for `always-on` wake |
+| `fork-task` | `/skill:fork-task` | `/fork-task` | `$fork-task` | Branch a parallel track while leaving origin untouched |
+| `task-cleaner` | `/skill:task-cleaner` | `/task-cleaner` | `$task-cleaner` | Clean disposable `runs/` & run `compact-task` on long boards |
+| `update-orbit` | `/skill:update-orbit` | `/update-orbit` | `$update-orbit` | Audit & safely update Orbit (or migrate legacy `.coworkers/`) |
+| `learn-from-target` | `/skill:learn-from-target` | `/learn-from-target` | `$learn-from-target` | Proposal-first synthesis from external repos/skills (standalone) |
+| `dream-reflect` | `/skill:dream-reflect` | `/dream-reflect` | `$dream-reflect` | Evidence-based reflection over `[correction]`s & PR reviews |
+| `report-issue` | `/skill:report-issue` | `/report-issue` | `$report-issue` | Log structured bugs/optimizations locally + optional GitHub issue |
+
+*Cross-task CLI checks (including `[STALE?]` claim hints): `orbit status --format text` or `python3 .orbit/tools/coord.py status --format text`; compact long handoffs with `python3 .orbit/tools/coord.py compact-task --task <id>`.*
+
+---
+
+## Five Common Pitfalls (Do / Don't)
 
 | Don't | Do instead |
 |---|---|
 | Leave the task ambiguous and let the agent guess the newest board. | Name the task explicitly or run `/task` to choose (or pick discussion-only). |
-| Hand-edit claim rows in `shared/README.md` or delete `.orbit/.locks/*.lock`. | Always use `coord.py claim`/`annotate`/`release` (with `--pid`/`--ttl` for `[STALE?]` hints); locks are persistent by design. |
-| Create a linked Git worktree for every single task. | Stay in the current checkout for single-goal work; add a worktree only when parallel edits collide. |
+| Hand-edit claim rows in `shared/README.md` or delete `.orbit/.locks/*.lock`. | Always use `orbit claim`/`release` (or `coord.py`) with `--pid`/`--ttl` for `[STALE?]` hints; keep `.locks/` intact. |
+| Create a linked Git worktree for every single task. | Stay in the current checkout for single-goal work; add a worktree (`orbit worktree`) only when parallel edits collide. |
 | Cram two unrelated goals or two Planners onto one task board. | Keep one Planner per task and use `/fork-task` for parallel tracks or detours. |
-| Expect `git pull` in your `orbit` clone to update adopting repos. | Run `/update-orbit` (or the [Update prompt](README.md#update-an-installation)) so local edits and live boards upgrade safely. |
+| Forget to verify `trust.json` before enabling `always-on`. | Run `orbit trust add --root .` explicitly and monitor live runs in `orbit tui` Tab `2` (`Live`). |
 
 ---
 
-## Next steps
+## Next Steps
 
-- Complete two-task worked example: [examples/README.md](examples/README.md)
-- On-demand workflow rules: [orbit/WORKFLOW.md](orbit/WORKFLOW.md) · Helper CLI: [orbit/tools/README.md](orbit/tools/README.md) · Protocol: [orbit/PROTOCOL.md](orbit/PROTOCOL.md)
+- [Use Cases & Recipes](docs/guides/use-cases.md) · [TUI Cockpit Guide](docs/guides/tui.md) · [ACP Always-On Guide](docs/guides/acp-always-on.md) · [Skills Guide](docs/guides/skills.md)
+- Complete two-task worked example: [examples/README.md](examples/README.md) · Workflow rules: [orbit/WORKFLOW.md](orbit/WORKFLOW.md) · Protocol: [orbit/PROTOCOL.md](orbit/PROTOCOL.md)

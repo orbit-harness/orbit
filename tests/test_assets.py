@@ -663,7 +663,7 @@ class AssetTests(unittest.TestCase):
         files = [ROOT / "README.md", ROOT / "README.zh-CN.md",
                  ROOT / "CONTRIBUTING.md", ROOT / "SECURITY.md",
                  ROOT / "QUICKSTART.md", ROOT / "QUICKSTART.zh-CN.md",
-                 ROOT / "INSTALL.md", *ROOT.glob("docs/rfcs/*.md"),
+                 ROOT / "INSTALL.md", *ROOT.glob("docs/**/*.md"),
                  *ROOT.glob("examples/**/*.md"),
                  *ROOT.glob("orbit/**/*.md"), *ROOT.glob("skills/**/*.md"),
                  *ROOT.glob("ui/**/*.md"), ROOT / "tests/README.md"]
@@ -680,6 +680,30 @@ class AssetTests(unittest.TestCase):
                         headings = re.findall(r"^#+\s+(.+)$", target.read_text(), re.M)
                         anchors = [re.sub(r"[^\w\- ]", "", h.lower()).replace(" ", "-") for h in headings]
                         self.assertIn(anchor, anchors)
+
+    def test_mkdocs_config_nav_and_ci_contracts(self):
+        mkdocs_path = ROOT / "mkdocs.yml"
+        self.assertTrue(mkdocs_path.is_file(), "missing mkdocs.yml")
+        mkdocs_text = mkdocs_path.read_text(encoding="utf-8")
+        self.assertIn("docs_dir: docs", mkdocs_text)
+        self.assertIn("name: material", mkdocs_text)
+        self.assertIn("rfcs/", mkdocs_text)
+        nav_files = re.findall(r":\s+([a-zA-Z0-9_./-]+\.md)\s*$", mkdocs_text, re.M)
+        self.assertGreaterEqual(len(nav_files), 8, "mkdocs.yml nav should list handbook pages")
+        for rel in nav_files:
+            with self.subTest(nav_file=rel):
+                self.assertTrue((ROOT / "docs" / rel).is_file(), f"missing docs/{rel}")
+        self.assertTrue((ROOT / "docs/assets/orbit-arch.jpg").is_file())
+
+        ci_text = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        self.assertIn("docs-check:", ci_text)
+        self.assertIn("mkdocs build --strict", ci_text)
+
+        docs_wf = ROOT / ".github/workflows/docs.yml"
+        self.assertTrue(docs_wf.is_file(), "missing .github/workflows/docs.yml")
+        docs_wf_text = docs_wf.read_text(encoding="utf-8")
+        self.assertIn("mkdocs build --strict", docs_wf_text)
+        self.assertIn("deploy-pages", docs_wf_text)
 
     @unittest.skipUnless(os.name == "posix", "local POSIX helper")
     def test_copied_assets_round_trip_in_disposable_project(self):

@@ -1,0 +1,71 @@
+site_name: Orbit
+site_description: Keep agents in orbit around a single shared board — local-first multi-agent & human-in-the-loop coding workflow.
+site_url: https://orbit-harness.github.io/orbit/
+repo_url: https://github.com/orbit-harness/orbit
+repo_name: orbit-harness/orbit
+edit_uri: edit/main/docs/
+
+docs_dir: docs
+exclude_docs: |
+  rfcs/
+
+theme:
+  name: material
+  language: en
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: indigo
+      accent: cyan
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: indigo
+      accent: cyan
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+  features:
+    - navigation.tabs
+    - navigation.sections
+    - navigation.top
+    - navigation.instant
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+    - content.tabs.link
+
+plugins:
+  - search
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - md_in_html
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.details
+  - pymdownx.inlinehilite
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.superfences
+  - pymdownx.tabbed:
+      alternate_style: true
+
+nav:
+  - Home: index.md
+  - Getting Started:
+      - Install & Setup: getting-started/install.md
+      - Quick Start: getting-started/quickstart.md
+  - Guides:
+      - Use Cases & Recipes: guides/use-cases.md
+      - Terminal Cockpit (orbit tui): guides/tui.md
+      - ACP Always-On Wake-Ups: guides/acp-always-on.md
+      - Skills Kit (7 Skills): guides/skills.md
+  - Reference:
+      - CLI Reference: reference/cli.md
+      - Supported Harnesses: reference/harnesses.md
+      - Trust & Security: reference/security.md

@@ -7,9 +7,9 @@ human-reviewed merges.
 
 - **Module maps:** [orbit/README.md](orbit/README.md) (`core-only` guide: [orbit/INSTALL.md](orbit/INSTALL.md)) · [skills/README.md](skills/README.md) · [ui/orbit-ui/README.md](ui/orbit-ui/README.md) · [orbit/PROTOCOL.md](orbit/PROTOCOL.md) · [SECURITY.md](SECURITY.md) · [CHANGELOG.md](CHANGELOG.md)
 
-## One-command Rust CLI & guided global install (v0.3)
+## One-command Rust CLI & guided global install (v0.3.1)
 
-For the single-binary Rust `orbit` CLI (with native `orbit tui`, embedded skills/templates, and optional `orbitd`):
+For the single-binary Rust `orbit` CLI (bundling native 4-tab `orbit tui`, embedded skills/templates, ACP v1 diagnostics, and optional `orbitd`):
 
 ```bash
 # 1. Install the binary (all channels verify SHA256SUMS before writing):
@@ -17,15 +17,26 @@ curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/in
 # Windows PowerShell: irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
 # Or: brew install orbit-harness/tap/orbit  |  cargo binstall orbit-cli
 
-# 2. Run guided modular global setup (choose harnesses, skills, tmux popup, global router, index):
-orbit install --global              # non-interactive: orbit install --global --yes --profile core
+# 2. Run the bilingual EN/ZH interactive guided installer:
+orbit install --global
+# Non-interactive examples:
+orbit install --global --yes --profile full --lang en
+orbit install --global --yes --profile core --lang zh --harnesses antigravity,pi
 
 # 3. Initialize any repository in ~1 second (canonical worktree & non-Git aware):
 orbit init                          # add --vendor to also drop standalone .orbit/tools/coord.py
 
-# 4. Update safely with SHA256SUMS + CHANGELOG.md delta:
+# 4. Optional: verify ACP v1 adapters & start the background wake daemon:
+orbit acp use antigravity pi --format text
+orbit acp doctor --format text
+orbit trust add --root .            # explicit opt-in for always-on wake & hooks
+orbit daemon start --background --root .
+
+# 5. Update safely with SHA256SUMS + CHANGELOG.md delta:
 orbit update --dry-run && orbit update --apply
 ```
+
+See the full [Install & Setup Guide](docs/getting-started/install.md) and [ACP Always-On Guide](docs/guides/acp-always-on.md).
 
 > **Trust boundary (`~/.config/orbit/trust.json`):** `orbit init` never auto-trusts a repo. Passive reads and `manual` handoffs work immediately; `always-on` wake and `.orbit/hooks/*` require explicit `orbit trust add` (an **input-loading consent gate, not an OS kernel sandbox**; inspect offline with `orbit guide trust`).
 
