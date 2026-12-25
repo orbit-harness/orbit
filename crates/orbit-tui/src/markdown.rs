@@ -137,6 +137,7 @@ struct MarkdownRenderer<'a> {
     pending_bullet: bool,
     in_heading: bool,
     heading_buf: String,
+    in_link: bool,
     current_section: String,
     table: Option<TableCollect>,
 }
@@ -170,6 +171,7 @@ fn render_markdown_internal(
         pending_bullet: false,
         in_heading: false,
         heading_buf: String::new(),
+        in_link: false,
         current_section: String::new(),
         table: None,
     };
@@ -289,6 +291,12 @@ impl<'a> MarkdownRenderer<'a> {
                 self.style_stack
                     .push(base.add_modifier(Modifier::CROSSED_OUT));
             }
+            Tag::Link { .. } => {
+                let base = self.current_style();
+                self.style_stack
+                    .push(base.fg(self.theme.info).add_modifier(Modifier::UNDERLINED));
+                self.in_link = true;
+            }
             Tag::CodeBlock(kind) => {
                 self.flush_line();
                 self.in_code_block = true;
@@ -355,6 +363,10 @@ impl<'a> MarkdownRenderer<'a> {
             }
             TagEnd::Strong | TagEnd::Emphasis | TagEnd::Strikethrough => {
                 self.style_stack.pop();
+            }
+            TagEnd::Link => {
+                self.style_stack.pop();
+                self.in_link = false;
             }
             TagEnd::Paragraph => {
                 self.flush_line();
@@ -442,7 +454,13 @@ impl<'a> MarkdownRenderer<'a> {
             self.heading_buf.push_str(txt);
         }
         let st = self.current_style();
-        self.current.push(Span::styled(txt.to_string(), st));
+        let display = if self.in_link && txt.starts_with("file://") {
+            let stripped = txt.trim_start_matches("file://");
+            stripped.rsplit('/').next().unwrap_or(stripped).to_string()
+        } else {
+            txt.to_string()
+        };
+        self.current.push(Span::styled(display, st));
     }
 
     /// Apply distinct semantic colors from `Theme` to `## Current state` key-value items

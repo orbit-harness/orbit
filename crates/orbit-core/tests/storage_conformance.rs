@@ -2661,3 +2661,109 @@ fn conformance_initializes_readme_scaffold_and_plan_projection() {
     let rendered = render_hot_state_md(&with_plan, &[], 20, 15);
     assert!(rendered.contains("- Plan: .orbit/tasks/fresh_task/PLAN.md\n"));
 }
+
+#[test]
+fn conformance_acp_permission_card_preserves_hop_count_while_normal_card_resets() {
+    use orbit_core::v5::sessions::increment_task_hop_count;
+
+    let tmp = TempRoot::new("hop-perm");
+    let root = tmp.path();
+    let mut store = JsonlDirStorage::open(root, OpenMode::ReadWrite).unwrap();
+    store
+        .create_task(create_req("hop_task", "Hop count preservation test"))
+        .unwrap();
+
+    // Simulate 2 automated wakes in an unsupervised chain.
+    assert_eq!(
+        increment_task_hop_count(root, "hop_task", 5.0)
+            .unwrap()
+            .hop_count,
+        1
+    );
+    assert_eq!(
+        increment_task_hop_count(root, "hop_task", 5.0)
+            .unwrap()
+            .hop_count,
+        2
+    );
+    assert_eq!(store.get_task("hop_task").unwrap().hop_count, 2);
+
+    // Mid-turn ACP permission card (tagged with `acp_permission:<ticket>`) must NOT reset hop_count.
+    let (_, perm_card) = store
+        .open_card(OpenCardRequest {
+            task_id: "hop_task".into(),
+            actor: "orbitd".into(),
+            slice_id: None,
+            title: "ACP permission (executor): grep test".into(),
+            prompt: "Approve tool call?".into(),
+            context_refs: vec!["acp_permission:wake_ev_000143_abc".into()],
+            kind: DecisionCardKind::Select {
+                options: vec![
+                    CardOption {
+                        id: "allow_once".into(),
+                        label: "Allow once".into(),
+                        description: None,
+                    },
+                    CardOption {
+                        id: "cancel".into(),
+                        label: "Cancel".into(),
+                        description: None,
+                    },
+                ],
+                recommended: Some("allow_once".into()),
+                multi: false,
+            },
+            timeout_at: None,
+            op_id: None,
+        })
+        .unwrap();
+    let (after_perm, _) = store
+        .answer_card(AnswerCardRequest {
+            task_id: "hop_task".into(),
+            card_id: perm_card.id,
+            actor: "human".into(),
+            status: CardStatus::Answered,
+            value: json!("allow_once"),
+            note: None,
+            op_id: None,
+        })
+        .unwrap();
+    assert_eq!(
+        after_perm.hop_count, 2,
+        "answering an acp_permission card must preserve hop_count"
+    );
+
+    // Normal human Decision Card (no `acp_permission:` ref) still resets hop_count to 0.
+    let (_, gate_card) = store
+        .open_card(OpenCardRequest {
+            task_id: "hop_task".into(),
+            actor: "planner/p1".into(),
+            slice_id: None,
+            title: "Approve push".into(),
+            prompt: "Push to origin?".into(),
+            context_refs: vec!["stage:05".into()],
+            kind: DecisionCardKind::Confirm {
+                default: Some(true),
+                confirm_label: Some("Yes".into()),
+                cancel_label: Some("No".into()),
+            },
+            timeout_at: None,
+            op_id: None,
+        })
+        .unwrap();
+    let (after_gate, _) = store
+        .answer_card(AnswerCardRequest {
+            task_id: "hop_task".into(),
+            card_id: gate_card.id,
+            actor: "human".into(),
+            status: CardStatus::Answered,
+            value: json!(true),
+            note: None,
+            op_id: None,
+        })
+        .unwrap();
+    assert_eq!(
+        after_gate.hop_count, 0,
+        "answering a normal human Decision Card must reset hop_count"
+    );
+}

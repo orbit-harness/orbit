@@ -8,7 +8,7 @@ use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Paragraph, Wrap};
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::{AppState, FocusPane, SearchPane, ViewMode};
+use crate::app::{AppState, BoardDocKind, FocusPane, SearchPane, ViewMode};
 use crate::layout::UiLayout;
 use crate::symbols::SymbolSet;
 use crate::theme::Theme;
@@ -471,6 +471,28 @@ fn render_document_body(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
         (area, None)
     };
     let mut rendered = state.render_document(content_area.width.saturating_sub(1).max(1));
+    if matches!(state.active_doc, BoardDocKind::State)
+        && !state.live_runtime.in_flight_roles.is_empty()
+    {
+        let sym = SymbolSet::for_ascii(state.ascii);
+        let roles_txt = state.live_runtime.in_flight_roles.join(", ");
+        if let Some(state_line) = rendered
+            .lines
+            .iter_mut()
+            .find(|line| line.spans.iter().any(|s| s.content.as_ref() == "State: "))
+        {
+            state_line
+                .spans
+                .push(Span::styled("  ", Style::default().bg(theme.panel_bg)));
+            state_line.spans.push(Span::styled(
+                format!("{} running ({roles_txt})", sym.running),
+                Style::default()
+                    .fg(theme.accent)
+                    .bg(theme.panel_bg)
+                    .add_modifier(Modifier::BOLD),
+            ));
+        }
+    }
     if let Some(q) = state.search_query_for(SearchPane::Board) {
         for line in &mut rendered.lines {
             *line = apply_search_highlight_line(line, Some(q), theme);

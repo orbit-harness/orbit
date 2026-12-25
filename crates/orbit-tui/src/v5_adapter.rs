@@ -156,6 +156,7 @@ pub struct LiveRuntimeState {
     pub daemon_pid: Option<u32>,
     pub role_activity: BTreeMap<String, RoleActivity>,
     pub pending_inbox: BTreeMap<String, usize>,
+    pub in_flight_roles: Vec<String>,
 }
 
 /// Strictly read-only live runtime probe (`<1ms`): checks `.orbit/daemon/pid.json`,
@@ -220,6 +221,21 @@ pub fn load_live_runtime(
             settled_tickets.insert(ticket_id.clone());
         }
     }
+
+    // Avoid double-`working` overlap: when a sender role calls `orbit handoff` mid-turn
+    // before its own ACP turn finishes, `effects.jsonl` briefly has both sender and target
+    // `in_flight`. Suppress the sender once a different target role is actively `in_flight`.
+    if in_flight_roles.len() > 1
+        && let Some(tid) = task_id
+        && let Some(sender_role) = last_handoff_actor_role(root, tid)
+        && in_flight_roles.contains(&sender_role)
+    {
+        in_flight_roles.remove(&sender_role);
+    }
+
+    let mut sorted_in_flight: Vec<String> = in_flight_roles.iter().cloned().collect();
+    sorted_in_flight.sort();
+    rt.in_flight_roles = sorted_in_flight;
 
     // 3. Scan `.orbit/inbox/<role>.jsonl` for un-settled wake messages on this task
     for role in ["planner", "executor", "reviewer", "solo"] {
@@ -291,6 +307,36 @@ pub fn load_live_runtime(
     }
 
     rt
+}
+
+fn last_handoff_actor_role(root: &Path, task_id: &str) -> Option<String> {
+    let ev_path = root
+        .join(STATE_DIR)
+        .join("tasks")
+        .join(task_id)
+        .join("events.jsonl");
+    let raw = fs::read_to_string(&ev_path).ok()?;
+    for line in raw.lines().rev() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Ok(val) = serde_json::from_str::<Value>(trimmed)
+            && val.get("kind").and_then(Value::as_str) == Some("handoff")
+            && let Some(actor) = val.get("actor").and_then(Value::as_str)
+        {
+            let role = actor
+                .split('/')
+                .next()
+                .unwrap_or(actor)
+                .trim()
+                .to_ascii_lowercase();
+            if !role.is_empty() {
+                return Some(role);
+            }
+        }
+    }
+    None
 }
 
 /// Strictly read-only trust check against `~/.config/orbit/trust.json` (`ORBIT_TRUST_FILE` override).

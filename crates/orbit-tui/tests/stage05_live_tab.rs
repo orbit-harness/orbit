@@ -330,13 +330,22 @@ fn live_tab_top_bar_indicator_roles_sidebar_and_coalesced_transcript() {
     );
     assert!(live_screen.contains("[Single]"), "{live_screen}");
     assert!(live_screen.contains("[auto-scroll]"), "{live_screen}");
-    assert!(live_screen.contains("[THOUGHT]"), "{live_screen}");
     assert!(
-        live_screen.contains("analyzing current stage..."),
+        live_screen.contains("── planner/antigravity-acp · 14:32:00"),
         "{live_screen}"
     );
-    assert!(live_screen.contains("[TOOL] read_file"), "{live_screen}");
-    assert!(live_screen.contains("completed"), "{live_screen}");
+    assert!(
+        live_screen.contains("│ analyzing current stage..."),
+        "{live_screen}"
+    );
+    assert!(
+        !live_screen.contains("[THOUGHT]") && !live_screen.contains("[AGENT]"),
+        "bracketless prose-first grammar should omit noisy [THOUGHT]/[AGENT] tags: {live_screen}"
+    );
+    assert!(
+        live_screen.contains("✓ Read live_demo/state.md"),
+        "{live_screen}"
+    );
     assert!(
         !live_screen.contains("2.1KB"),
         "tools start collapsed by default: {live_screen}"
@@ -345,7 +354,6 @@ fn live_tab_top_bar_indicator_roles_sidebar_and_coalesced_transcript() {
     let expanded_live = render_text(&app, 120, 34);
     assert!(expanded_live.contains("2.1KB"), "{expanded_live}");
     app.reduce(key(KeyCode::Char('t')));
-    assert!(live_screen.contains("[AGENT]"), "{live_screen}");
     assert!(
         live_screen.contains("Phase B looks complete. Preparing handoff..."),
         "{live_screen}"
@@ -372,7 +380,7 @@ fn live_tab_top_bar_indicator_roles_sidebar_and_coalesced_transcript() {
         exec_screen.contains("Second executor run output"),
         "{exec_screen}"
     );
-    assert!(exec_screen.contains("[END]"), "{exec_screen}");
+    assert!(exec_screen.contains("✓ Turn complete"), "{exec_screen}");
 
     // Press `[` -> steps back to Run 1/2!
     app.reduce(key(KeyCode::Char('[')));
@@ -491,15 +499,15 @@ fn live_tool_details_fold_toggle_enter_space_and_header_click() {
         (120, 36),
     );
     app.reduce(key(KeyCode::Char('2')));
-    // Tools start collapsed by default (clean 1-line headers: name + status).
+    // Tools start collapsed by default (clean verb-peeled 1-line rows).
     assert!(app.live.collapse_tool_details);
     let screen = render_text(&app, 120, 36);
-    assert!(screen.contains("[TOOL] read_file"), "{screen}");
+    assert!(screen.contains("✓ Read fold_demo/state.md"), "{screen}");
     assert!(
         !screen.contains("path: .orbit/tasks/fold_demo/state.md"),
         "tools should be collapsed by default: {screen}"
     );
-    assert!(screen.contains("[TOOL] run_cmd"), "{screen}");
+    assert!(screen.contains("● $ cargo test --offline"), "{screen}");
     assert!(!screen.contains("cmd: cargo test --offline"), "{screen}");
 
     // `t` expands all tool arguments/results, and pressing `t` again re-collapses them.
@@ -540,11 +548,11 @@ fn live_tool_details_fold_toggle_enter_space_and_header_click() {
     assert!(!app.live.collapsed_tools.contains("tc_read"));
     assert!(!render_text(&app, 120, 36).contains("path: .orbit/tasks/fold_demo/state.md"));
 
-    // Clicking a `[TOOL]` header line toggles that exact tool block (expanding then re-collapsing).
+    // Clicking a tool header line toggles that exact tool block (expanding then re-collapsing).
     let before = render_text(&app, 120, 36);
     let row = before
         .lines()
-        .position(|line| line.contains("[TOOL] run_cmd"))
+        .position(|line| line.contains("$ cargo test --offline"))
         .expect("run_cmd header row") as u16;
     let ui = compute_layout(&app, Rect::new(0, 0, 120, 36));
     let tr_area = ui.live_transcript_area.expect("transcript area");
@@ -563,7 +571,7 @@ fn live_tool_details_fold_toggle_enter_space_and_header_click() {
     let tr_area = ui.live_transcript_area.expect("transcript area");
     let row = render_text(&app, 120, 36)
         .lines()
-        .position(|line| line.contains("[TOOL] run_cmd"))
+        .position(|line| line.contains("▾ ● $ cargo test --offline"))
         .expect("run_cmd header row after expand") as u16;
     app.reduce(click(tr_area.x + 5, row));
     assert!(!app.live.collapsed_tools.contains("tc_shell"));
@@ -695,7 +703,10 @@ fn live_inline_perm_quick_actions_a_y_and_n_use_exact_card_id() {
     );
     app.reduce(key(KeyCode::Char('2')));
     let screen = render_text(&app, 120, 36);
-    assert!(screen.contains("[PERM] edit src/lib.rs"), "{screen}");
+    assert!(
+        screen.contains("⚠ Permission required: edit src/lib.rs"),
+        "{screen}"
+    );
     assert!(
         screen.contains("a choose · y allow once · n cancel"),
         "missing inline PERM quick-action hint: {screen}"
@@ -976,7 +987,7 @@ fn live_v2_multi_task_tree_merged_timeline_and_role_filter() {
     assert!(merged_screen.contains("planner/agy-acp"), "{merged_screen}");
     assert!(merged_screen.contains("executor/pi-1"), "{merged_screen}");
     let p1_pos = merged_screen.find("Phase B plan ready.").expect("p1");
-    let e1_pos = merged_screen.find("write_file").expect("e1");
+    let e1_pos = merged_screen.find("Write src/main.rs").expect("e1");
     let p2_pos = merged_screen
         .find("Reviewing executor output...")
         .expect("p2");
@@ -987,7 +998,7 @@ fn live_v2_multi_task_tree_merged_timeline_and_role_filter() {
     let filtered = render_text(&app, 130, 38);
     assert!(filtered.contains("role:planner"), "{filtered}");
     assert!(filtered.contains("Phase B plan ready."), "{filtered}");
-    assert!(!filtered.contains("write_file"), "{filtered}");
+    assert!(!filtered.contains("Write src/main.rs"), "{filtered}");
 }
 
 #[test]
@@ -1098,7 +1109,7 @@ fn live_v2_unseen_badge_end_resume_and_history_cap_truncation() {
     .unwrap();
 
     let now = now_epoch_ms();
-    // Write 65 compact 1-line tools (> 50-line cap even with tools collapsed by default!).
+    // Write 65 running tools (> 50-line cap; running tools stay individually visible!).
     for i in 0..65u64 {
         let mut t = mk_ev(
             "planner",
@@ -1111,7 +1122,7 @@ fn live_v2_unseen_badge_end_resume_and_history_cap_truncation() {
         t.session_id = Some("planner/agy-acp".into());
         t.tool_id = Some(format!("tc_{i}"));
         t.tool_name = Some(format!("step_{i}"));
-        t.status = Some("completed".into());
+        t.status = Some("running".into());
         t.args = Some(format!("arg_line_{i}"));
         append_acp_live_event(&repo.dir, "cap_task", &t);
     }
@@ -1211,7 +1222,7 @@ fn scrollbar_thumb_reaches_bottom_disabled_when_short_and_recalculates_on_expand
     app.reduce(click(sb.track.x, sb.track.bottom() - 1));
     assert_eq!(app.live.scroll, 0);
 
-    // Append 35 tool events so content clearly exceeds viewport (15 rows).
+    // Append 35 running tool events so content clearly exceeds viewport (15 rows).
     for i in 0..35u64 {
         let mut t = mk_ev(
             "planner",
@@ -1223,7 +1234,7 @@ fn scrollbar_thumb_reaches_bottom_disabled_when_short_and_recalculates_on_expand
         );
         t.tool_id = Some(format!("sb_tc_{i}"));
         t.tool_name = Some(format!("tool_item_{i:02}"));
-        t.status = Some("completed".into());
+        t.status = Some("running".into());
         t.args = Some(format!("arg_detail_{i:02}"));
         append_acp_live_event(&repo.dir, "sb_task", &t);
     }
@@ -1337,7 +1348,7 @@ fn live_merged_visual_hierarchy_long_output_truncation_and_pretty_json_tools() {
         AcpLiveEventKind::Agent,
     );
     long_agent.text = Some(
-        "**Bold summary** with `code` and [README](file:///tmp/README.md)\n\n- Line 2 item\n- Line 3 item\n- Line 4 hidden\n- Line 5 hidden\n\n"
+        "**Bold summary** with `code` and [README](file:///tmp/README.md) and <file:///tmp/live.rs>\n\n- Line 2 item\n- Line 3 item\n- Line 4 visible\n- Line 5 visible\n- Line 6 hidden\n- Line 7 hidden\n\n"
             .into(),
     );
     append_acp_live_event(&repo.dir, "hier_task", &long_agent);
@@ -1354,32 +1365,36 @@ fn live_merged_visual_hierarchy_long_output_truncation_and_pretty_json_tools() {
     app.reduce(key(KeyCode::Char('2')));
     app.reduce(key(KeyCode::Char('m')));
     let merged = render_text(&app, 120, 36);
-    // Colored role left bar `▎`, quiet workspace_auto perm, `[THOUGHT]` shown cleanly without
-    // per-block fold arrows (controlled solely by `v`), and `[AGENT]` rendered as Markdown (no raw `**`)
-    // truncated to 3 lines with expandable prompt!
+    // Colored role left bar `▎`, quiet workspace_auto perm, dimmed `│` thought rail without
+    // per-block fold arrows (controlled solely by `v`), and prose-first Markdown (no raw `**` or
+    // `file://` clutter) truncated after 6 lines with expandable prompt!
     assert!(merged.contains(" ▎ "), "{merged}");
     assert!(merged.contains("auto-approved File README.md"), "{merged}");
-    assert!(merged.contains("[THOUGHT]"), "{merged}");
-    assert!(merged.contains("Thought line 1"), "{merged}");
-    assert!(merged.contains("Thought line 2"), "{merged}");
-    assert!(!merged.contains("▸ [THOUGHT]"), "{merged}");
+    assert!(merged.contains("│ Thought line 1"), "{merged}");
+    assert!(merged.contains("│ Thought line 2"), "{merged}");
+    assert!(!merged.contains("[THOUGHT]"), "{merged}");
     assert!(merged.contains("Bold summary"), "{merged}");
     assert!(
         !merged.contains("**Bold summary**"),
         "raw markdown stars should be rendered: {merged}"
     );
-    assert!(!merged.contains("Line 4 hidden"), "{merged}");
-    assert!(merged.contains("more lines"), "{merged}");
+    assert!(
+        merged.contains("README") && merged.contains("live.rs") && !merged.contains("file://"),
+        "file:// links should render cleanly without raw file:// prefix: {merged}"
+    );
+    assert!(merged.contains("Line 5 visible"), "{merged}");
+    assert!(!merged.contains("Line 7 hidden"), "{merged}");
+    assert!(merged.contains("lines (Enter/click to expand)"), "{merged}");
 
-    // Clicking `[THOUGHT]` does NOT fold it; only `v` hides `[THOUGHT]`!
+    // Clicking a thought rail line does NOT fold it; only `v` hides thoughts!
     let th_row = merged
         .lines()
-        .position(|l| l.contains("[THOUGHT]"))
+        .position(|l| l.contains("│ Thought line 1"))
         .expect("thought row") as u16;
     let ui = compute_layout(&app, Rect::new(0, 0, 120, 36));
     let tr = ui.live_transcript_area.expect("tr");
     app.reduce(click(tr.x + 6, th_row));
-    assert!(render_text(&app, 120, 36).contains("Thought line 2"));
+    assert!(render_text(&app, 120, 36).contains("│ Thought line 2"));
     app.reduce(key(KeyCode::Char('v')));
     let hidden_th = render_text(&app, 120, 36);
     assert!(!hidden_th.contains("Thought line 1"), "{hidden_th}");
@@ -1399,18 +1414,18 @@ fn live_merged_visual_hierarchy_long_output_truncation_and_pretty_json_tools() {
         "up/down in left sidebar must move cursor only like Board Rail"
     );
 
-    // Click the `more lines` row -> expands full agent output!
+    // Click the `+N lines` row -> expands full agent output!
     let merged_now = render_text(&app, 120, 36);
     let more_row = merged_now
         .lines()
-        .position(|l| l.contains("more lines"))
+        .position(|l| l.contains("Enter/click to expand"))
         .expect("expand row") as u16;
     let ui = compute_layout(&app, Rect::new(0, 0, 120, 36));
     let tr = ui.live_transcript_area.expect("tr");
     app.reduce(click(tr.x + 6, more_row));
     let expanded_agent = render_text(&app, 120, 36);
-    assert!(expanded_agent.contains("Line 4 hidden"), "{expanded_agent}");
-    assert!(expanded_agent.contains("Line 5 hidden"), "{expanded_agent}");
+    assert!(expanded_agent.contains("Line 6 hidden"), "{expanded_agent}");
+    assert!(expanded_agent.contains("Line 7 hidden"), "{expanded_agent}");
 
     // Press `t` -> expands tool with pretty-extracted `cmd:` and `exit 0 · M src/lib.rs` (no raw JSON!).
     app.reduce(key(KeyCode::Char('t')));
@@ -1426,5 +1441,246 @@ fn live_merged_visual_hierarchy_long_output_truncation_and_pretty_json_tools() {
     assert!(
         !expanded_tool.contains("WaitMsBeforeAsync"),
         "{expanded_tool}"
+    );
+}
+
+#[test]
+fn live_tool_grouping_and_pi_acp_generic_command_extraction() {
+    let repo = TempRepo::new("tool_group");
+    let mut rw = JsonlDirStorage::open(&repo.dir, OpenMode::ReadWrite).unwrap();
+    let mut req = CreateTaskRequest::simple("grp_task", "Tool grouping test", "planner/p1");
+    req.workspace = repo.dir.display().to_string();
+    rw.create_task(req).unwrap();
+    drop(rw);
+    let now = now_epoch_ms();
+
+    let mut t1 = mk_ev(
+        "executor",
+        "pi",
+        "wk_g",
+        "20:01:01",
+        now.saturating_sub(6000),
+        AcpLiveEventKind::Tool,
+    );
+    t1.tool_id = Some("call_00_git".into());
+    t1.tool_name = Some("bash".into());
+    t1.status = Some("completed".into());
+    t1.args = Some(r#"{"command":"git rev-parse main"}"#.into());
+    append_acp_live_event(&repo.dir, "grp_task", &t1);
+
+    let mut t2 = mk_ev(
+        "executor",
+        "pi",
+        "wk_g",
+        "20:01:02",
+        now.saturating_sub(5000),
+        AcpLiveEventKind::Tool,
+    );
+    t2.tool_id = Some("call_01_test".into());
+    t2.tool_name = Some("call_01_test".into());
+    t2.status = Some("completed".into());
+    t2.args = Some("cmd: cargo test --offline".into());
+    append_acp_live_event(&repo.dir, "grp_task", &t2);
+
+    let mut t3 = mk_ev(
+        "executor",
+        "pi",
+        "wk_g",
+        "20:01:03",
+        now.saturating_sub(4000),
+        AcpLiveEventKind::Tool,
+    );
+    t3.tool_id = Some("tc_r1".into());
+    t3.tool_name = Some("read_file".into());
+    t3.status = Some("completed".into());
+    t3.args = Some("path: .orbit/tasks/grp_task/state.md".into());
+    append_acp_live_event(&repo.dir, "grp_task", &t3);
+
+    let mut t4 = mk_ev(
+        "executor",
+        "pi",
+        "wk_g",
+        "20:01:04",
+        now.saturating_sub(3000),
+        AcpLiveEventKind::Tool,
+    );
+    t4.tool_id = Some("tc_r2".into());
+    t4.tool_name = Some("read_file".into());
+    t4.status = Some("completed".into());
+    t4.args = Some("path: README.md".into());
+    append_acp_live_event(&repo.dir, "grp_task", &t4);
+
+    // A live running tool right after the completed group must stay individually visible!
+    let mut t5 = mk_ev(
+        "executor",
+        "pi",
+        "wk_g",
+        "20:01:05",
+        now.saturating_sub(2000),
+        AcpLiveEventKind::Tool,
+    );
+    t5.tool_id = Some("call_02_clippy".into());
+    t5.tool_name = Some("bash".into());
+    t5.status = Some("running".into());
+    t5.args = Some(r#"{"command":"cargo clippy --offline"}"#.into());
+    append_acp_live_event(&repo.dir, "grp_task", &t5);
+
+    let status = read_global_status(&repo.dir, true, false).unwrap();
+    let mut app = AppState::new(
+        repo.dir.clone(),
+        status,
+        Some("grp_task".into()),
+        false,
+        false,
+        (120, 32),
+    );
+    app.reduce(key(KeyCode::Char('2')));
+    let grouped = render_text(&app, 120, 32);
+    assert!(
+        grouped.contains("▸ ✓ Ran 2 commands · Read 2 files"),
+        "4 consecutive completed tools must roll up into a summary row: {grouped}"
+    );
+    assert!(
+        grouped.contains("● $ cargo clippy --offline"),
+        "running tool must stay visible outside completed group: {grouped}"
+    );
+    assert!(!grouped.contains("$ git rev-parse main"), "{grouped}");
+
+    // Clicking the group summary expands all 4 individual verb-peeled tool rows!
+    let grp_row = grouped
+        .lines()
+        .position(|l| l.contains("Ran 2 commands · Read 2 files"))
+        .expect("group row") as u16;
+    let ui = compute_layout(&app, Rect::new(0, 0, 120, 32));
+    let tr = ui.live_transcript_area.expect("tr");
+    app.reduce(click(tr.x + 6, grp_row));
+    let expanded = render_text(&app, 120, 32);
+    assert!(expanded.contains("$ git rev-parse main"), "{expanded}");
+    assert!(expanded.contains("$ cargo test --offline"), "{expanded}");
+    assert!(expanded.contains("Read grp_task/state.md"), "{expanded}");
+    assert!(expanded.contains("Read README.md"), "{expanded}");
+}
+
+#[test]
+fn board_syncs_on_tick_log_shows_live_running_badge_and_suppresses_sender_double_working() {
+    use orbit_core::storage::HandoffV5Request;
+    use orbit_core::v5::policy::trust_root;
+    use orbit_core::v5::schema::{ExecutionMode, WorkState};
+    use orbit_core::v5::sessions::{increment_task_hop_count, set_task_execution_policy};
+
+    let repo = TempRepo::new("board_sync");
+    let trust_file = repo.dir.join("trust.json");
+    trust_root(&repo.dir, None, Some(&trust_file)).unwrap();
+    let mut rw = JsonlDirStorage::open(&repo.dir, OpenMode::ReadWrite).unwrap();
+    let mut req = CreateTaskRequest::simple("sync_task", "Board sync test", "planner/agy-acp");
+    req.workspace = repo.dir.display().to_string();
+    rw.create_task(req).unwrap();
+    rw.apply_handoff(HandoffV5Request {
+        task_id: "sync_task".into(),
+        actor: "planner/agy-acp".into(),
+        msg: "Handed off to executor".into(),
+        expected_revision: None,
+        state: Some(WorkState::Review),
+        stage: Some("05_tui_live_acp_tab".into()),
+        next: Some("Executor: run tests".into()),
+        blocked_by: None,
+        evidence: Vec::new(),
+        op_id: None,
+        inbox_target_role: None,
+    })
+    .unwrap();
+    drop(rw);
+    set_task_execution_policy(
+        &repo.dir,
+        "sync_task",
+        "human",
+        ExecutionMode::AlwaysOn,
+        Some(10),
+        None,
+        None,
+        false,
+        Some(&trust_file),
+        5.0,
+    )
+    .unwrap();
+
+    for (role, session, harness, sid) in [
+        ("planner", "planner/agy-acp", "antigravity", "sess_p"),
+        ("executor", "executor/pi-acp", "pi", "sess_e"),
+    ] {
+        bind_role(
+            &repo.dir,
+            BindRoleRequest {
+                task_id: "sync_task".into(),
+                role: role.into(),
+                session_id: session.into(),
+                harness: Some(harness.into()),
+                transport: TransportKind::Acp,
+                handle: None,
+                acp_session_id: Some(sid.into()),
+                cwd: Some(repo.dir.display().to_string()),
+                model: None,
+                thinking: None,
+                host: None,
+                pid: None,
+                replace: true,
+                liveness_override: None,
+            },
+            5.0,
+        )
+        .unwrap();
+    }
+
+    let status = read_global_status(&repo.dir, true, false).unwrap();
+    let mut app = AppState::new(
+        repo.dir.clone(),
+        status,
+        Some("sync_task".into()),
+        false,
+        false,
+        (120, 36),
+    );
+    assert_eq!(app.active_mode, ViewMode::Board);
+
+    // Simulate orbitd waking executor while planner's own wake ticket is still in_flight,
+    // and incrementing hop_count to 3 out-of-band.
+    increment_task_hop_count(&repo.dir, "sync_task", 5.0).unwrap();
+    increment_task_hop_count(&repo.dir, "sync_task", 5.0).unwrap();
+    increment_task_hop_count(&repo.dir, "sync_task", 5.0).unwrap();
+    let daemon_dir = repo.dir.join(".orbit").join("daemon");
+    fs::create_dir_all(&daemon_dir).unwrap();
+    fs::write(
+        daemon_dir.join("effects.jsonl"),
+        concat!(
+            r#"{"ticket_id":"wk_1","task_id":"sync_task","target_role":"planner","status":"in_flight"}"#,
+            "\n",
+            r#"{"ticket_id":"wk_2","task_id":"sync_task","target_role":"executor","status":"in_flight"}"#,
+            "\n"
+        ),
+    )
+    .unwrap();
+
+    // TickLog (200ms cadence) must immediately refresh Board state, wakes 3/10, live badge,
+    // and suppress sender double-working!
+    app.reduce(AppEvent::TickLog);
+    assert_eq!(app.selected_v5_task.as_ref().unwrap().hop_count, 3);
+    assert_eq!(
+        app.live_runtime.in_flight_roles,
+        vec!["executor".to_string()]
+    );
+    assert_eq!(
+        app.live_runtime.role_activity.get("executor").copied(),
+        Some(orbit_tui::v5_adapter::RoleActivity::Working)
+    );
+    assert_eq!(
+        app.live_runtime.role_activity.get("planner").copied(),
+        Some(orbit_tui::v5_adapter::RoleActivity::Idle)
+    );
+
+    let board_screen = render_text(&app, 120, 36);
+    assert!(board_screen.contains("wakes 3/10"), "{board_screen}");
+    assert!(
+        board_screen.contains("● running (executor)"),
+        "Board State line must display live running role badge: {board_screen}"
     );
 }

@@ -1828,6 +1828,44 @@ impl AppState {
                         self.dirty = true;
                     }
                 }
+                if self.focused
+                    && self.active_mode == ViewMode::Board
+                    && let Some(tid) = self.selected_task.clone()
+                {
+                    let fresh_v5 = load_v5_task_detail(&self.root, &tid);
+                    let fresh_sessions = load_task_sessions(&self.root, &tid);
+                    let fresh_rt = load_live_runtime(
+                        &self.root,
+                        Some(&tid),
+                        fresh_v5.as_ref().or(self.selected_v5_task.as_ref()),
+                        &fresh_sessions,
+                    );
+                    let v5_changed = fresh_v5
+                        .as_ref()
+                        .map(|t| (&t.board_revision, t.hop_count, t.state))
+                        != self
+                            .selected_v5_task
+                            .as_ref()
+                            .map(|t| (&t.board_revision, t.hop_count, t.state));
+                    if v5_changed
+                        || fresh_sessions != self.selected_task_sessions
+                        || fresh_rt != self.live_runtime
+                    {
+                        self.selected_v5_task = fresh_v5;
+                        self.selected_task_sessions = fresh_sessions;
+                        self.live_runtime = fresh_rt;
+                        if matches!(self.active_doc, BoardDocKind::State) {
+                            let path = self.root.join(format!(".orbit/tasks/{tid}/state.md"));
+                            self.doc_content = read_doc_content_safe(&path);
+                        }
+                        self.dirty = true;
+                    }
+                    let prev_running = self.live.has_running_role();
+                    self.refresh_live_state();
+                    if self.live.has_running_role() != prev_running {
+                        self.dirty = true;
+                    }
+                }
                 if self.active_mode == ViewMode::Live {
                     let prev_events = self.live.events.len();
                     let prev_merged = self.live.merged_events.len();

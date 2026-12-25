@@ -985,8 +985,14 @@ pub(crate) fn apply_answer_card_transition(
     };
 
     state.head_event_id = Some(ev_id);
-    if matches!(req.status, CardStatus::Answered | CardStatus::Dismissed) {
-        // Human response to a Decision Card resets the continuous unsupervised wake chain counter.
+    let is_acp_perm_card = updated
+        .context_refs
+        .iter()
+        .any(|r| r.starts_with("acp_permission:"));
+    if matches!(req.status, CardStatus::Answered | CardStatus::Dismissed) && !is_acp_perm_card {
+        // Human response to a non-permission Decision Card resets the continuous unsupervised
+        // wake chain counter. Mid-turn ACP tool permission approvals preserve `hop_count` so
+        // the real wake count stays accurate.
         state.hop_count = 0;
     }
     state.updated_at = now;

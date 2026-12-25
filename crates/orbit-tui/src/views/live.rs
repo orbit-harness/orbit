@@ -1155,6 +1155,7 @@ impl LiveState {
         let mut last_was_blank = true;
         let mut last_was_compact = false;
         let mut last_merged_seat: Option<String> = None;
+        let mut seat_turn_start_ms: BTreeMap<String, u64> = BTreeMap::new();
 
         let push_raw = |out: &mut Vec<Line<'static>>,
                         tool_meta: &mut Vec<Option<String>>,
@@ -1176,9 +1177,8 @@ impl LiveState {
             }
         };
 
-        let mut shown_any = false;
         let mut hidden_thoughts = 0usize;
-
+        let mut visible: Vec<(usize, &AcpTranscriptBlock)> = Vec::with_capacity(blocks.len());
         for (block_idx, block) in blocks.iter().enumerate() {
             if block.kind == AcpLiveEventKind::Thought && !self.show_thoughts {
                 hidden_thoughts += 1;
@@ -1190,16 +1190,78 @@ impl LiveState {
             {
                 continue;
             }
-            shown_any = true;
+            visible.push((block_idx, block));
+        }
 
+        let shown_any = !visible.is_empty();
+        let sep_dot = if ascii { " | " } else { " · " };
+        let bar_glyph = if ascii { " | " } else { " ▎ " };
+        let rule_ch = sym.h_rule;
+        let rail_glyph = if ascii { "| " } else { "│ " };
+
+        let mut vi = 0usize;
+        while vi < visible.len() {
+            let (block_idx, block) = visible[vi];
             let role_color = role_accent_color(&block.role, theme);
-            let bar_glyph = if ascii { " | " } else { " ▎ " };
             let make_bar = || Span::styled(bar_glyph, Style::default().fg(role_color).bg(bg));
             let seat_display = block
                 .session_id
                 .as_deref()
                 .unwrap_or(block.role.as_str())
                 .to_string();
+
+            seat_turn_start_ms
+                .entry(seat_display.clone())
+                .or_insert(block.epoch_ms);
+
+            // Fold contiguous lifecycle events (`Start` / `Attach` / `Config`) for the same seat
+            // into one clean bracketless turn header: `── planner/agy-acp · 20:02:11 ──`.
+            if matches!(
+                block.kind,
+                AcpLiveEventKind::Start | AcpLiveEventKind::Attach | AcpLiveEventKind::Config
+            ) {
+                let mut end_vi = vi + 1;
+                while end_vi < visible.len() {
+                    let (_, nb) = visible[end_vi];
+                    let nseat = nb.session_id.as_deref().unwrap_or(nb.role.as_str());
+                    if nseat == seat_display.as_str()
+                        && matches!(
+                            nb.kind,
+                            AcpLiveEventKind::Start
+                                | AcpLiveEventKind::Attach
+                                | AcpLiveEventKind::Config
+                        )
+                    {
+                        end_vi += 1;
+                    } else {
+                        break;
+                    }
+                }
+                seat_turn_start_ms.insert(seat_display.clone(), block.epoch_ms);
+                push_blank(&mut out, &mut tool_meta, &mut last_was_blank);
+                let turn_hdr = build_turn_header_line(
+                    is_merged,
+                    bar_glyph,
+                    rule_ch,
+                    sep_dot,
+                    &seat_display,
+                    &block.ts,
+                    role_color,
+                    theme,
+                    width,
+                );
+                push_raw(
+                    &mut out,
+                    &mut tool_meta,
+                    &mut last_was_blank,
+                    apply_search_highlight_line(&turn_hdr, search_query, theme),
+                    None,
+                );
+                last_merged_seat = Some(seat_display);
+                last_was_compact = false;
+                vi = end_vi;
+                continue;
+            }
 
             let is_auto_perm = block.kind == AcpLiveEventKind::Perm
                 && block.status.as_deref() == Some("approved")
@@ -1215,37 +1277,30 @@ impl LiveState {
             let tool_collapsed =
                 self.collapse_tool_details ^ self.collapsed_tools.contains(&tool_key);
 
-            let is_compact_block = matches!(
-                block.kind,
-                AcpLiveEventKind::Start | AcpLiveEventKind::Attach | AcpLiveEventKind::Config
-            ) || is_auto_perm
-                || (block.kind == AcpLiveEventKind::Tool && tool_collapsed);
+            let is_compact_block =
+                is_auto_perm || (block.kind == AcpLiveEventKind::Tool && tool_collapsed);
 
-            // In Merged mode, show the role/seat header once per contiguous seat run
-            // with a colored left stripe (`▎`) to visually separate roles cleanly.
+            // In Merged mode, emit a clean turn/seat header when the seat changes without a `Start`.
             if is_merged {
                 let seat_changed = last_merged_seat.as_deref() != Some(seat_display.as_str());
                 if seat_changed {
                     push_blank(&mut out, &mut tool_meta, &mut last_was_blank);
-                    let seat_hdr = Line::from(vec![
-                        make_bar(),
-                        Span::styled(
-                            format!("{}  ", block.ts),
-                            Style::default().fg(theme.muted).bg(bg),
-                        ),
-                        Span::styled(
-                            seat_display.clone(),
-                            Style::default()
-                                .fg(role_color)
-                                .bg(bg)
-                                .add_modifier(Modifier::BOLD),
-                        ),
-                    ]);
+                    let turn_hdr = build_turn_header_line(
+                        true,
+                        bar_glyph,
+                        rule_ch,
+                        sep_dot,
+                        &seat_display,
+                        &block.ts,
+                        role_color,
+                        theme,
+                        width,
+                    );
                     push_raw(
                         &mut out,
                         &mut tool_meta,
                         &mut last_was_blank,
-                        apply_search_highlight_line(&seat_hdr, search_query, theme),
+                        apply_search_highlight_line(&turn_hdr, search_query, theme),
                         None,
                     );
                     last_merged_seat = Some(seat_display.clone());
@@ -1256,65 +1311,177 @@ impl LiveState {
                 push_blank(&mut out, &mut tool_meta, &mut last_was_blank);
             }
 
-            let prefix_spans = |show_ts: bool| -> Vec<Span<'static>> {
+            let prefix_spans = |indent_body: bool| -> Vec<Span<'static>> {
                 if is_merged {
-                    vec![make_bar(), Span::styled(" ", Style::default().bg(bg))]
-                } else if show_ts {
-                    vec![Span::styled(
-                        format!("{}  ", block.ts),
-                        Style::default().fg(theme.muted).bg(bg),
-                    )]
-                } else {
+                    if indent_body {
+                        vec![make_bar(), Span::styled("  ", Style::default().bg(bg))]
+                    } else {
+                        vec![make_bar()]
+                    }
+                } else if indent_body {
                     vec![Span::styled("  ", Style::default().bg(bg))]
+                } else {
+                    Vec::new()
                 }
             };
 
             let body_wrap_w = width.saturating_sub(if is_merged { 6 } else { 4 }).max(16);
 
+            // Group runs of 2+ consecutive completed `Tool` calls for the same seat into a single
+            // expandable summary row (`▸ ✓ Ran 4 commands · Read 2 files`), while keeping any
+            // running or failed tool individually visible!
+            if is_completed_tool_block(block) {
+                let mut end_vi = vi + 1;
+                while end_vi < visible.len() {
+                    let (_, nb) = visible[end_vi];
+                    let nseat = nb.session_id.as_deref().unwrap_or(nb.role.as_str());
+                    if nseat == seat_display.as_str() && is_completed_tool_block(nb) {
+                        end_vi += 1;
+                    } else {
+                        break;
+                    }
+                }
+                if end_vi - vi >= 2 {
+                    let group_key = format!("toolgrp_{tool_key}");
+                    let group_collapsed =
+                        self.collapse_tool_details ^ self.collapsed_tools.contains(&group_key);
+                    let group_slice = &visible[vi..end_vi];
+                    let summary = summarize_tool_group(group_slice, ascii);
+                    if group_collapsed {
+                        let mut gspans = prefix_spans(false);
+                        gspans.push(Span::styled(
+                            format!("{} ", sym.fold_closed),
+                            Style::default().fg(theme.muted).bg(bg),
+                        ));
+                        gspans.push(Span::styled(
+                            format!("{} ", sym.done),
+                            Style::default()
+                                .fg(theme.success)
+                                .bg(bg)
+                                .add_modifier(Modifier::BOLD),
+                        ));
+                        gspans.push(Span::styled(
+                            truncate_display(&summary, width.saturating_sub(24), ascii),
+                            Style::default()
+                                .fg(theme.fg)
+                                .bg(bg)
+                                .add_modifier(Modifier::BOLD),
+                        ));
+                        gspans.push(Span::styled(
+                            "  (t / click)",
+                            Style::default().fg(theme.muted).bg(bg),
+                        ));
+                        push_raw(
+                            &mut out,
+                            &mut tool_meta,
+                            &mut last_was_blank,
+                            apply_search_highlight_line(&Line::from(gspans), search_query, theme),
+                            Some(group_key),
+                        );
+                        last_was_compact = true;
+                        vi = end_vi;
+                        continue;
+                    } else if self.collapse_tool_details {
+                        // User expanded this specific group while global collapse is on:
+                        // emit a quiet clickable fold-back header, then render each tool inside.
+                        let mut gspans = prefix_spans(false);
+                        gspans.push(Span::styled(
+                            format!("{} ", sym.fold_open),
+                            Style::default().fg(theme.muted).bg(bg),
+                        ));
+                        gspans.push(Span::styled(
+                            format!("{} ", sym.done),
+                            Style::default().fg(theme.success).bg(bg),
+                        ));
+                        gspans.push(Span::styled(
+                            summary,
+                            Style::default().fg(theme.muted).bg(bg),
+                        ));
+                        push_raw(
+                            &mut out,
+                            &mut tool_meta,
+                            &mut last_was_blank,
+                            apply_search_highlight_line(&Line::from(gspans), search_query, theme),
+                            Some(group_key),
+                        );
+                        for &(sub_idx, sub_block) in group_slice {
+                            let sub_key = sub_block
+                                .tool_id
+                                .clone()
+                                .unwrap_or_else(|| format!("tool_{sub_idx}"));
+                            let sub_collapsed = self.collapse_tool_details
+                                ^ self.collapsed_tools.contains(&sub_key);
+                            render_single_tool_block(
+                                sub_block,
+                                &sub_key,
+                                sub_collapsed,
+                                is_merged,
+                                bar_glyph,
+                                role_color,
+                                body_wrap_w,
+                                width,
+                                theme,
+                                sym,
+                                ascii,
+                                search_query,
+                                &mut out,
+                                &mut tool_meta,
+                                &mut last_was_blank,
+                                &mut last_was_compact,
+                            );
+                        }
+                        vi = end_vi;
+                        continue;
+                    }
+                    // When global `t` expand-all is active, render every tool in the run expanded.
+                    for &(sub_idx, sub_block) in group_slice {
+                        let sub_key = sub_block
+                            .tool_id
+                            .clone()
+                            .unwrap_or_else(|| format!("tool_{sub_idx}"));
+                        let sub_collapsed =
+                            self.collapse_tool_details ^ self.collapsed_tools.contains(&sub_key);
+                        render_single_tool_block(
+                            sub_block,
+                            &sub_key,
+                            sub_collapsed,
+                            is_merged,
+                            bar_glyph,
+                            role_color,
+                            body_wrap_w,
+                            width,
+                            theme,
+                            sym,
+                            ascii,
+                            search_query,
+                            &mut out,
+                            &mut tool_meta,
+                            &mut last_was_blank,
+                            &mut last_was_compact,
+                        );
+                    }
+                    vi = end_vi;
+                    continue;
+                }
+            }
+
             match block.kind {
                 AcpLiveEventKind::Start | AcpLiveEventKind::Attach | AcpLiveEventKind::Config => {
-                    let tag = format!("[{}]", block.kind.tag());
-                    let mut spans = prefix_spans(true);
-                    spans.push(Span::styled(
-                        format!("{tag} "),
-                        Style::default().fg(theme.muted).bg(bg),
-                    ));
-                    spans.push(Span::styled(
-                        truncate_display(
-                            &single_line_summary(&block.text),
-                            width.saturating_sub(22),
-                            ascii,
-                        ),
-                        Style::default().fg(theme.muted).bg(bg),
-                    ));
-                    push_raw(
-                        &mut out,
-                        &mut tool_meta,
-                        &mut last_was_blank,
-                        apply_search_highlight_line(&Line::from(spans), search_query, theme),
-                        None,
-                    );
-                    last_was_compact = true;
+                    // Handled above by contiguous lifecycle folding.
                 }
                 AcpLiveEventKind::Thought => {
-                    // `[THOUGHT]` visibility is controlled solely by `v` / `live_show_thoughts`
+                    // Subtle dimmed `│` rail; visibility controlled strictly by `v` / `live_show_thoughts`
                     // (no per-block mouse or keyboard fold/unfold).
-                    let clean_lines = trim_block_lines(wrap_block_text(&block.text, body_wrap_w));
+                    let thought_w = body_wrap_w.saturating_sub(2).max(14);
+                    let clean_lines = trim_block_lines(wrap_block_text(&block.text, thought_w));
+                    let rail_style = Style::default().fg(theme.border).bg(bg);
                     let thought_style = Style::default()
                         .fg(theme.muted)
                         .bg(bg)
                         .add_modifier(Modifier::ITALIC);
-                    let mut hdr_spans = prefix_spans(true);
-                    hdr_spans.push(Span::styled("[THOUGHT]", thought_style));
-                    push_raw(
-                        &mut out,
-                        &mut tool_meta,
-                        &mut last_was_blank,
-                        apply_search_highlight_line(&Line::from(hdr_spans), search_query, theme),
-                        None,
-                    );
                     for wrapped in clean_lines {
                         let mut bspans = prefix_spans(false);
+                        bspans.push(Span::styled(rail_glyph, rail_style));
                         bspans.push(Span::styled(wrapped, thought_style));
                         push_raw(
                             &mut out,
@@ -1328,154 +1495,31 @@ impl LiveState {
                     last_was_compact = false;
                 }
                 AcpLiveEventKind::Tool => {
-                    let raw_name = block.tool_name.as_deref().unwrap_or("tool");
-                    let clean_name = single_line_summary(raw_name);
-                    let st = block.status.as_deref().unwrap_or("running");
-                    let (st_icon, st_color) = match st {
-                        "completed" | "done" | "ok" => (sym.done, theme.success),
-                        "failed" | "error" => (sym.error, theme.error),
-                        _ => (sym.running, theme.accent),
-                    };
-                    let max_title_w = width
-                        .saturating_sub(if is_merged { 28 } else { 34 })
-                        .max(12);
-                    let short_name = truncate_display(&clean_name, max_title_w, ascii);
-                    let title_was_truncated = short_name != clean_name;
-                    let pretty_args = block.args.as_deref().and_then(pretty_tool_args);
-                    let pretty_res = block.result.as_deref().and_then(pretty_tool_result);
-                    let has_details =
-                        title_was_truncated || pretty_args.is_some() || pretty_res.is_some();
-
-                    let fold_glyph = if has_details {
-                        if tool_collapsed {
-                            format!("{} ", sym.fold_closed)
-                        } else {
-                            format!("{} ", sym.fold_open)
-                        }
-                    } else {
-                        String::new()
-                    };
-                    let mut hdr_spans = prefix_spans(true);
-                    hdr_spans.push(Span::styled(
-                        fold_glyph,
-                        Style::default().fg(theme.muted).bg(bg),
-                    ));
-                    hdr_spans.push(Span::styled(
-                        "[TOOL] ",
-                        Style::default()
-                            .fg(theme.info)
-                            .bg(bg)
-                            .add_modifier(Modifier::BOLD),
-                    ));
-                    hdr_spans.push(Span::styled(
-                        short_name,
-                        Style::default()
-                            .fg(theme.fg)
-                            .bg(bg)
-                            .add_modifier(Modifier::BOLD),
-                    ));
-                    hdr_spans.push(Span::styled("  ", Style::default().bg(bg)));
-                    hdr_spans.push(Span::styled(
-                        format!("{st_icon} {st}"),
-                        Style::default()
-                            .fg(st_color)
-                            .bg(bg)
-                            .add_modifier(Modifier::BOLD),
-                    ));
-                    push_raw(
+                    render_single_tool_block(
+                        block,
+                        &tool_key,
+                        tool_collapsed,
+                        is_merged,
+                        bar_glyph,
+                        role_color,
+                        body_wrap_w,
+                        width,
+                        theme,
+                        sym,
+                        ascii,
+                        search_query,
                         &mut out,
                         &mut tool_meta,
                         &mut last_was_blank,
-                        apply_search_highlight_line(&Line::from(hdr_spans), search_query, theme),
-                        Some(tool_key.clone()),
+                        &mut last_was_compact,
                     );
-                    if !tool_collapsed {
-                        if title_was_truncated {
-                            for wrapped in trim_block_lines(wrap_block_text(
-                                &format!("cmd: {clean_name}"),
-                                body_wrap_w,
-                            )) {
-                                let mut aspans = prefix_spans(false);
-                                aspans.push(Span::styled(
-                                    wrapped,
-                                    Style::default().fg(theme.muted).bg(bg),
-                                ));
-                                push_raw(
-                                    &mut out,
-                                    &mut tool_meta,
-                                    &mut last_was_blank,
-                                    apply_search_highlight_line(
-                                        &Line::from(aspans),
-                                        search_query,
-                                        theme,
-                                    ),
-                                    None,
-                                );
-                            }
-                        }
-                        if let Some(args) = pretty_args {
-                            // Avoid duplicating exact command already printed above.
-                            if !title_was_truncated || !args.starts_with("cmd: ") {
-                                for wrapped in trim_block_lines(wrap_block_text(&args, body_wrap_w))
-                                {
-                                    let mut aspans = prefix_spans(false);
-                                    aspans.push(Span::styled(
-                                        wrapped,
-                                        Style::default().fg(theme.muted).bg(bg),
-                                    ));
-                                    push_raw(
-                                        &mut out,
-                                        &mut tool_meta,
-                                        &mut last_was_blank,
-                                        apply_search_highlight_line(
-                                            &Line::from(aspans),
-                                            search_query,
-                                            theme,
-                                        ),
-                                        None,
-                                    );
-                                }
-                            }
-                        }
-                        if let Some(res) = pretty_res {
-                            let summary = format!(
-                                "{} {} ({})",
-                                sym.arrow,
-                                st,
-                                truncate_display(&res, width.saturating_sub(22), ascii)
-                            );
-                            let mut rspans = prefix_spans(false);
-                            rspans
-                                .push(Span::styled(summary, Style::default().fg(st_color).bg(bg)));
-                            push_raw(
-                                &mut out,
-                                &mut tool_meta,
-                                &mut last_was_blank,
-                                apply_search_highlight_line(
-                                    &Line::from(rspans),
-                                    search_query,
-                                    theme,
-                                ),
-                                None,
-                            );
-                        }
-                        push_blank(&mut out, &mut tool_meta, &mut last_was_blank);
-                        last_was_compact = false;
-                    } else {
-                        last_was_compact = true;
-                    }
                 }
                 AcpLiveEventKind::Agent | AcpLiveEventKind::Plan => {
                     let is_plan = block.kind == AcpLiveEventKind::Plan;
-                    let (tag_str, tag_color) = if is_plan {
-                        ("[PLAN]", theme.warning)
-                    } else {
-                        ("[AGENT]", theme.accent)
-                    };
                     let block_key = format!("block_{block_idx}");
 
-                    // Render `[AGENT]` Markdown cleanly (bold, inline code, links, lists, tables,
-                    // syntax-highlighted code blocks) via Orbit's shared Markdown engine!
+                    // Render prose-first Markdown cleanly via Orbit's shared Markdown engine
+                    // (no noisy `[AGENT]` bracket tag line).
                     let styled_body_lines: Vec<Vec<Span<'static>>> = if !is_plan {
                         let md = crate::markdown::render_markdown_cached(
                             block.text.trim(),
@@ -1508,62 +1552,62 @@ impl LiveState {
                     let needs_trunc = styled_body_lines.len() > LONG_OUTPUT_PREVIEW_LINES;
                     let expanded = !needs_trunc || self.collapsed_tools.contains(&block_key);
 
-                    let mut hdr_spans = prefix_spans(true);
-                    if needs_trunc {
+                    if is_plan {
+                        let mut hdr_spans = prefix_spans(false);
                         hdr_spans.push(Span::styled(
-                            format!(
-                                "{} ",
-                                if expanded {
-                                    sym.fold_open
-                                } else {
-                                    sym.fold_closed
-                                }
-                            ),
-                            Style::default().fg(theme.muted).bg(bg),
+                            "Plan",
+                            Style::default()
+                                .fg(theme.warning)
+                                .bg(bg)
+                                .add_modifier(Modifier::BOLD),
                         ));
+                        push_raw(
+                            &mut out,
+                            &mut tool_meta,
+                            &mut last_was_blank,
+                            apply_search_highlight_line(
+                                &Line::from(hdr_spans),
+                                search_query,
+                                theme,
+                            ),
+                            needs_trunc.then(|| block_key.clone()),
+                        );
                     }
-                    hdr_spans.push(Span::styled(
-                        tag_str,
-                        Style::default()
-                            .fg(tag_color)
-                            .bg(bg)
-                            .add_modifier(Modifier::BOLD),
-                    ));
-                    push_raw(
-                        &mut out,
-                        &mut tool_meta,
-                        &mut last_was_blank,
-                        apply_search_highlight_line(&Line::from(hdr_spans), search_query, theme),
-                        needs_trunc.then(|| block_key.clone()),
-                    );
 
                     let visible_count = if expanded {
                         styled_body_lines.len()
                     } else {
                         LONG_OUTPUT_PREVIEW_LINES
                     };
-                    for body_spans in styled_body_lines.iter().take(visible_count) {
-                        let mut bspans = prefix_spans(false);
+                    for (line_i, body_spans) in
+                        styled_body_lines.iter().take(visible_count).enumerate()
+                    {
+                        let mut bspans = prefix_spans(is_plan);
                         bspans.extend(body_spans.iter().cloned());
+                        let toggle = if !is_plan && needs_trunc && line_i == 0 {
+                            Some(block_key.clone())
+                        } else {
+                            None
+                        };
                         push_raw(
                             &mut out,
                             &mut tool_meta,
                             &mut last_was_blank,
                             apply_search_highlight_line(&Line::from(bspans), search_query, theme),
-                            None,
+                            toggle,
                         );
                     }
                     if needs_trunc && !expanded {
                         let hidden_n = styled_body_lines.len() - LONG_OUTPUT_PREVIEW_LINES;
                         let ellipsis = if ascii { "..." } else { "…" };
-                        let mut more_spans = prefix_spans(false);
+                        let mut more_spans = prefix_spans(is_plan);
                         more_spans.push(Span::styled(
                             format!(
-                                "{} {ellipsis} (+{hidden_n} more lines · Enter/click to expand)",
+                                "{} {ellipsis} +{hidden_n} lines (Enter/click to expand)",
                                 sym.fold_closed
                             ),
                             Style::default()
-                                .fg(theme.accent)
+                                .fg(theme.muted)
                                 .bg(bg)
                                 .add_modifier(Modifier::ITALIC),
                         ));
@@ -1584,9 +1628,9 @@ impl LiveState {
                 }
                 AcpLiveEventKind::Perm => {
                     if is_auto_perm {
-                        // Opt B: quiet 1-line muted note for workspace_auto approvals so real
-                        // pending/human permission prompts jump off the screen.
-                        let mut spans = prefix_spans(true);
+                        // Quiet 1-line muted note for `workspace_auto` approvals so real
+                        // pending human permission prompts jump off the screen.
+                        let mut spans = prefix_spans(false);
                         spans.push(Span::styled(
                             format!("{} auto-approved ", sym.done),
                             Style::default().fg(theme.muted).bg(bg),
@@ -1594,7 +1638,7 @@ impl LiveState {
                         spans.push(Span::styled(
                             truncate_display(
                                 &single_line_summary(&block.text),
-                                width.saturating_sub(28),
+                                width.saturating_sub(24),
                                 ascii,
                             ),
                             Style::default().fg(theme.muted).bg(bg),
@@ -1609,16 +1653,21 @@ impl LiveState {
                         last_was_compact = true;
                     } else {
                         let st = block.status.as_deref().unwrap_or("pending");
-                        let (color, suffix) = match st {
-                            "approved" => (theme.success, format!("{} approved", sym.done)),
-                            "cancelled" | "denied" => {
-                                (theme.error, format!("{} cancelled", sym.error))
+                        let (color, lead_label) = match st {
+                            "approved" => {
+                                (theme.success, format!("{} Permission approved: ", sym.done))
                             }
-                            _ => (theme.warning, format!("{} pending", sym.blocked)),
+                            "cancelled" | "denied" => {
+                                (theme.error, format!("{} Permission cancelled: ", sym.error))
+                            }
+                            _ => (
+                                theme.warning,
+                                format!("{} Permission required: ", sym.blocked),
+                            ),
                         };
-                        let mut hdr_spans = prefix_spans(true);
+                        let mut hdr_spans = prefix_spans(false);
                         hdr_spans.push(Span::styled(
-                            "[PERM] ",
+                            lead_label,
                             Style::default()
                                 .fg(color)
                                 .bg(bg)
@@ -1627,11 +1676,11 @@ impl LiveState {
                         hdr_spans.push(Span::styled(
                             truncate_display(
                                 &single_line_summary(&block.text),
-                                width.saturating_sub(22),
+                                width.saturating_sub(28),
                                 ascii,
                             ),
                             Style::default()
-                                .fg(theme.warning)
+                                .fg(theme.fg)
                                 .bg(bg)
                                 .add_modifier(Modifier::BOLD),
                         ));
@@ -1649,65 +1698,123 @@ impl LiveState {
                         let has_pending_perm = st == "pending"
                             && block.card_id.as_deref().is_some()
                             && block.card_id.as_deref() == pending_perm.as_deref();
-                        let hint = if has_pending_perm {
-                            "  ·  a choose · y allow once · n cancel"
-                        } else {
-                            ""
-                        };
-                        let detail_text = match block.result.as_deref() {
-                            Some(res) if !res.is_empty() => format!("{suffix} ({res}){hint}"),
-                            _ => format!("{suffix}{hint}"),
-                        };
-                        let mut dspans = prefix_spans(false);
-                        dspans.push(Span::styled(
-                            detail_text,
-                            Style::default()
-                                .fg(color)
-                                .bg(bg)
-                                .add_modifier(Modifier::BOLD),
-                        ));
-                        push_raw(
-                            &mut out,
-                            &mut tool_meta,
-                            &mut last_was_blank,
-                            apply_search_highlight_line(&Line::from(dspans), search_query, theme),
-                            None,
-                        );
+                        if has_pending_perm {
+                            let mut dspans = prefix_spans(true);
+                            dspans.push(Span::styled(
+                                "a choose · y allow once · n cancel",
+                                Style::default()
+                                    .fg(theme.warning)
+                                    .bg(bg)
+                                    .add_modifier(Modifier::BOLD),
+                            ));
+                            push_raw(
+                                &mut out,
+                                &mut tool_meta,
+                                &mut last_was_blank,
+                                apply_search_highlight_line(
+                                    &Line::from(dspans),
+                                    search_query,
+                                    theme,
+                                ),
+                                None,
+                            );
+                        } else if let Some(res) = block.result.as_deref().filter(|r| !r.is_empty())
+                        {
+                            let mut dspans = prefix_spans(true);
+                            dspans.push(Span::styled(
+                                res.to_string(),
+                                Style::default().fg(color).bg(bg),
+                            ));
+                            push_raw(
+                                &mut out,
+                                &mut tool_meta,
+                                &mut last_was_blank,
+                                apply_search_highlight_line(
+                                    &Line::from(dspans),
+                                    search_query,
+                                    theme,
+                                ),
+                                None,
+                            );
+                        }
                         push_blank(&mut out, &mut tool_meta, &mut last_was_blank);
                         last_was_compact = false;
                     }
                 }
                 AcpLiveEventKind::End | AcpLiveEventKind::Error => {
                     let is_err = block.kind == AcpLiveEventKind::Error;
-                    let color = if is_err { theme.error } else { theme.success };
-                    let tag = if is_err { "[ERROR] " } else { "[END] " };
-                    let mut hdr_spans = prefix_spans(true);
-                    hdr_spans.push(Span::styled(
-                        tag,
-                        Style::default()
-                            .fg(color)
-                            .bg(bg)
-                            .add_modifier(Modifier::BOLD),
-                    ));
-                    hdr_spans.push(Span::styled(
-                        truncate_display(
-                            &single_line_summary(&block.text),
-                            width.saturating_sub(22),
-                            ascii,
-                        ),
-                        Style::default().fg(color).bg(bg),
-                    ));
-                    push_raw(
-                        &mut out,
-                        &mut tool_meta,
-                        &mut last_was_blank,
-                        apply_search_highlight_line(&Line::from(hdr_spans), search_query, theme),
-                        None,
-                    );
+                    let summary = single_line_summary(&block.text);
+                    if is_err {
+                        let mut hdr_spans = prefix_spans(false);
+                        hdr_spans.push(Span::styled(
+                            format!("{} Error: ", sym.error),
+                            Style::default()
+                                .fg(theme.error)
+                                .bg(bg)
+                                .add_modifier(Modifier::BOLD),
+                        ));
+                        hdr_spans.push(Span::styled(
+                            truncate_display(&summary, width.saturating_sub(16), ascii),
+                            Style::default().fg(theme.error).bg(bg),
+                        ));
+                        push_raw(
+                            &mut out,
+                            &mut tool_meta,
+                            &mut last_was_blank,
+                            apply_search_highlight_line(
+                                &Line::from(hdr_spans),
+                                search_query,
+                                theme,
+                            ),
+                            None,
+                        );
+                    } else {
+                        let dur_part = seat_turn_start_ms
+                            .get(&seat_display)
+                            .and_then(|start| {
+                                let secs = block.epoch_ms.saturating_sub(*start) / 1000;
+                                (secs > 0).then(|| format!("{sep_dot}{secs}s"))
+                            })
+                            .unwrap_or_default();
+                        let detail_part = if summary.is_empty()
+                            || summary.eq_ignore_ascii_case("stopReason=end_turn")
+                            || summary.eq_ignore_ascii_case("end_turn")
+                        {
+                            String::new()
+                        } else {
+                            format!(
+                                "{sep_dot}{}",
+                                truncate_display(&summary, width.saturating_sub(28), ascii)
+                            )
+                        };
+                        let mut hdr_spans = prefix_spans(false);
+                        hdr_spans.push(Span::styled(
+                            format!("{} Turn complete", sym.done),
+                            Style::default().fg(theme.success).bg(bg),
+                        ));
+                        if !dur_part.is_empty() || !detail_part.is_empty() {
+                            hdr_spans.push(Span::styled(
+                                format!("{dur_part}{detail_part}"),
+                                Style::default().fg(theme.muted).bg(bg),
+                            ));
+                        }
+                        push_raw(
+                            &mut out,
+                            &mut tool_meta,
+                            &mut last_was_blank,
+                            apply_search_highlight_line(
+                                &Line::from(hdr_spans),
+                                search_query,
+                                theme,
+                            ),
+                            None,
+                        );
+                    }
                     push_blank(&mut out, &mut tool_meta, &mut last_was_blank);
                     last_was_compact = false;
                 }
             }
+            vi += 1;
         }
 
         // Trim any trailing blank separator line so scrolling to the bottom lands directly
@@ -2262,7 +2369,482 @@ fn is_nav_row_selected(live: &LiveState, target: &LiveNavTarget) -> bool {
     }
 }
 
-const LONG_OUTPUT_PREVIEW_LINES: usize = 3;
+const LONG_OUTPUT_PREVIEW_LINES: usize = 6;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ToolVerb {
+    Command,
+    Read,
+    Edit,
+    Search,
+    Other,
+}
+
+#[derive(Debug, Clone)]
+struct ToolPresentation {
+    verb: ToolVerb,
+    /// Verb-peeled concise header (e.g. `Read orbit_opt/state.md`, `$ cargo test --offline`).
+    label: String,
+    /// Full un-truncated command/title when expanded details need to show it.
+    full_cmd: Option<String>,
+}
+
+fn is_completed_tool_block(block: &AcpTranscriptBlock) -> bool {
+    block.kind == AcpLiveEventKind::Tool
+        && matches!(block.status.as_deref(), Some("completed" | "done" | "ok"))
+}
+
+fn is_generic_tool_name(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "" | "tool"
+            | "bash"
+            | "shell"
+            | "sh"
+            | "zsh"
+            | "execute"
+            | "exec"
+            | "terminal"
+            | "run_cmd"
+            | "run_command"
+            | "run_shell_command"
+    ) || lower.starts_with("call_")
+        || lower.starts_with("tc_")
+        || lower.starts_with("toolu_")
+}
+
+fn short_target_path(raw: &str) -> String {
+    let trimmed = raw.trim().trim_matches('"').trim_matches('\'');
+    let clean = trimmed
+        .strip_prefix("path:")
+        .or_else(|| trimmed.strip_prefix("file_path:"))
+        .unwrap_or(trimmed)
+        .trim();
+    let parts: Vec<&str> = clean.split('/').filter(|p| !p.is_empty()).collect();
+    if parts.len() <= 2 {
+        clean.to_string()
+    } else {
+        format!("{}/{}", parts[parts.len() - 2], parts[parts.len() - 1])
+    }
+}
+
+fn extract_arg_field(args: Option<&str>, keys: &[&str]) -> Option<String> {
+    let trimmed = args?.trim();
+    if trimmed.is_empty() || trimmed == "{}" {
+        return None;
+    }
+    if trimmed.starts_with('{')
+        && let Ok(serde_json::Value::Object(map)) =
+            serde_json::from_str::<serde_json::Value>(trimmed)
+    {
+        for k in keys {
+            if let Some(v) = map.get(*k).and_then(|v| v.as_str()) {
+                let s = single_line_summary(v);
+                if !s.is_empty() {
+                    return Some(s);
+                }
+            }
+        }
+    }
+    for k in keys {
+        let prefix = format!("{k}:");
+        if let Some(rest) = trimmed.strip_prefix(&prefix) {
+            let s = single_line_summary(rest);
+            if !s.is_empty() {
+                return Some(s);
+            }
+        }
+    }
+    None
+}
+
+fn format_tool_presentation(block: &AcpTranscriptBlock) -> ToolPresentation {
+    let raw_name = block.tool_name.as_deref().unwrap_or("tool");
+    let clean_name = single_line_summary(raw_name);
+    let lower = clean_name.to_ascii_lowercase();
+    let args_ref = block.args.as_deref();
+
+    // 1. Read-like tools
+    if matches!(
+        lower.as_str(),
+        "read_file" | "read" | "view_file" | "open_file" | "cat"
+    ) || lower.starts_with("read ")
+    {
+        let target = extract_arg_field(args_ref, &["Path", "path", "file_path", "file"])
+            .or_else(|| clean_name.strip_prefix("read ").map(str::to_string))
+            .or_else(|| clean_name.strip_prefix("Read ").map(str::to_string))
+            .or_else(|| args_ref.map(single_line_summary).filter(|s| !s.is_empty()));
+        let label = match target {
+            Some(t) => format!("Read {}", short_target_path(&t)),
+            None => "Read".to_string(),
+        };
+        return ToolPresentation {
+            verb: ToolVerb::Read,
+            label,
+            full_cmd: None,
+        };
+    }
+
+    // 2. Edit / Write tools
+    if matches!(
+        lower.as_str(),
+        "write_file" | "edit_file" | "edit" | "write" | "replace_file_content" | "patch_file"
+    ) || lower.starts_with("edit ")
+        || lower.starts_with("write ")
+    {
+        let verb_word = if lower.starts_with("write") {
+            "Write"
+        } else {
+            "Edit"
+        };
+        let target = extract_arg_field(args_ref, &["Path", "path", "file_path", "file"])
+            .or_else(|| clean_name.split_once(' ').map(|(_, r)| r.to_string()))
+            .or_else(|| args_ref.map(single_line_summary).filter(|s| !s.is_empty()));
+        let label = match target {
+            Some(t) => format!("{verb_word} {}", short_target_path(&t)),
+            None => verb_word.to_string(),
+        };
+        return ToolPresentation {
+            verb: ToolVerb::Edit,
+            label,
+            full_cmd: None,
+        };
+    }
+
+    // 3. Search tools
+    if matches!(
+        lower.as_str(),
+        "grep" | "rg" | "grep_search" | "find_by_name" | "glob" | "search" | "list_dir"
+    ) {
+        let query = extract_arg_field(args_ref, &["Query", "query", "pattern", "path", "Path"])
+            .or_else(|| args_ref.map(single_line_summary).filter(|s| !s.is_empty()));
+        let label = match query {
+            Some(q) => format!("Search {q}"),
+            None => "Search".to_string(),
+        };
+        return ToolPresentation {
+            verb: ToolVerb::Search,
+            label,
+            full_cmd: None,
+        };
+    }
+
+    // 4. Generic shell/command tools (e.g. pi-acp `"bash"` / `"call_00_..."` / `"run_cmd"`)
+    if is_generic_tool_name(&clean_name) {
+        if let Some(cmd) = extract_arg_field(args_ref, &["CommandLine", "command", "cmd"]) {
+            return ToolPresentation {
+                verb: ToolVerb::Command,
+                label: format!("$ {cmd}"),
+                full_cmd: Some(cmd),
+            };
+        }
+        if let Some(path) = extract_arg_field(args_ref, &["Path", "path", "file_path"]) {
+            return ToolPresentation {
+                verb: ToolVerb::Read,
+                label: format!("Read {}", short_target_path(&path)),
+                full_cmd: None,
+            };
+        }
+        if let Some(raw_arg) = args_ref.map(single_line_summary).filter(|s| !s.is_empty())
+            && !raw_arg.starts_with('{')
+        {
+            return ToolPresentation {
+                verb: ToolVerb::Command,
+                label: format!("$ {raw_arg}"),
+                full_cmd: Some(raw_arg),
+            };
+        }
+        return ToolPresentation {
+            verb: ToolVerb::Command,
+            label: if clean_name.is_empty() {
+                "$ command".to_string()
+            } else {
+                clean_name
+            },
+            full_cmd: None,
+        };
+    }
+
+    // 5. Shell-like raw titles (e.g. `"git status && ..."`, `"cargo test"`)
+    if lower.starts_with("git ")
+        || lower.starts_with("cargo ")
+        || lower.starts_with("python")
+        || lower.starts_with("pytest")
+        || lower.starts_with("orbit ")
+        || lower.starts_with("ls ")
+        || lower.starts_with("rg ")
+        || lower.starts_with("grep ")
+        || lower.starts_with("npm ")
+        || lower.starts_with("npx ")
+    {
+        return ToolPresentation {
+            verb: ToolVerb::Command,
+            label: format!("$ {clean_name}"),
+            full_cmd: Some(clean_name),
+        };
+    }
+
+    ToolPresentation {
+        verb: ToolVerb::Other,
+        label: clean_name,
+        full_cmd: None,
+    }
+}
+
+fn summarize_tool_group(group: &[(usize, &AcpTranscriptBlock)], ascii: bool) -> String {
+    let mut commands = 0usize;
+    let mut reads = 0usize;
+    let mut edits = 0usize;
+    let mut searches = 0usize;
+    let mut others = 0usize;
+    for (_, b) in group {
+        match format_tool_presentation(b).verb {
+            ToolVerb::Command => commands += 1,
+            ToolVerb::Read => reads += 1,
+            ToolVerb::Edit => edits += 1,
+            ToolVerb::Search => searches += 1,
+            ToolVerb::Other => others += 1,
+        }
+    }
+    let mut parts = Vec::new();
+    if commands > 0 {
+        parts.push(format!(
+            "Ran {commands} {}",
+            if commands == 1 { "command" } else { "commands" }
+        ));
+    }
+    if reads > 0 {
+        parts.push(format!(
+            "Read {reads} {}",
+            if reads == 1 { "file" } else { "files" }
+        ));
+    }
+    if edits > 0 {
+        parts.push(format!(
+            "Edited {edits} {}",
+            if edits == 1 { "file" } else { "files" }
+        ));
+    }
+    if searches > 0 {
+        parts.push(format!(
+            "{searches} {}",
+            if searches == 1 { "search" } else { "searches" }
+        ));
+    }
+    if others > 0 {
+        parts.push(format!(
+            "Ran {others} {}",
+            if others == 1 { "tool" } else { "tools" }
+        ));
+    }
+    let sep = if ascii { " | " } else { " · " };
+    parts.join(sep)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_turn_header_line(
+    is_merged: bool,
+    bar_glyph: &'static str,
+    rule_ch: &'static str,
+    sep_dot: &'static str,
+    seat_display: &str,
+    ts: &str,
+    role_color: Color,
+    theme: &Theme,
+    width: usize,
+) -> Line<'static> {
+    let bg = theme.panel_bg;
+    let rule_style = Style::default().fg(theme.border).bg(bg);
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    let mut used = 0usize;
+    if is_merged {
+        spans.push(Span::styled(
+            bar_glyph,
+            Style::default().fg(role_color).bg(bg),
+        ));
+        used += UnicodeWidthStr::width(bar_glyph);
+    }
+    let lead = format!("{rule_ch}{rule_ch} ");
+    used += UnicodeWidthStr::width(lead.as_str());
+    spans.push(Span::styled(lead, rule_style));
+
+    spans.push(Span::styled(
+        seat_display.to_string(),
+        Style::default()
+            .fg(role_color)
+            .bg(bg)
+            .add_modifier(Modifier::BOLD),
+    ));
+    used += UnicodeWidthStr::width(seat_display);
+
+    let ts_part = format!("{sep_dot}{ts} ");
+    used += UnicodeWidthStr::width(ts_part.as_str());
+    spans.push(Span::styled(
+        ts_part,
+        Style::default().fg(theme.muted).bg(bg),
+    ));
+
+    let rem = width.saturating_sub(used).clamp(2, 48);
+    spans.push(Span::styled(rule_ch.repeat(rem), rule_style));
+    Line::from(spans)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_single_tool_block(
+    block: &AcpTranscriptBlock,
+    tool_key: &str,
+    tool_collapsed: bool,
+    is_merged: bool,
+    bar_glyph: &'static str,
+    role_color: Color,
+    body_wrap_w: usize,
+    width: usize,
+    theme: &Theme,
+    sym: &SymbolSet,
+    ascii: bool,
+    search_query: Option<&str>,
+    out: &mut Vec<Line<'static>>,
+    tool_meta: &mut Vec<Option<String>>,
+    last_was_blank: &mut bool,
+    last_was_compact: &mut bool,
+) {
+    let bg = theme.panel_bg;
+    let make_prefix = |indent: bool| -> Vec<Span<'static>> {
+        if is_merged {
+            let bar = Span::styled(bar_glyph, Style::default().fg(role_color).bg(bg));
+            if indent {
+                vec![bar, Span::styled("  ", Style::default().bg(bg))]
+            } else {
+                vec![bar]
+            }
+        } else if indent {
+            vec![Span::styled("  ", Style::default().bg(bg))]
+        } else {
+            Vec::new()
+        }
+    };
+
+    let pres = format_tool_presentation(block);
+    let st = block.status.as_deref().unwrap_or("running");
+    let (st_icon, st_color) = match st {
+        "completed" | "done" | "ok" => (sym.done, theme.success),
+        "failed" | "error" => (sym.error, theme.error),
+        _ => (sym.running, theme.accent),
+    };
+    let max_title_w = width
+        .saturating_sub(if is_merged { 14 } else { 12 })
+        .max(14);
+    let short_label = truncate_display(&pres.label, max_title_w, ascii);
+    let title_was_truncated = short_label != pres.label;
+    let pretty_args = block.args.as_deref().and_then(pretty_tool_args);
+    let pretty_res = block.result.as_deref().and_then(pretty_tool_result);
+    let has_details = title_was_truncated || pretty_args.is_some() || pretty_res.is_some();
+
+    let fold_glyph = if has_details {
+        if tool_collapsed {
+            format!("{} ", sym.fold_closed)
+        } else {
+            format!("{} ", sym.fold_open)
+        }
+    } else {
+        "  ".to_string()
+    };
+
+    let mut hdr_spans = make_prefix(false);
+    hdr_spans.push(Span::styled(
+        fold_glyph,
+        Style::default().fg(theme.muted).bg(bg),
+    ));
+    hdr_spans.push(Span::styled(
+        format!("{st_icon} "),
+        Style::default()
+            .fg(st_color)
+            .bg(bg)
+            .add_modifier(Modifier::BOLD),
+    ));
+    hdr_spans.push(Span::styled(
+        short_label,
+        Style::default()
+            .fg(if st == "failed" || st == "error" {
+                theme.error
+            } else {
+                theme.fg
+            })
+            .bg(bg)
+            .add_modifier(Modifier::BOLD),
+    ));
+    *last_was_blank = false;
+    out.push(apply_search_highlight_line(
+        &Line::from(hdr_spans),
+        search_query,
+        theme,
+    ));
+    tool_meta.push(Some(tool_key.to_string()));
+
+    if !tool_collapsed {
+        if let Some(full_cmd) = pres.full_cmd.as_deref().filter(|_| title_was_truncated) {
+            for wrapped in
+                trim_block_lines(wrap_block_text(&format!("cmd: {full_cmd}"), body_wrap_w))
+            {
+                let mut aspans = make_prefix(true);
+                aspans.push(Span::styled(
+                    wrapped,
+                    Style::default().fg(theme.muted).bg(bg),
+                ));
+                *last_was_blank = false;
+                out.push(apply_search_highlight_line(
+                    &Line::from(aspans),
+                    search_query,
+                    theme,
+                ));
+                tool_meta.push(None);
+            }
+        }
+        if let Some(args) = pretty_args
+            && (!title_was_truncated || !args.starts_with("cmd: "))
+        {
+            for wrapped in trim_block_lines(wrap_block_text(&args, body_wrap_w)) {
+                let mut aspans = make_prefix(true);
+                aspans.push(Span::styled(
+                    wrapped,
+                    Style::default().fg(theme.muted).bg(bg),
+                ));
+                *last_was_blank = false;
+                out.push(apply_search_highlight_line(
+                    &Line::from(aspans),
+                    search_query,
+                    theme,
+                ));
+                tool_meta.push(None);
+            }
+        }
+        if let Some(res) = pretty_res {
+            let summary = format!(
+                "{} {}",
+                sym.arrow,
+                truncate_display(&res, width.saturating_sub(14), ascii)
+            );
+            let mut rspans = make_prefix(true);
+            rspans.push(Span::styled(summary, Style::default().fg(st_color).bg(bg)));
+            *last_was_blank = false;
+            out.push(apply_search_highlight_line(
+                &Line::from(rspans),
+                search_query,
+                theme,
+            ));
+            tool_meta.push(None);
+        }
+        if !*last_was_blank {
+            out.push(Line::styled("", Style::default().bg(bg)));
+            tool_meta.push(None);
+            *last_was_blank = true;
+        }
+        *last_was_compact = false;
+    } else {
+        *last_was_compact = true;
+    }
+}
 
 fn single_line_summary(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")

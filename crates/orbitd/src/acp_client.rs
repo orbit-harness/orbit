@@ -393,6 +393,10 @@ pub fn is_workspace_safe_permission(params: &Value, root: &Path) -> bool {
         || title.starts_with("git show")
         || title.starts_with("ls ")
         || title.starts_with("rg ")
+        || title.starts_with("grep ")
+        || title.starts_with("head ")
+        || title.starts_with("tail ")
+        || title.starts_with("cat ")
         || title.starts_with("orbit ")
         || title.contains("/orbit ")
 }
@@ -1324,6 +1328,39 @@ mod tests {
             }
         });
         assert!(is_workspace_safe_permission(&orbit_handoff, &main_repo));
+
+        // Safe read-only inspection commands -> safe!
+        for safe_cmd in [
+            "grep -n 'ok' src_file.rs",
+            "head -n 20 src_file.rs",
+            "tail -n 20 src_file.rs",
+            "cat src_file.rs",
+        ] {
+            let cmd = json!({
+                "toolCall": {
+                    "kind": "execute",
+                    "title": safe_cmd
+                }
+            });
+            assert!(
+                is_workspace_safe_permission(&cmd, &main_repo),
+                "expected safe: {safe_cmd}"
+            );
+        }
+
+        // Sensitive paths remain blocked even with read-only command prefixes!
+        for blocked_cmd in ["cat /etc/passwd", "grep secret ~/.ssh/id_rsa"] {
+            let cmd = json!({
+                "toolCall": {
+                    "kind": "execute",
+                    "title": blocked_cmd
+                }
+            });
+            assert!(
+                !is_workspace_safe_permission(&cmd, &main_repo),
+                "expected blocked: {blocked_cmd}"
+            );
+        }
 
         // External file outside repo + worktrees -> blocked!
         let ext_edit = json!({
