@@ -1010,6 +1010,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "orbit-protocol"
+version = "0.3.3"
+dependencies = [
+ "orbit-core",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.24",
+]
+
+[[package]]
 name = "orbit-tui"
 version = "0.3.3"
 dependencies = [

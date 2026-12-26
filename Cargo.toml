@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/orbit-core",
     "crates/orbit-actions",
+    "crates/orbit-protocol",
     "crates/orbit-index",
     "crates/orbit-cli",
     "crates/orbit-tui",
