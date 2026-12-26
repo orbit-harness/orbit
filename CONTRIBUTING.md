@@ -61,6 +61,19 @@ fmt/clippy/test matrix, the Python 3.10/3.12 unittest matrix, and `mkdocs build 
 Do not call `coord.py check` on the repository root in CI because `.orbit/` and `ORBIT.md`
 are absent from a fresh GitHub checkout; isolated fixture tests cover that behavior instead.
 
+## Commits, DCO and pre-commit
+
+- **DCO sign-off:** every non-merge commit needs a `Signed-off-by: Name <email>`
+  trailer; create commits with `git commit -s` to add it automatically.
+- **Conventional Commits:** use a `type(scope): summary` subject (for example
+  `feat(ci): ...`, `fix(core): ...`); standard `Revert "..."` subjects are accepted.
+- **No internal workflow labels:** never put internal stage/slice/phase numbers or
+  `[1A]`-style markers in commit messages or PR titles.
+- **Enforce locally:** install the layered hooks defined in `.pre-commit-config.yaml`:
+  `pre-commit install --hook-type pre-commit --hook-type commit-msg --hook-type pre-push`
+  (commit-msg runs `scripts/check_commit_msg.py`; pre-push runs clippy and MkDocs strict).
+- CI re-runs the same checks in the `commit-and-pr-hygiene` job on every pull request.
+
 ## Adding or changing assets
 
 ### Skills

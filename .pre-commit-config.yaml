@@ -1,0 +1,72 @@
+# Orbit layered pre-commit configuration
+# Install hooks: pre-commit install --hook-type pre-commit --hook-type commit-msg --hook-type pre-push
+default_install_hook_types: [pre-commit, commit-msg]
+
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: check-merge-conflict
+      - id: check-json
+      - id: check-toml
+      - id: check-yaml
+        args: [--unsafe]
+      - id: end-of-file-fixer
+      - id: trailing-whitespace
+      - id: check-added-large-files
+        args: [--maxkb=500]
+      - id: detect-private-key
+      - id: check-case-conflict
+
+  - repo: local
+    hooks:
+      - id: forbid-orbit-local-state
+        name: Forbid .orbit/ and ORBIT.md in commits
+        entry: 'bash -c ''if printf "%s\n" "$@" | grep -Eq "(^|/)\.orbit/|(^|/)ORBIT\.md$"; then echo "error - .orbit/ and ORBIT.md are local-only and must not be committed" >&2; exit 1; fi'' --'
+        language: system
+        stages: [pre-commit]
+
+      - id: rustfmt
+        name: Rust formatting (cargo fmt --all -- --check)
+        entry: cargo fmt --all -- --check
+        language: system
+        stages: [pre-commit]
+        pass_filenames: false
+        files: \.rs$
+
+      - id: shell-syntax
+        name: Shell script syntax check (bash -n)
+        entry: bash -n
+        language: system
+        stages: [pre-commit]
+        files: ^scripts/.*\.sh$
+
+      - id: orbit-asset-contracts
+        name: Orbit asset contracts (tests/test_assets.py)
+        entry: python3 -B -m unittest tests/test_assets.py
+        language: system
+        stages: [pre-commit]
+        pass_filenames: false
+        files: ^(orbit/|skills/|docs/|mkdocs\.yml|\.github/|README|CONTRIBUTING|SECURITY|INSTALL|QUICKSTART)
+
+      - id: orbit-commit-msg
+        name: Commit message hygiene (Conventional Commits + DCO + no internal labels)
+        entry: python3 scripts/check_commit_msg.py
+        language: system
+        stages: [commit-msg]
+
+      - id: rust-clippy
+        name: Rust clippy (workspace, deny warnings)
+        entry: cargo clippy --workspace --all-targets -- -D warnings
+        language: system
+        stages: [pre-push]
+        pass_filenames: false
+        files: \.rs$
+
+      - id: mkdocs-strict
+        name: MkDocs strict build (skipped when mkdocs is not installed)
+        entry: sh -c 'if command -v mkdocs >/dev/null 2>&1; then mkdocs build --strict; else echo "mkdocs not installed locally; skipping local build (verified in CI)"; fi'
+        language: system
+        stages: [pre-push]
+        pass_filenames: false
+        files: ^(docs/|mkdocs\.yml|overrides/)

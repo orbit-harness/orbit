@@ -71,3 +71,35 @@ jobs:
         run: python3 -m pip install --upgrade pip && python3 -m pip install "mkdocs-material>=9.5,<10" "mkdocs-static-i18n>=1.2,<2"
       - name: Build docs strictly
         run: mkdocs build --strict
+
+  commit-and-pr-hygiene:
+    name: Commit and PR hygiene
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Validate PR commits (DCO, Conventional Commits, no internal labels)
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 scripts/check_commit_msg.py --git-range "${BASE_SHA}..${HEAD_SHA}"
+      - name: Validate PR title
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: python3 scripts/check_commit_msg.py --pr-title "$PR_TITLE"
+      - name: Forbid .orbit/ and ORBIT.md in PR changed files
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if git diff --name-only "${BASE_SHA}...${HEAD_SHA}" | grep -Eq '(^|/)\.orbit/|(^|/)ORBIT\.md$'; then
+            echo "error: .orbit/ and ORBIT.md are local-only and must not be committed" >&2
+            exit 1
+          fi
+      - name: Validate shell script syntax
+        run: bash -n scripts/*.sh

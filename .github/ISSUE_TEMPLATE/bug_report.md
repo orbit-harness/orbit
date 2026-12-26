@@ -17,9 +17,12 @@ labels: bug
 
 ## Environment
 
+- `orbit --version` output:
 - Orbit revision or release:
 - Harness and version (Pi / Antigravity / Codex CLI / Claude Code / other):
+- Wake transport (`acp` / `tmux_pane` / `rex_block` / `external_card` / none):
 - OS and Python version:
+- `orbit doctor --format text` output:
 
 ## Evidence and checks
 
