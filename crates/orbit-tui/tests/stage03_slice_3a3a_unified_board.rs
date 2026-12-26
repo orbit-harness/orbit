@@ -774,3 +774,77 @@ fn board_rail_fold_icon_updates_live_and_spacing_skips_spacers() {
         "Down from SearchBar must skip Spacer and SectionHeader, landed on: {landed:?}"
     );
 }
+
+#[test]
+fn multi_task_rail_keeps_stage_badges_header_ratios_and_assets_count() {
+    let tmp = TempRoot::new("multi_task_rail");
+    let root = tmp.path();
+    seed_v5_task(root, "task_a");
+    // Add a stage with header-only Progress 3/5 (no v5 slices for stage 04) and a completed stage 05.
+    let task_a_stages = root.join(".orbit/tasks/task_a/stages");
+    fs::write(
+        task_a_stages.join("04_in_progress.md"),
+        "# Stage 04\n\n- **Status:** running\n- **Progress:** 3/5 slices\n",
+    )
+    .unwrap();
+    fs::write(
+        task_a_stages.join("05_finished.md"),
+        "# Stage 05\n\n- **Status:** completed\n- **Progress:** 4/4 slices\n",
+    )
+    .unwrap();
+    // Create a second task `task_b` and select `task_b` while keeping `task_a` + `task_a/stages/` expanded.
+    let mut storage = JsonlDirStorage::open(root, OpenMode::ReadWrite).unwrap();
+    let mut req = CreateTaskRequest::simple("task_b", "Second task", "planner");
+    req.stage = "01_boot".to_string();
+    req.workspace = root.to_string_lossy().to_string();
+    storage.create_task(req).unwrap();
+    let task_b_stages = root.join(".orbit/tasks/task_b/stages");
+    fs::create_dir_all(&task_b_stages).unwrap();
+    fs::write(task_b_stages.join("01_boot.md"), "# Stage 01\n").unwrap();
+
+    let mut state = new_state(root, "task_b", false, 140, 42);
+    state.expanded_tasks.insert("task_a".to_string());
+    state.expanded_stages.insert("task_a".to_string());
+    state.expanded_tasks.insert("task_b".to_string());
+    state.expanded_stages.insert("task_b".to_string());
+
+    let screen = buf_text(&render_buf(&state, 140, 42));
+    // Unselected `task_a` STILL renders right-aligned `done` & `3/5` badges and `assets/ (1)` count!
+    let s01_line = screen
+        .lines()
+        .find(|l| l.contains("01_plan"))
+        .expect("task_a stage 01");
+    assert!(
+        s01_line.contains("done"),
+        "unselected task_a earlier stage should show done, got: {s01_line:?}"
+    );
+    let s04_line = screen
+        .lines()
+        .find(|l| l.contains("04_in_prog"))
+        .expect("task_a stage 04");
+    assert!(
+        s04_line.contains("3/5"),
+        "stage header Progress 3/5 should render 3/5, got: {s04_line:?}"
+    );
+    let s05_line = screen
+        .lines()
+        .find(|l| l.contains("05_finishe"))
+        .expect("task_a stage 05");
+    assert!(
+        s05_line.contains("done"),
+        "stage header Status: completed should render done, got: {s05_line:?}"
+    );
+    assert!(
+        screen.contains("assets/ (1)"),
+        "assets/ dir should display item count (1)"
+    );
+    // Selected `task_b` active stage shows `ready`.
+    let b01_line = screen
+        .lines()
+        .find(|l| l.contains("01_boot.md"))
+        .expect("task_b stage 01");
+    assert!(
+        b01_line.contains("ready"),
+        "active stage without slices should show task state ready, got: {b01_line:?}"
+    );
+}

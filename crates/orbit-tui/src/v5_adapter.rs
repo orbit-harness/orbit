@@ -449,12 +449,63 @@ pub fn compute_stage_progress(v5: &TaskStateV5, stage_stem: &str) -> Option<Stag
     compute_stage_progress_for_path(v5, None, stage_stem)
 }
 
+/// Parse optional `- **Status:** done|completed` and `- **Progress:** k/n` from the top
+/// metadata lines of a stage Markdown file (`stages/NN_*.md`) as a clean fallback when
+/// formal `v5.slices` records are absent for that stage.
+pub fn parse_stage_file_header(path: &Path) -> (bool, Option<(usize, usize)>) {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return (false, None);
+    };
+    let mut header_done = false;
+    let mut header_ratio: Option<(usize, usize)> = None;
+    for line in raw.lines().take(24) {
+        let trimmed = line.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.contains("status:") {
+            let after = lower
+                .split_once("status:")
+                .map(|(_, r)| r)
+                .unwrap_or("")
+                .replace(['*', '`'], " ");
+            let first_word = after
+                .split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
+                .find(|w| !w.is_empty())
+                .unwrap_or("");
+            if matches!(first_word, "done" | "completed" | "complete" | "finished") {
+                header_done = true;
+            }
+        }
+        if header_ratio.is_none() && lower.contains("progress:") {
+            let after = lower
+                .split_once("progress:")
+                .map(|(_, r)| r)
+                .unwrap_or("")
+                .replace(['*', '`'], " ");
+            for tok in after.split(|c: char| !(c.is_ascii_digit() || c == '/')) {
+                if let Some((a, b)) = tok.split_once('/')
+                    && !a.is_empty()
+                    && !b.is_empty()
+                    && !b.contains('/')
+                    && let (Ok(done), Ok(total)) = (a.parse::<usize>(), b.parse::<usize>())
+                    && total > 0
+                    && done <= total
+                {
+                    header_ratio = Some((done, total));
+                    break;
+                }
+            }
+        }
+    }
+    (header_done, header_ratio)
+}
+
 /// Derive live stage progress for a stage file (`stages/NN_*.md`).
 ///
 /// Primary match: slices from `v5.slices` explicitly referenced by `slice_id` inside `stage_path`
 /// (accurately handles track-named slices such as `slice_3b1_*` inside `04_acp_always_on.md`
 /// without lumping them into Stage 03).
-/// Fallback: numeric `slice_<stage_num>*` prefix matching when the file references no slice IDs.
+/// Fallback 1: numeric `slice_<stage_num>*` prefix matching when the file references no slice IDs.
+/// Fallback 2: explicit `- **Progress:** k/n` header line inside `stage_path`.
 pub fn compute_stage_progress_for_path(
     v5: &TaskStateV5,
     stage_path: Option<&Path>,
@@ -479,6 +530,19 @@ pub fn compute_stage_progress_for_path(
             .collect();
     }
     if matching.is_empty() {
+        if let Some(path) = stage_path
+            && let (_, Some((done, total))) = parse_stage_file_header(path)
+        {
+            return Some(StageProgress {
+                stage_num,
+                total,
+                done,
+                running_codes: Vec::new(),
+                blocked_codes: Vec::new(),
+                first_code: format!("{stage_num}"),
+                last_code: format!("{stage_num}"),
+            });
+        }
         return None;
     }
     let total = matching.len();
@@ -521,7 +585,8 @@ pub fn stage_is_completed_for_path(
     stage_stem: &str,
 ) -> bool {
     let prog = compute_stage_progress_for_path(v5, stage_path, stage_stem);
-    stage_is_completed_with_progress(v5, stage_stem, prog.as_ref())
+    let header_done = stage_path.is_some_and(|p| parse_stage_file_header(p).0);
+    stage_is_completed_with_progress_and_header(v5, stage_stem, prog.as_ref(), header_done)
 }
 
 /// Zero-I/O completion check reusing an already-computed [`StageProgress`].
@@ -530,6 +595,16 @@ pub fn stage_is_completed_with_progress(
     stage_stem: &str,
     prog: Option<&StageProgress>,
 ) -> bool {
+    stage_is_completed_with_progress_and_header(v5, stage_stem, prog, false)
+}
+
+/// Completion check combining live slice progress, active stage number, and optional stage header `Status: done|completed`.
+pub fn stage_is_completed_with_progress_and_header(
+    v5: &TaskStateV5,
+    stage_stem: &str,
+    prog: Option<&StageProgress>,
+    header_done: bool,
+) -> bool {
     let Some(num) = stage_number_from_stem(stage_stem) else {
         return false;
     };
@@ -537,12 +612,13 @@ pub fn stage_is_completed_with_progress(
         if !prog.is_all_done() {
             return false;
         }
-        // Completed if all slices are done AND either it's an earlier stage or task is done/review.
+        // Completed if all slices are done AND either it's an earlier stage, header marks done, or task is done/review.
         let active_num = stage_number_from_stem(&v5.stage);
-        return active_num.is_none_or(|a| num < a)
+        return header_done
+            || active_num.is_none_or(|a| num < a)
             || matches!(v5.state, WorkState::Done | WorkState::Review);
     }
-    stage_number_from_stem(&v5.stage).is_some_and(|active_num| num < active_num)
+    header_done || stage_number_from_stem(&v5.stage).is_some_and(|active_num| num < active_num)
 }
 
 /// Strictly read-only trust check against `~/.config/orbit/trust.json` (`ORBIT_TRUST_FILE` override).

@@ -8,7 +8,10 @@ use unicode_width::UnicodeWidthStr;
 use crate::app::{AppState, BoardDocKind, FocusPane, RailRow};
 use crate::layout::UiLayout;
 use crate::symbols::SymbolSet;
-use crate::v5_adapter::{compute_stage_progress_for_path, stage_is_completed_with_progress};
+use crate::v5_adapter::{
+    compute_stage_progress_for_path, parse_stage_file_header,
+    stage_is_completed_with_progress_and_header, stage_number_from_stem,
+};
 use crate::views::{render_pane_frame, render_scrollbar_track, truncate_display};
 
 pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
@@ -157,6 +160,7 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                 RailRow::TaskDirToggle {
                     dir_key,
                     label,
+                    count,
                     depth,
                     ..
                 } => {
@@ -167,14 +171,22 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                         sym.fold_closed
                     };
                     let indent = format!("   {}", "  ".repeat(*depth));
-                    let text =
-                        truncate_display(&format!("{indent}{ic} {label}"), inner_w, state.ascii);
-                    ListItem::new(Line::from(Span::styled(
-                        text,
-                        Style::default()
-                            .fg(theme.warning)
-                            .add_modifier(Modifier::BOLD),
-                    )))
+                    let count_str = format!(" ({count})");
+                    let count_w = UnicodeWidthStr::width(count_str.as_str());
+                    let left = truncate_display(
+                        &format!("{indent}{ic} {label}"),
+                        inner_w.saturating_sub(count_w).max(4),
+                        state.ascii,
+                    );
+                    ListItem::new(Line::from(vec![
+                        Span::styled(
+                            left,
+                            Style::default()
+                                .fg(theme.warning)
+                                .add_modifier(Modifier::BOLD),
+                        ),
+                        Span::styled(count_str, Style::default().fg(theme.muted)),
+                    ]))
                 }
                 RailRow::TaskSubFile {
                     task_id,
@@ -196,10 +208,13 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                         .file_stem()
                         .map(|s| s.to_string_lossy().to_string())
                         .unwrap_or_default();
-                    let v5_for_task = state
-                        .selected_v5_task
-                        .as_ref()
-                        .filter(|v5| v5.task_id == *task_id);
+                    let v5_for_task = state.v5_task(task_id);
+                    let task_summary = state.status.tasks.iter().find(|t| &t.task == task_id);
+                    let (header_done, header_ratio) = if is_stage_file {
+                        parse_stage_file_header(path)
+                    } else {
+                        (false, None)
+                    };
                     let stage_prog = if is_stage_file {
                         v5_for_task.and_then(|v5| {
                             compute_stage_progress_for_path(v5, Some(path), &stage_stem)
@@ -208,9 +223,20 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                         None
                     };
                     let stage_done = is_stage_file
-                        && v5_for_task.is_some_and(|v5| {
-                            stage_is_completed_with_progress(v5, &stage_stem, stage_prog.as_ref())
-                        });
+                        && if let Some(v5) = v5_for_task {
+                            stage_is_completed_with_progress_and_header(
+                                v5,
+                                &stage_stem,
+                                stage_prog.as_ref(),
+                                header_done,
+                            )
+                        } else {
+                            header_done
+                                || task_summary
+                                    .and_then(|t| stage_number_from_stem(&t.stage))
+                                    .zip(stage_number_from_stem(&stage_stem))
+                                    .is_some_and(|(active_num, num)| num < active_num)
+                        };
                     let indent = format!("   {}", "  ".repeat(*depth));
                     let (mark, mark_color) = if *is_active_stage {
                         (
@@ -232,24 +258,34 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                     };
                     // Right-aligned stage status column (ONLY on stage files):
                     // unified semantic — all finished stages display `done`, while in-progress
-                    // stages display `k/n` so incomplete work stands out cleanly.
-                    let right_ratio = if !is_stage_file {
+                    // stages display `k/n` (from live slices or stage header) or active task state.
+                    let raw_badge = if !is_stage_file {
                         String::new()
                     } else if stage_done {
-                        format!(" {} ", state.lang.stage_done_badge())
+                        state.lang.stage_done_badge().to_string()
                     } else if let Some(p) = stage_prog.as_ref() {
-                        format!(" {} ", p.short_ratio())
+                        p.short_ratio()
+                    } else if let Some((done, total)) = header_ratio {
+                        format!("{done}/{total}")
                     } else if *is_active_stage {
                         v5_for_task
-                            .map(|v5| format!(" {} ", v5.state.as_str()))
+                            .map(|v5| v5.state.as_str().to_string())
+                            .or_else(|| task_summary.map(|t| t.state.clone()))
                             .unwrap_or_default()
                     } else {
                         String::new()
                     };
-                    let right_w = UnicodeWidthStr::width(right_ratio.as_str());
                     let lead = format!("{indent}{mark} ");
                     let lead_w = UnicodeWidthStr::width(lead.as_str());
-                    let lbl_budget = inner_w.saturating_sub(lead_w + right_w).max(4);
+                    let right_ratio = if raw_badge.is_empty() {
+                        String::new()
+                    } else if inner_w >= lead_w + UnicodeWidthStr::width(raw_badge.as_str()) + 6 {
+                        format!(" {raw_badge} ")
+                    } else {
+                        format!(" {raw_badge}")
+                    };
+                    let right_w = UnicodeWidthStr::width(right_ratio.as_str());
+                    let lbl_budget = inner_w.saturating_sub(lead_w + right_w).max(1);
                     let lbl = truncate_display(label, lbl_budget, state.ascii);
                     let pad = inner_w
                         .saturating_sub(lead_w + UnicodeWidthStr::width(lbl.as_str()) + right_w);

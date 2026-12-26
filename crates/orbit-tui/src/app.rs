@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -118,6 +118,7 @@ pub enum RailRow {
         task_id: String,
         dir_key: String,
         label: String,
+        count: usize,
         depth: usize,
     },
     TaskSubFile {
@@ -443,6 +444,9 @@ pub struct AppState {
     pub status: GlobalStatus,
     pub v5_active: bool,
     pub selected_v5_task: Option<TaskStateV5>,
+    /// Cached `TaskStateV5` snapshots for all visible tasks so Board Rail stage progress
+    /// badges (`done`, `3/5`) render accurately for every expanded task, not just `selected_task`.
+    pub v5_tasks: BTreeMap<String, TaskStateV5>,
     pub selected_task_sessions: Vec<SessionRecord>,
     pub live_runtime: LiveRuntimeState,
     pub repo_trusted: bool,
@@ -514,6 +518,7 @@ impl AppState {
             status,
             v5_active,
             selected_v5_task: None,
+            v5_tasks: BTreeMap::new(),
             selected_task_sessions: Vec::new(),
             live_runtime: LiveRuntimeState::default(),
             repo_trusted,
@@ -565,6 +570,7 @@ impl AppState {
         app.live.show_thoughts = live_cfg.show_thoughts;
         app.live.history_lines = live_cfg.history_lines;
         app.diff.sync_auto_layout(terminal_size.0);
+        app.refresh_v5_tasks_cache();
         app.seed_tabs_and_selection(initial_task);
         app.reload_active_doc();
         app.sync_rail_cursor_to_selected();
@@ -1120,11 +1126,13 @@ impl AppState {
         // Collapsible `assets/` (sorted first) + any custom task subdirs up to depth 3
         for dir_name in list_task_custom_dirs(&task_dir) {
             let abs_dir = task_dir.join(&dir_name);
+            let (child_dirs, child_files) = list_task_subdir_entries(&abs_dir);
             let dir_key = format!("{}/{dir_name}", t.task);
             rows.push(RailRow::TaskDirToggle {
                 task_id: t.task.clone(),
                 dir_key: dir_key.clone(),
                 label: format!("{dir_name}/"),
+                count: child_dirs.len() + child_files.len(),
                 depth: 0,
             });
             if self.expanded_task_dirs.contains(&dir_key) {
@@ -1146,16 +1154,19 @@ impl AppState {
         }
         let (subdirs, files) = list_task_subdir_entries(abs_dir);
         for d in subdirs {
+            let child_abs = abs_dir.join(&d);
+            let (gd, gf) = list_task_subdir_entries(&child_abs);
             let child_rel = format!("{rel_sub}/{d}");
             let dir_key = format!("{task_id}/{child_rel}");
             rows.push(RailRow::TaskDirToggle {
                 task_id: task_id.to_string(),
                 dir_key: dir_key.clone(),
                 label: format!("{d}/"),
+                count: gd.len() + gf.len(),
                 depth,
             });
             if self.expanded_task_dirs.contains(&dir_key) {
-                self.push_task_subdir_rows(rows, task_id, &abs_dir.join(&d), &child_rel, depth + 1);
+                self.push_task_subdir_rows(rows, task_id, &child_abs, &child_rel, depth + 1);
             }
         }
         for f in files {
@@ -1522,6 +1533,28 @@ impl AppState {
         }
     }
 
+    /// Look up cached `TaskStateV5` for any task (selected task first, then multi-task cache).
+    pub fn v5_task(&self, task_id: &str) -> Option<&TaskStateV5> {
+        if let Some(sel) = self
+            .selected_v5_task
+            .as_ref()
+            .filter(|v5| v5.task_id == task_id)
+        {
+            return Some(sel);
+        }
+        self.v5_tasks.get(task_id)
+    }
+
+    /// Refresh read-only `TaskStateV5` snapshots for all tasks listed in `self.status.tasks`.
+    pub fn refresh_v5_tasks_cache(&mut self) {
+        self.v5_tasks.clear();
+        for t in &self.status.tasks {
+            if let Some(v5) = load_v5_task_detail(&self.root, &t.task) {
+                self.v5_tasks.insert(t.task.clone(), v5);
+            }
+        }
+    }
+
     pub fn reload_active_doc(&mut self) {
         self.repo_trusted = load_repo_trusted(&self.root);
         let Some(tid) = self.selected_task.clone() else {
@@ -1533,6 +1566,9 @@ impl AppState {
             return;
         };
         self.selected_v5_task = load_v5_task_detail(&self.root, &tid);
+        if let Some(ref v5) = self.selected_v5_task {
+            self.v5_tasks.insert(tid.clone(), v5.clone());
+        }
         self.selected_task_sessions = load_task_sessions(&self.root, &tid);
         self.live_runtime = load_live_runtime(
             &self.root,
@@ -1895,6 +1931,9 @@ impl AppState {
                             summary.next = v5.next.clone();
                             summary.board_revision = v5.board_revision.clone();
                         }
+                        if let Some(ref v5) = fresh_v5 {
+                            self.v5_tasks.insert(tid.clone(), v5.clone());
+                        }
                         self.selected_v5_task = fresh_v5;
                         self.selected_task_sessions = fresh_sessions;
                         self.live_runtime = fresh_rt;
@@ -1930,6 +1969,7 @@ impl AppState {
                 self.dirty = true;
                 self.status = fresh;
                 self.v5_active = is_v5_repo(&self.root);
+                self.refresh_v5_tasks_cache();
                 if self.selected_task.is_none()
                     || !self
                         .status
@@ -3214,6 +3254,9 @@ impl AppState {
                         summary.stage = v5.stage.clone();
                         summary.next = v5.next.clone();
                         summary.board_revision = v5.board_revision.clone();
+                    }
+                    if let Some(ref v5) = fresh_v5 {
+                        self.v5_tasks.insert(tid.clone(), v5.clone());
                     }
                     self.selected_v5_task = fresh_v5;
                     self.selected_task_sessions = fresh_sessions;
