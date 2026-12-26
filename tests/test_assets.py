@@ -84,6 +84,7 @@ class AssetTests(unittest.TestCase):
             "settings.json",
             "tmux_pane",
             "external_card",
+            "already bound",
         ):
             self.assertIn(required, create_skill)
         self.assertIn(
@@ -115,6 +116,8 @@ class AssetTests(unittest.TestCase):
             "settings.json",
             "tmux_pane",
             "external_card",
+            "Check current session binding first",
+            "already bound",
         ):
             self.assertIn(required, skill)
         openai_yaml = (SKILLS / "bind-task/agents/openai.yaml").read_text(encoding="utf-8")
