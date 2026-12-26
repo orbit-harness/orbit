@@ -13,7 +13,8 @@ Run `orbit` with no subcommand for a quick workspace overview / getting-started 
 | `orbit` *(bare)* | Print a workspace summary (inside an Orbit repo) or quick-start card (in an empty dir) | `orbit` |
 | `orbit install --global` | Interactive EN/ZH guided installer (`--yes`, `--profile full\|core\|minimal`, `--skills`, `--harnesses`, `--lang en\|zh`, `--dry-run`) | `orbit install --global` |
 | `orbit init` | Initialize `ORBIT.md` and `.orbit/` in any Git repo, linked worktree, or plain folder (`--vendor` adds Python `coord.py`) | `orbit init` |
-| `orbit update` | SHA256SUMS-verified binary + skills self-update with `CHANGELOG.md` delta (`--dry-run` / `--apply`) | `orbit update --dry-run` |
+| `orbit update` | SHA256SUMS-verified online (or `--source-dir`) self-update with `CHANGELOG.md` delta (`--dry-run` / `--apply` / `--yes`) | `orbit update` |
+| `orbit uninstall` | Safe-by-default global or `--repo` uninstall (preserves `~/.config/orbit/` & repo `.orbit/tasks/` unless `--purge` / `--purge-tasks`) | `orbit uninstall --dry-run` |
 | `orbit doctor` | Strictly read-only workspace health check (schema, torn JSONL, links, stale claims) | `orbit doctor --format text` |
 | `orbit migrate` | Lossless, paused-writer & backup-gated `v4` Markdown → `v5` JsonlDir migration | `orbit migrate --dry-run` |
 | `orbit guide [topic]` | Print compile-time embedded offline guides (`trust`, `tools`, etc.) | `orbit guide trust` |

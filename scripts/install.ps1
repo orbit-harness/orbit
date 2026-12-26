@@ -1,7 +1,7 @@
 # One-command Orbit CLI installer for Windows (PowerShell) with fail-closed SHA256SUMS verification.
 # Usage:
 #   irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
-#   .\scripts\install.ps1 [-Version v0.3.0] [-Prefix "$env:LOCALAPPDATA\orbit\bin"] [-SourceDir DIR] [-DryRun] [-NoSetup]
+#   .\scripts\install.ps1 [-Version v0.3.2] [-Prefix "$env:LOCALAPPDATA\orbit\bin"] [-SourceDir DIR] [-DryRun] [-NoSetup] [-Yes]
 
 [CmdletBinding()]
 param(
@@ -34,9 +34,22 @@ if ($SourceDir -ne "") {
     $SumsRef = $SumsPath
 } else {
     if ($Version -eq "latest") {
-        $Release = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/latest"
-        $Version = $Release.tag_name
-        if (-not $Version) {
+        try {
+            $Resp = Invoke-WebRequest -Uri "https://github.com/$Repo/releases/latest" -MaximumRedirection 0 -ErrorAction SilentlyContinue
+            if ($Resp.Headers.Location -and $Resp.Headers.Location -match '/releases/tag/([^/?#]+)') {
+                $Version = $Matches[1]
+            }
+        } catch {
+            if ($_.Exception.Response -and $_.Exception.Response.Headers.Location) {
+                $Loc = $_.Exception.Response.Headers.Location.ToString()
+                if ($Loc -match '/releases/tag/([^/?#]+)') { $Version = $Matches[1] }
+            }
+        }
+        if ($Version -eq "latest" -or -not $Version) {
+            $Release = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/latest"
+            $Version = $Release.tag_name
+        }
+        if (-not $Version -or $Version -eq "latest") {
             throw "Could not resolve latest release tag for $Repo; pass -Version <tag>"
         }
     }
@@ -67,13 +80,16 @@ try {
     if ($SourceDir -ne "") {
         if (-not (Test-Path $ArchivePath)) { throw "Missing archive: $ArchivePath" }
         if (-not (Test-Path $SumsPath)) { throw "Missing SHA256SUMS: $SumsPath" }
+        Write-Host "[1/3] Reading local archive $Asset..." -ForegroundColor Cyan
         Copy-Item -Path $ArchivePath -Destination $ArchiveLocal -Force
         Copy-Item -Path $SumsPath -Destination $SumsLocal -Force
     } else {
+        Write-Host "[1/3] Downloading $Asset..." -ForegroundColor Cyan
         Invoke-WebRequest -Uri $ArchiveRef -OutFile $ArchiveLocal
         Invoke-WebRequest -Uri $SumsRef -OutFile $SumsLocal
     }
 
+    Write-Host "[2/3] Verifying SHA256SUMS..." -ForegroundColor Cyan
     $ExpectedHash = $null
     foreach ($Line in Get-Content -Path $SumsLocal) {
         if ($Line -match '^\s*([0-9a-fA-F]{64})\s+\*?(.+?)\s*$') {
@@ -94,6 +110,7 @@ try {
         exit 3
     }
 
+    Write-Host "[3/3] Installing binary to $DestBin..." -ForegroundColor Cyan
     $ExtractDir = Join-Path $TmpWork "extract"
     Expand-Archive -Path $ArchiveLocal -DestinationPath $ExtractDir -Force
     $ExtractedBin = Join-Path $ExtractDir "orbit.exe"
@@ -107,9 +124,11 @@ try {
 
     if (-not $NoSetup) {
         if ($Yes) {
-            & $DestBin install --global --yes
+            & $DestBin install --global --yes --format text
+        } elseif ([Environment]::UserInteractive -and -not [Console]::IsOutputRedirected) {
+            & $DestBin install --global --format text
         } else {
-            Write-Output "Next step: run '$DestBin install --global' to choose harnesses, skills, and TUI options."
+            Write-Output "Next step: run '$DestBin install --global' to choose language, harnesses, skills, and TUI options."
         }
     }
 } finally {

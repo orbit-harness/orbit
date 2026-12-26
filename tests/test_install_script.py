@@ -23,6 +23,8 @@ except ImportError:  # pragma: no cover - optional in minimal Python envs
 ROOT = Path(__file__).resolve().parents[1]
 INSTALL_SH = ROOT / "scripts/install.sh"
 INSTALL_PS1 = ROOT / "scripts/install.ps1"
+UPDATE_SH = ROOT / "scripts/update.sh"
+UNINSTALL_SH = ROOT / "scripts/uninstall.sh"
 RELEASE_YML = ROOT / ".github/workflows/release.yml"
 HOMEBREW_TEMPLATE = ROOT / "packaging/homebrew/orbit.rb.template"
 CHANGELOG = ROOT / "CHANGELOG.md"
@@ -311,6 +313,75 @@ class InstallScriptTests(unittest.TestCase):
             self.assertIn(asset, result.stderr)
             self.assertEqual(existing_binary.read_bytes(), existing_bytes)
             self.assertEqual(list(tmp.glob("orbit-install.*")), [])
+
+    @unittest.skipUnless(os.name == "posix", "POSIX update.sh & uninstall.sh E2E")
+    def test_update_and_uninstall_sh_syntax_help_and_safe_fallback(self):
+        for script in (UPDATE_SH, UNINSTALL_SH):
+            self.assertTrue(script.is_file(), f"missing {script}")
+            self.assertTrue(os.access(script, os.X_OK), f"{script} must be executable")
+            syn = subprocess.run(["sh", "-n", str(script)], capture_output=True, text=True)
+            self.assertEqual(syn.returncode, 0, syn.stderr)
+            hlp = subprocess.run(["sh", str(script), "--help"], capture_output=True, text=True)
+            self.assertEqual(hlp.returncode, 0, hlp.stderr)
+
+        # Fallback shell uninstall (when binary is missing/non-orbit) preserves user AGENTS prose & config dir unless --purge.
+        with tempfile.TemporaryDirectory() as tmp_raw:
+            tmp = Path(tmp_raw)
+            home = tmp / "home"
+            prefix = home / ".local/bin"
+            cfg = home / ".config/orbit"
+            cache = home / ".cache/orbit"
+            prefix.mkdir(parents=True)
+            (cfg / "share").mkdir(parents=True)
+            cache.mkdir(parents=True)
+            (home / ".agents/skills/bind-role").mkdir(parents=True)
+            (home / ".agents/skills/user-custom").mkdir(parents=True)
+            (prefix / "orbit").write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+            (cfg / "settings.json").write_text("{}\n", encoding="utf-8")
+            (home / ".agents/AGENTS.md").write_text(
+                "# User Header\n\n<!-- orbit:global-router:start -->\norbit router\n<!-- orbit:global-router:end -->\n",
+                encoding="utf-8",
+            )
+            env = {
+                "PATH": "/usr/bin:/bin",
+                "HOME": str(home),
+                "ORBIT_PREFIX": str(prefix),
+                "ORBIT_CONFIG_DIR": str(cfg),
+                "ORBIT_CACHE_DIR": str(cache),
+            }
+            dry = subprocess.run(
+                ["sh", str(UNINSTALL_SH), "--dry-run"],
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(dry.returncode, 0, dry.stderr)
+            self.assertTrue((prefix / "orbit").exists())
+
+            applied = subprocess.run(
+                ["sh", str(UNINSTALL_SH), "--yes"],
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(applied.returncode, 0, applied.stderr)
+            self.assertFalse((prefix / "orbit").exists())
+            self.assertFalse((home / ".agents/skills/bind-role").exists())
+            self.assertTrue((home / ".agents/skills/user-custom").is_dir())
+            self.assertTrue((cfg / "settings.json").is_file(), "default uninstall preserves settings.json")
+            self.assertFalse((cfg / "share").exists())
+            agents_text = (home / ".agents/AGENTS.md").read_text(encoding="utf-8")
+            self.assertIn("# User Header", agents_text)
+            self.assertNotIn("orbit:global-router:start", agents_text)
+
+            purged = subprocess.run(
+                ["sh", str(UNINSTALL_SH), "--yes", "--purge"],
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(purged.returncode, 0, purged.stderr)
+            self.assertFalse(cfg.exists())
 
 
 class ReleaseContractTests(unittest.TestCase):

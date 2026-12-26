@@ -9,10 +9,10 @@ Orbit 以单一 Rust 二进制（`orbit`）交付，内置 CLI、原生 4 标签
 === "macOS / Linux (curl)"
 
     ```bash
-    # 推荐（显式指定版本标签，避免云主机共享 IP 触发 GitHub API 限流）：
+    # 推荐 —— 下载二进制并自动启动中英文引导安装向导：
     curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.2
 
-    # 或自动获取最新正式版：
+    # 或自动获取最新正式版（传 --no-setup 仅装二进制，传 --yes 无人值守安装）：
     curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh
     ```
 
@@ -121,11 +121,43 @@ orbit trust add --root /path/to/your-repo
 
 ---
 
-## 5. 升级与旧版迁移
+## 5. 升级、卸载与旧版迁移
+
+### 在线升级（一次更新全部仓库）
 
 ```bash
-orbit update --dry-run      # 校验 SHA256SUMS 并仅打印 CHANGELOG.md 增量
-orbit update --apply        # 原子替换 ~/.local/bin/orbit 并刷新全局技能
+# 交互式在线自更新（自动拉取 GitHub Releases、校验 SHA256SUMS 并展示 CHANGELOG 增量）：
+orbit update
+
+# 仅预演或无人值守应用更新：
+orbit update --dry-run
+orbit update --apply        # 或：orbit update --yes
+
+# 或通过一行更新脚本：
+curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/update.sh | sh
+
+# 离线目录更新（保留本地 --source-dir 支持）：
+orbit update --source-dir /path/to/release --apply
+```
+
+### 安全卸载（默认保留配置与任务历史）
+
+```bash
+# 预演将移除与保留的文件（不修改磁盘）：
+orbit uninstall --dry-run
+
+# 全局卸载（移除二进制、Orbit 自有技能与路由标记块、缓存；
+# 默认保留 ~/.config/orbit/{settings,repos,trust}.json 及所有项目的 .orbit/ 任务记录）：
+orbit uninstall
+
+# 同时彻底清理 ~/.config/orbit/：
+orbit uninstall --purge
+
+# 仅清理当前仓库的 Orbit 脚手架（保留 .orbit/tasks/ 与 ORBIT.md，需连带删除再加 --purge-tasks）：
+orbit uninstall --repo
+
+# 如 orbit 二进制已损坏或丢失，可直接用卸载脚本兜底：
+curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/uninstall.sh | sh
 ```
 
 从旧版 Neovim `orbit-ui` 迁移：

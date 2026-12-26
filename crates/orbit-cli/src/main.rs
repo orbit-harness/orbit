@@ -11,10 +11,12 @@ use clap::{Parser, Subcommand, ValueEnum};
 use orbit_core::bundle::{EMBEDDED_SKILLS, SUPPORTED_HARNESSES, skills_for_profile};
 use orbit_core::install::{
     InitRepoReport, InitRepoRequest, InstallGlobalReport, InstallGlobalRequest, OrbitGlobalPaths,
+    UninstallGlobalReport, UninstallGlobalRequest, UninstallRepoReport, UninstallRepoRequest,
     UpdateGlobalRequest, detect_harnesses, init_repo, install_global, normalize_harnesses,
     normalize_skills, resolve_acp_profile, resolve_all_acp_profiles,
     resolve_configured_acp_harnesses, resolve_live_display_config, resolve_ui_language,
-    save_acp_harnesses, save_acp_profile, save_live_display_config, update_global,
+    save_acp_harnesses, save_acp_profile, save_live_display_config, uninstall_global,
+    uninstall_repo, update_global, verify_sha256sums,
 };
 use orbit_core::storage::{
     AcquireClaimRequest, AnswerCardRequest, CreateTaskRequest, DecisionV5Request, HandoffV5Request,
@@ -492,7 +494,7 @@ enum Commands {
         #[arg(long, value_enum)]
         format: Option<OutputFormat>,
     },
-    /// Verify SHA256SUMS and update global Orbit binary + skills once for all repos
+    /// Verify SHA256SUMS and update global Orbit binary + skills (online GitHub Releases or --source-dir)
     Update {
         /// Verify checksums and display CHANGELOG delta without modifying files
         #[arg(long, conflicts_with = "apply")]
@@ -500,9 +502,18 @@ enum Commands {
         /// Apply verified update atomically
         #[arg(long, conflicts_with = "dry_run")]
         apply: bool,
-        /// Local staging/release directory containing binary, SHA256SUMS, and optional CHANGELOG.md
+        /// Non-interactive apply (equivalent to --apply)
+        #[arg(long, conflicts_with = "dry_run")]
+        yes: bool,
+        /// Release tag to fetch online (e.g. v0.3.2; defaults to latest when --source-dir is omitted)
         #[arg(long)]
-        source_dir: PathBuf,
+        version: Option<String>,
+        /// GitHub repository for online release downloads (defaults to ORBIT_RELEASE_REPO or orbit-harness/orbit)
+        #[arg(long)]
+        repo: Option<String>,
+        /// Local staging/release directory containing binary, SHA256SUMS, and optional CHANGELOG.md (offline mode)
+        #[arg(long)]
+        source_dir: Option<PathBuf>,
         /// Explicit path to SHA256SUMS (defaults to `<source-dir>/SHA256SUMS`)
         #[arg(long)]
         checksums: Option<PathBuf>,
@@ -512,14 +523,39 @@ enum Commands {
         /// Binary filename inside source_dir & SHA256SUMS (defaults to `orbit` / `orbit.exe`)
         #[arg(long)]
         binary_name: Option<String>,
-        /// Target version label recorded in global settings.json
-        #[arg(long, default_value = env!("CARGO_PKG_VERSION"))]
-        target_version: String,
+        /// Target version label recorded in global settings.json (offline --source-dir override)
+        #[arg(long)]
+        target_version: Option<String>,
         /// Override destination bin directory (defaults to ~/.local/bin)
         #[arg(long)]
         bin_dir: Option<PathBuf>,
-        #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
-        format: OutputFormat,
+        /// Output format (defaults to human-readable text on interactive terminals, json when piped)
+        #[arg(long, value_enum)]
+        format: Option<OutputFormat>,
+    },
+    /// Safely uninstall Orbit binary, Orbit-owned skills & router markers (preserves config & repo tasks by default)
+    Uninstall {
+        /// Also remove ~/.config/orbit/ (settings.json, repos.json, trust.json)
+        #[arg(long)]
+        purge: bool,
+        /// Remove Orbit scaffolding from the current repository instead of global uninstall
+        #[arg(long)]
+        repo: bool,
+        /// With --repo: also delete .orbit/ task boards and ORBIT.md
+        #[arg(long, requires = "repo")]
+        purge_tasks: bool,
+        /// Preview all paths to remove/preserve without touching files
+        #[arg(long)]
+        dry_run: bool,
+        /// Confirm removal without interactive prompt
+        #[arg(long)]
+        yes: bool,
+        /// Override installed binary directory (defaults to ~/.local/bin)
+        #[arg(long)]
+        bin_dir: Option<PathBuf>,
+        /// Output format (defaults to human-readable text on interactive terminals, json when piped)
+        #[arg(long, value_enum)]
+        format: Option<OutputFormat>,
     },
 }
 
@@ -1230,6 +1266,429 @@ fn print_init_text_report(report: &InitRepoReport, is_zh: bool) {
             global_settings.display(),
             report.canonical_root
         );
+    }
+}
+
+struct CliSpinner {
+    stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl CliSpinner {
+    fn start(enabled: bool, message: &str) -> Self {
+        let interactive = enabled
+            && io::stderr().is_terminal()
+            && std::env::var_os("NO_COLOR").is_none()
+            && std::env::var("TERM").ok().as_deref() != Some("dumb");
+        if !interactive {
+            return Self {
+                stop: None,
+                handle: None,
+            };
+        }
+        let ascii = matches!(
+            std::env::var("ORBIT_ASCII").ok().as_deref(),
+            Some("1" | "true" | "yes")
+        );
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_clone = std::sync::Arc::clone(&stop);
+        let msg = message.to_string();
+        let handle = std::thread::spawn(move || {
+            let frames: &[&str] = if ascii {
+                &["-", "\\", "|", "/"]
+            } else {
+                &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+            };
+            let mut idx = 0usize;
+            while !stop_clone.load(std::sync::atomic::Ordering::Relaxed) {
+                let mut err = io::stderr();
+                let _ = write!(err, "\r\x1b[2K\x1b[36m{}\x1b[0m {}", frames[idx], msg);
+                let _ = err.flush();
+                idx = (idx + 1) % frames.len();
+                std::thread::sleep(std::time::Duration::from_millis(80));
+            }
+            let mut err = io::stderr();
+            let _ = write!(err, "\r\x1b[2K");
+            let _ = err.flush();
+        });
+        Self {
+            stop: Some(stop),
+            handle: Some(handle),
+        }
+    }
+
+    fn clear(mut self) {
+        if let Some(stop) = self.stop.take() {
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for CliSpinner {
+    fn drop(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+struct OnlineUpdateStaging {
+    root: PathBuf,
+    dir: PathBuf,
+    version: String,
+}
+
+impl Drop for OnlineUpdateStaging {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+fn current_release_target() -> Result<String, OrbitError> {
+    if let Ok(over) = std::env::var("ORBIT_TARGET")
+        && !over.trim().is_empty()
+    {
+        return Ok(over.trim().to_string());
+    }
+    let target = match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("macos", "aarch64") => "aarch64-apple-darwin",
+        ("macos", "x86_64") => "x86_64-apple-darwin",
+        ("linux", "x86_64") => "x86_64-unknown-linux-musl",
+        ("linux", "aarch64") => "aarch64-unknown-linux-musl",
+        ("windows", "x86_64") => "x86_64-pc-windows-msvc",
+        (os, arch) => {
+            return Err(OrbitError::invalid(format!(
+                "unsupported platform {os}/{arch} for online self-update; pass --source-dir"
+            )));
+        }
+    };
+    Ok(target.to_string())
+}
+
+fn resolve_latest_release_tag(repo: &str) -> Result<String, OrbitError> {
+    // 1. Prefer rate-limit-free GitHub /releases/latest HTTP redirect.
+    let redirect = std::process::Command::new("curl")
+        .args([
+            "-fsSLI",
+            "-o",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
+            "-w",
+            "%{url_effective}",
+            &format!("https://github.com/{repo}/releases/latest"),
+        ])
+        .output();
+    if let Ok(out) = redirect
+        && out.status.success()
+    {
+        let url = String::from_utf8_lossy(&out.stdout);
+        if let Some(tag) = url.trim().rsplit("/releases/tag/").next()
+            && url.contains("/releases/tag/")
+            && !tag.is_empty()
+        {
+            return Ok(tag.trim().to_string());
+        }
+    }
+
+    // 2. Fallback to GitHub REST API.
+    let api = std::process::Command::new("curl")
+        .args([
+            "-fsSL",
+            &format!("https://api.github.com/repos/{repo}/releases/latest"),
+        ])
+        .output()
+        .map_err(|e| OrbitError::invalid(format!("curl failed resolving latest release: {e}")))?;
+    if api.status.success()
+        && let Ok(val) = serde_json::from_slice::<Value>(&api.stdout)
+        && let Some(tag) = val.get("tag_name").and_then(Value::as_str)
+        && !tag.trim().is_empty()
+    {
+        return Ok(tag.trim().to_string());
+    }
+    Err(OrbitError::invalid(format!(
+        "could not resolve latest release tag for {repo}; pass --version <tag> or --source-dir <dir>"
+    )))
+}
+
+fn fetch_online_update_staging(
+    repo: &str,
+    requested_version: &str,
+    bin_name: &str,
+) -> Result<OnlineUpdateStaging, OrbitError> {
+    let target = current_release_target()?;
+    let tag = if requested_version.eq_ignore_ascii_case("latest") {
+        resolve_latest_release_tag(repo)?
+    } else if requested_version.starts_with('v') {
+        requested_version.to_string()
+    } else {
+        format!("v{requested_version}")
+    };
+    let ext = if target.contains("windows") {
+        "zip"
+    } else {
+        "tar.gz"
+    };
+    let asset = format!("orbit-{tag}-{target}.{ext}");
+    let base_url = format!("https://github.com/{repo}/releases/download/{tag}");
+    let archive_url = format!("{base_url}/{asset}");
+    let sums_url = format!("{base_url}/SHA256SUMS");
+    let changelog_url = format!("{base_url}/CHANGELOG.md");
+
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let root = std::env::temp_dir().join(format!("orbit-update-{}-{nanos}", std::process::id()));
+    let extract_dir = root.join("staged");
+    fs::create_dir_all(&extract_dir)?;
+    let archive_local = root.join(&asset);
+    let sums_local = root.join("SHA256SUMS");
+
+    let dl_archive = std::process::Command::new("curl")
+        .args(["-fsSL", "-o"])
+        .arg(&archive_local)
+        .arg(&archive_url)
+        .output()
+        .map_err(|e| OrbitError::invalid(format!("failed to invoke curl: {e}")))?;
+    if !dl_archive.status.success() {
+        let _ = fs::remove_dir_all(&root);
+        return Err(OrbitError::invalid(format!(
+            "failed to download release archive {archive_url}: {}",
+            String::from_utf8_lossy(&dl_archive.stderr).trim()
+        )));
+    }
+    let dl_sums = std::process::Command::new("curl")
+        .args(["-fsSL", "-o"])
+        .arg(&sums_local)
+        .arg(&sums_url)
+        .output()
+        .map_err(|e| OrbitError::invalid(format!("failed to invoke curl: {e}")))?;
+    if !dl_sums.status.success() {
+        let _ = fs::remove_dir_all(&root);
+        return Err(OrbitError::invalid(format!(
+            "failed to download SHA256SUMS from {sums_url}: {}",
+            String::from_utf8_lossy(&dl_sums.stderr).trim()
+        )));
+    }
+
+    // Fail-closed archive SHA-256 verification BEFORE extraction (exit 3 on mismatch).
+    let sums_text = fs::read_to_string(&sums_local)?;
+    let archive_bytes = fs::read(&archive_local)?;
+    if let Err(err) = verify_sha256sums(&sums_text, &asset, &archive_bytes) {
+        let _ = fs::remove_dir_all(&root);
+        return Err(err);
+    }
+
+    // Extract archive into staged dir.
+    let extract_ok = if ext == "zip" {
+        std::process::Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-Command",
+                &format!(
+                    "Expand-Archive -Path '{}' -DestinationPath '{}' -Force",
+                    archive_local.display(),
+                    extract_dir.display()
+                ),
+            ])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    } else {
+        std::process::Command::new("tar")
+            .arg("-xzf")
+            .arg(&archive_local)
+            .arg("-C")
+            .arg(&extract_dir)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    };
+    if !extract_ok {
+        let _ = fs::remove_dir_all(&root);
+        return Err(OrbitError::invalid(format!(
+            "failed to extract downloaded release archive {asset}"
+        )));
+    }
+
+    let extracted_bin = extract_dir.join(bin_name);
+    if !extracted_bin.is_file() {
+        let _ = fs::remove_dir_all(&root);
+        return Err(OrbitError::invalid(format!(
+            "downloaded archive {asset} did not contain '{bin_name}'"
+        )));
+    }
+    let bin_bytes = fs::read(&extracted_bin)?;
+    let bin_sha = orbit_core::v4::reader::sha256_hex(&bin_bytes);
+    fs::write(
+        extract_dir.join("SHA256SUMS"),
+        format!("{bin_sha}  {bin_name}\n"),
+    )?;
+
+    // Best-effort CHANGELOG.md download for delta display.
+    let changelog_local = extract_dir.join("CHANGELOG.md");
+    let _ = std::process::Command::new("curl")
+        .args(["-fsSL", "-o"])
+        .arg(&changelog_local)
+        .arg(&changelog_url)
+        .status();
+
+    Ok(OnlineUpdateStaging {
+        root,
+        dir: extract_dir,
+        version: tag.trim_start_matches('v').to_string(),
+    })
+}
+
+fn print_update_text_report(report: &orbit_core::install::UpdateGlobalReport, is_zh: bool) {
+    let sha_short = &report.verified_sha256[..report.verified_sha256.len().min(12)];
+    println!(
+        "Orbit update ({}): {} -> {} sha256={}",
+        if report.applied { "applied" } else { "dry-run" },
+        report.previous_version,
+        report.target_version,
+        sha_short
+    );
+    if is_zh {
+        println!("  二进制：  {}", report.binary_path);
+        println!("  已刷新技能：{}", report.refreshed_skills.join(", "));
+        if !report.changelog_delta.is_empty() {
+            println!("\n变更摘要：\n{}", report.changelog_delta);
+        }
+    } else {
+        println!("  Binary: {}", report.binary_path);
+        println!("  Skills: {}", report.refreshed_skills.join(", "));
+        if !report.changelog_delta.is_empty() {
+            println!("\nNew changes:\n{}", report.changelog_delta);
+        }
+    }
+}
+
+fn print_uninstall_global_text_report(report: &UninstallGlobalReport, is_zh: bool) {
+    if is_zh {
+        println!(
+            "{} Orbit 全局卸载{}",
+            if report.dry_run { "ℹ" } else { "✓" },
+            if report.dry_run {
+                "预演（未修改文件）"
+            } else {
+                "完成"
+            }
+        );
+        if !report.removed_paths.is_empty() {
+            println!("  已移除（{} 项）：", report.removed_paths.len());
+            for p in &report.removed_paths {
+                println!("    - {p}");
+            }
+        }
+        if !report.updated_paths.is_empty() {
+            println!("  已清理 Orbit 标记块（保留你自己的内容）：");
+            for p in &report.updated_paths {
+                println!("    ~ {p}");
+            }
+        }
+        if !report.preserved_paths.is_empty() {
+            println!("  已保留配置（如需彻底删除请加 --purge）：");
+            for p in &report.preserved_paths {
+                println!("    = {p}");
+            }
+        }
+        println!("  注：各项目仓库内的 .orbit/ 任务记录未被修改。");
+    } else {
+        println!(
+            "{} Orbit global uninstall {}",
+            if report.dry_run { "i" } else { "✓" },
+            if report.dry_run {
+                "preview (no files modified)"
+            } else {
+                "complete"
+            }
+        );
+        if !report.removed_paths.is_empty() {
+            println!("  Removed ({}):", report.removed_paths.len());
+            for p in &report.removed_paths {
+                println!("    - {p}");
+            }
+        }
+        if !report.updated_paths.is_empty() {
+            println!("  Cleaned Orbit markers (your own rules preserved):");
+            for p in &report.updated_paths {
+                println!("    ~ {p}");
+            }
+        }
+        if !report.preserved_paths.is_empty() {
+            println!("  Preserved config (pass --purge to delete):");
+            for p in &report.preserved_paths {
+                println!("    = {p}");
+            }
+        }
+        println!("  Note: project-local .orbit/ task boards were not touched.");
+    }
+}
+
+fn print_uninstall_repo_text_report(report: &UninstallRepoReport, is_zh: bool) {
+    if is_zh {
+        println!(
+            "{} Orbit 仓库卸载{}（{}）",
+            if report.dry_run { "ℹ" } else { "✓" },
+            if report.dry_run { "预演" } else { "完成" },
+            report.canonical_root
+        );
+        for p in &report.removed_paths {
+            println!("  - 移除：{p}");
+        }
+        for p in &report.updated_paths {
+            println!("  ~ 清理标记：{p}");
+        }
+        if !report.preserved_paths.is_empty() {
+            println!("  = 已保留任务历史（如需一并删除请加 --purge-tasks）：");
+            for p in &report.preserved_paths {
+                println!("    {p}");
+            }
+        }
+    } else {
+        println!(
+            "{} Orbit repo uninstall {} ({})",
+            if report.dry_run { "i" } else { "✓" },
+            if report.dry_run {
+                "preview"
+            } else {
+                "complete"
+            },
+            report.canonical_root
+        );
+        for p in &report.removed_paths {
+            println!("  - removed: {p}");
+        }
+        for p in &report.updated_paths {
+            println!("  ~ cleaned markers: {p}");
+        }
+        if !report.preserved_paths.is_empty() {
+            println!("  = preserved task history (pass --purge-tasks to delete):");
+            for p in &report.preserved_paths {
+                println!("    {p}");
+            }
+        }
+    }
+}
+
+#[cfg(feature = "daemon")]
+fn stop_registered_daemons() {
+    let paths = OrbitGlobalPaths::resolve(None);
+    if let Ok(raw) = fs::read(&paths.repos_file)
+        && let Ok(reg) = serde_json::from_slice::<orbit_core::install::ReposRegistryV5>(&raw)
+    {
+        for repo in reg.repos {
+            let root = PathBuf::from(&repo.root);
+            if root.is_dir() {
+                let _ = orbitd::stop_daemon(&root);
+            }
+        }
     }
 }
 
@@ -2494,6 +2953,22 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                 }
             }
 
+            let effective_format = format.unwrap_or_else(|| {
+                if io::stdout().is_terminal() {
+                    OutputFormat::Text
+                } else {
+                    OutputFormat::Json
+                }
+            });
+            let is_zh_install = chosen_lang.as_deref() == Some("zh");
+            let spinner = CliSpinner::start(
+                effective_format == OutputFormat::Text,
+                if is_zh_install {
+                    "正在写入 Orbit 二进制、技能与配置..."
+                } else {
+                    "Installing Orbit binary, skills & configuration..."
+                },
+            );
             let binary_source = std::env::current_exe().ok();
             let report = install_global(InstallGlobalRequest {
                 binary_source,
@@ -2507,14 +2982,9 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                 language: chosen_lang,
                 orbit_version: env!("CARGO_PKG_VERSION").to_string(),
                 dry_run: effective_dry_run,
-            })?;
-            let effective_format = format.unwrap_or_else(|| {
-                if io::stdout().is_terminal() {
-                    OutputFormat::Text
-                } else {
-                    OutputFormat::Json
-                }
             });
+            spinner.clear();
+            let report = report?;
             match effective_format {
                 OutputFormat::Json => print_json(&report)?,
                 OutputFormat::Text => print_install_text_report(&report),
@@ -2562,6 +3032,9 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
         Commands::Update {
             dry_run,
             apply,
+            yes,
+            version,
+            repo,
             source_dir,
             checksums,
             changelog,
@@ -2570,7 +3043,15 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
             bin_dir,
             format,
         } => {
-            let do_apply = apply && !dry_run;
+            let effective_format = format.unwrap_or_else(|| {
+                if io::stdout().is_terminal() {
+                    OutputFormat::Text
+                } else {
+                    OutputFormat::Json
+                }
+            });
+            let is_zh = resolve_ui_language(None) == "zh";
+            let explicit_apply = (apply || yes) && !dry_run;
             let bin_name = binary_name.unwrap_or_else(|| {
                 if cfg!(windows) {
                     "orbit.exe".to_string()
@@ -2578,29 +3059,231 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                     "orbit".to_string()
                 }
             });
+
+            // Either use offline --source-dir or download & verify from GitHub Releases into a temp staging dir.
+            let _online_guard: Option<OnlineUpdateStaging>;
+            let (resolved_source_dir, resolved_checksums, resolved_changelog, resolved_target_ver) =
+                if let Some(dir) = source_dir {
+                    _online_guard = None;
+                    let tv = target_version
+                        .or(version)
+                        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
+                    (dir, checksums, changelog, tv)
+                } else {
+                    let repo_slug = repo
+                        .or_else(|| std::env::var("ORBIT_RELEASE_REPO").ok())
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| "orbit-harness/orbit".to_string());
+                    let requested = version.unwrap_or_else(|| "latest".to_string());
+                    let spinner = CliSpinner::start(
+                        effective_format == OutputFormat::Text,
+                        if is_zh {
+                            "正在从 GitHub Releases 获取并校验最新版本..."
+                        } else {
+                            "Fetching and verifying Orbit release from GitHub..."
+                        },
+                    );
+                    let staged = fetch_online_update_staging(&repo_slug, &requested, &bin_name);
+                    spinner.clear();
+                    let staged = staged?;
+                    let dir = staged.dir.clone();
+                    let ver = target_version.unwrap_or_else(|| staged.version.clone());
+                    _online_guard = Some(staged);
+                    (dir, None, None, ver)
+                };
+
+            let mut do_apply = explicit_apply;
+            // In online interactive mode with neither --dry-run nor --apply/--yes, preview first and prompt.
+            let interactive_prompt = _online_guard.is_some()
+                && !dry_run
+                && !explicit_apply
+                && io::stdin().is_terminal()
+                && io::stdout().is_terminal()
+                && effective_format == OutputFormat::Text;
+
+            if interactive_prompt {
+                let preview = update_global(UpdateGlobalRequest {
+                    source_dir: resolved_source_dir.clone(),
+                    checksums_path: resolved_checksums.clone(),
+                    changelog_path: resolved_changelog.clone(),
+                    bin_dir: bin_dir.clone(),
+                    binary_name: bin_name.clone(),
+                    target_version: resolved_target_ver.clone(),
+                    apply: false,
+                })?;
+                if preview.previous_version.trim_start_matches('v')
+                    == preview.target_version.trim_start_matches('v')
+                {
+                    if is_zh {
+                        println!("✓ Orbit 已是最新版本（v{}）", preview.target_version);
+                    } else {
+                        println!(
+                            "✓ Orbit is already up to date (v{})",
+                            preview.target_version
+                        );
+                    }
+                    return Ok(0);
+                }
+                print_update_text_report(&preview, is_zh);
+                let stdin = io::stdin();
+                let mut reader = io::BufReader::new(stdin.lock());
+                let prompt = if is_zh {
+                    "是否应用上述已校验的更新？"
+                } else {
+                    "Apply this verified update?"
+                };
+                if !prompt_yes_no(&mut reader, prompt, true)? {
+                    if is_zh {
+                        println!("已取消更新。");
+                    } else {
+                        println!("Update cancelled.");
+                    }
+                    return Ok(0);
+                }
+                do_apply = true;
+            }
+
             let report = update_global(UpdateGlobalRequest {
-                source_dir,
-                checksums_path: checksums,
-                changelog_path: changelog,
+                source_dir: resolved_source_dir,
+                checksums_path: resolved_checksums,
+                changelog_path: resolved_changelog,
                 bin_dir,
                 binary_name: bin_name,
-                target_version,
+                target_version: resolved_target_ver,
                 apply: do_apply,
             })?;
-            match format {
+            match effective_format {
                 OutputFormat::Json => print_json(&report)?,
-                OutputFormat::Text => {
-                    println!(
-                        "Orbit update ({}): {} -> {} sha256={}",
-                        if report.applied { "applied" } else { "dry-run" },
-                        report.previous_version,
-                        report.target_version,
-                        &report.verified_sha256[..12]
-                    );
-                    if !report.changelog_delta.is_empty() {
-                        println!("\nNew changes:\n{}", report.changelog_delta);
+                OutputFormat::Text => print_update_text_report(&report, is_zh),
+            }
+            Ok(0)
+        }
+        Commands::Uninstall {
+            purge,
+            repo,
+            purge_tasks,
+            dry_run,
+            yes,
+            bin_dir,
+            format,
+        } => {
+            let effective_format = format.unwrap_or_else(|| {
+                if io::stdout().is_terminal() {
+                    OutputFormat::Text
+                } else {
+                    OutputFormat::Json
+                }
+            });
+            let is_zh = resolve_ui_language(None) == "zh";
+
+            if repo {
+                let target_dir = match cli.root {
+                    Some(p) => p,
+                    None => std::env::current_dir()?,
+                };
+                let preview = uninstall_repo(UninstallRepoRequest {
+                    target_dir: target_dir.clone(),
+                    purge_tasks,
+                    dry_run: true,
+                })?;
+                if !dry_run && !yes {
+                    if io::stdin().is_terminal() && io::stderr().is_terminal() {
+                        print_uninstall_repo_text_report(&preview, is_zh);
+                        let stdin = io::stdin();
+                        let mut reader = io::BufReader::new(stdin.lock());
+                        let prompt = if is_zh {
+                            "确认移除当前仓库的 Orbit 配置？"
+                        } else {
+                            "Proceed with removing Orbit scaffolding from this repository?"
+                        };
+                        if !prompt_yes_no(&mut reader, prompt, false)? {
+                            return Err(OrbitError::invalid(if is_zh {
+                                "用户已取消卸载"
+                            } else {
+                                "uninstall cancelled by user"
+                            }));
+                        }
+                    } else {
+                        return Err(OrbitError::invalid(
+                            "non-interactive `orbit uninstall --repo` requires `--yes` (or pass `--dry-run` to preview)",
+                        ));
                     }
                 }
+                #[cfg(feature = "daemon")]
+                if !dry_run {
+                    let _ = orbitd::stop_daemon(Path::new(&preview.canonical_root));
+                }
+                let report = if dry_run {
+                    preview
+                } else {
+                    uninstall_repo(UninstallRepoRequest {
+                        target_dir,
+                        purge_tasks,
+                        dry_run: false,
+                    })?
+                };
+                match effective_format {
+                    OutputFormat::Json => print_json(&report)?,
+                    OutputFormat::Text => print_uninstall_repo_text_report(&report, is_zh),
+                }
+                return Ok(0);
+            }
+
+            // Global uninstall
+            let preview = uninstall_global(UninstallGlobalRequest {
+                bin_dir: bin_dir.clone(),
+                purge,
+                dry_run: true,
+            })?;
+            if !dry_run && !yes {
+                if io::stdin().is_terminal() && io::stderr().is_terminal() {
+                    print_uninstall_global_text_report(&preview, is_zh);
+                    let stdin = io::stdin();
+                    let mut reader = io::BufReader::new(stdin.lock());
+                    let prompt = if is_zh {
+                        "确认卸载 Orbit？"
+                    } else {
+                        "Proceed with uninstalling Orbit?"
+                    };
+                    if !prompt_yes_no(&mut reader, prompt, false)? {
+                        return Err(OrbitError::invalid(if is_zh {
+                            "用户已取消卸载"
+                        } else {
+                            "uninstall cancelled by user"
+                        }));
+                    }
+                } else {
+                    return Err(OrbitError::invalid(
+                        "non-interactive `orbit uninstall` requires `--yes` (or pass `--dry-run` to preview)",
+                    ));
+                }
+            }
+
+            let spinner = CliSpinner::start(
+                !dry_run && effective_format == OutputFormat::Text,
+                if is_zh {
+                    "正在停止守护进程并清理 Orbit 文件..."
+                } else {
+                    "Stopping daemons and removing Orbit files..."
+                },
+            );
+            #[cfg(feature = "daemon")]
+            if !dry_run {
+                stop_registered_daemons();
+            }
+            let report = if dry_run {
+                preview
+            } else {
+                uninstall_global(UninstallGlobalRequest {
+                    bin_dir,
+                    purge,
+                    dry_run: false,
+                })?
+            };
+            spinner.clear();
+            match effective_format {
+                OutputFormat::Json => print_json(&report)?,
+                OutputFormat::Text => print_uninstall_global_text_report(&report, is_zh),
             }
             Ok(0)
         }

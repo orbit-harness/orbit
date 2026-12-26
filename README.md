@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="docs/assets/favicon.svg" alt="Orbit" width="56" height="56" />
+
 # Orbit
 
 **Keep agents in orbit around a single shared board.**
@@ -19,13 +21,13 @@ A lightweight, local-first multi-agent and human-in-the-loop workflow across **A
 
 ![Orbit TUI Board annotated with Task, State, Role, and Next](docs/assets/tui-board-annotated.svg)
 
-## Try Orbit in 5 steps
+## Try Orbit in 4 steps
 
 Works in any Git repository **or** plain empty folder. Full walkthrough, TUI guide, ACP setup, skills, and config docs live at **[orbit-harness.github.io/orbit](https://orbit-harness.github.io/orbit/)**.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.2
-orbit install --global                                      # guided EN/ZH setup (or: --yes --profile full)
+# ↑ installs binary + launches guided EN/ZH setup (re-run anytime via `orbit install --global`)
 cd /path/to/your-repo && orbit init                         # 1-second init (Git repo, worktree, or plain folder)
 orbit init-task --task hello --goal "one-line change" --by planner --mode solo
 orbit tui                                                   # see `hello` live on Board (Neovim migration: orbit-ui --uninstall)

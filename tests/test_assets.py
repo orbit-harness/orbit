@@ -697,12 +697,21 @@ class AssetTests(unittest.TestCase):
                 self.assertTrue((ROOT / "docs" / zh_rel).is_file(), f"missing docs/{zh_rel}")
         for asset in (
             "docs/assets/orbit-arch.jpg",
+            "docs/assets/logo.svg",
+            "docs/assets/favicon.svg",
             "docs/assets/tui-board-annotated.svg",
             "docs/assets/tui-live-preview.svg",
             "docs/assets/tui-files-preview.svg",
             "docs/assets/tui-diff-preview.svg",
+            "docs/stylesheets/orbit.css",
+            "overrides/partials/alternate.html",
         ):
             self.assertTrue((ROOT / asset).is_file(), f"missing {asset}")
+        self.assertIn("custom_dir: overrides", mkdocs_text)
+        self.assertIn("logo: assets/logo.svg", mkdocs_text)
+        self.assertIn("favicon: assets/favicon.svg", mkdocs_text)
+        self.assertIn("stylesheets/orbit.css", mkdocs_text)
+        self.assertIn("orbit-lang-toggle", (ROOT / "overrides/partials/alternate.html").read_text(encoding="utf-8"))
         self.assertIn("locale: en", mkdocs_text)
         self.assertIn("locale: zh", mkdocs_text)
         self.assertIn("default: true", mkdocs_text)

@@ -9,10 +9,10 @@ All official channels verify `SHA256SUMS` before replacing the binary.
 === "macOS / Linux (curl)"
 
     ```bash
-    # Recommended (explicit release tag, avoids shared-IP API limits):
+    # Recommended — installs binary AND launches guided EN/ZH setup wizard automatically:
     curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.2
 
-    # Or auto-resolve the latest release:
+    # Auto-resolve latest release (pass --no-setup to install binary only, or --yes for unattended):
     curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh
     ```
 
@@ -129,8 +129,38 @@ See [Trust & Security](../reference/security.md) for the exact trust boundary.
 ### Update globally (all repos at once)
 
 ```bash
-orbit update --dry-run      # verifies SHA256SUMS + prints CHANGELOG.md delta only
-orbit update --apply        # atomically replaces ~/.local/bin/orbit & refreshes skills
+# Interactive online self-update (fetches GitHub Releases, verifies SHA256SUMS, shows CHANGELOG delta):
+orbit update
+
+# Preview or apply non-interactively:
+orbit update --dry-run
+orbit update --apply        # or: orbit update --yes
+
+# Or via the one-line update script:
+curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/update.sh | sh
+
+# Offline / air-gapped update from a local staging directory:
+orbit update --source-dir /path/to/release --apply
+```
+
+### Uninstall cleanly (safe by default)
+
+```bash
+# Preview every file that will be removed or preserved:
+orbit uninstall --dry-run
+
+# Global uninstall (removes binary, Orbit-owned skills & router markers, cache;
+# preserves ~/.config/orbit/{settings,repos,trust}.json and all repo .orbit/ tasks):
+orbit uninstall
+
+# Also delete ~/.config/orbit/ (settings, repos, trust):
+orbit uninstall --purge
+
+# Remove Orbit scaffolding from the current repository (preserves .orbit/tasks/ & ORBIT.md):
+orbit uninstall --repo
+
+# Fallback script if the orbit binary is already missing or broken:
+curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/uninstall.sh | sh
 ```
 
 ### Migrating from legacy Neovim `orbit-ui`

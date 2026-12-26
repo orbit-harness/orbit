@@ -2,33 +2,23 @@
 
 **Keep agents in orbit around a single shared board.**
 
-Run these 5 commands to create your first task and see it live in `orbit tui` — works in any Git repository **or** plain empty folder.
+Run these 4 commands to create your first task and see it live in `orbit tui` — works in any Git repository **or** plain empty folder.
 
 ---
 
-## Try Orbit in 5 steps
+## Try Orbit in 4 steps
 
-### 1. Install the `orbit` CLI binary
+### 1. Install `orbit` & run guided setup
 
-Downloads the SHA-256 verified single binary (`orbit` + native `orbit tui`) into `~/.local/bin/orbit`.
+Downloads the SHA-256 verified single binary (`orbit` + native `orbit tui`) into `~/.local/bin/orbit` and automatically launches the interactive EN/ZH setup wizard (pass `--no-setup` to skip, or re-run `orbit install --global` anytime).
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.2
 ```
 
-*What you should see:* `Installed orbit (..., sha256=...) -> ~/.local/bin/orbit`
+*What you should see:* `✓ Installed orbit (...) -> ~/.local/bin/orbit`, followed by the interactive setup wizard and `✓ Orbit global install complete (v0.3.2)`.
 
-### 2. Run global setup once
-
-Launches the interactive setup wizard (language, skill profile, detected harnesses, TUI mode) and writes `~/.config/orbit/settings.json`.
-
-```bash
-orbit install --global
-```
-
-*What you should see:* `✓ Orbit global install complete (v0.3.2)` followed by a short quick-start summary.
-
-### 3. Initialize a workspace
+### 2. Initialize a workspace
 
 Creates `ORBIT.md` and `.orbit/` in your project root (works in a regular Git repo, linked worktree, **or** plain non-Git directory).
 
@@ -38,7 +28,7 @@ cd /path/to/your-repo && orbit init
 
 *What you should see:* `✓ Orbit workspace initialized (/path/to/your-repo)` with `ORBIT.md` and `.orbit/` created.
 
-### 4. Create your first task
+### 3. Create your first task
 
 Creates a task folder at `.orbit/tasks/hello/` with its live board (`state.md`) and overview (`README.md`) — no agent prompt needed yet.
 
@@ -48,7 +38,7 @@ orbit init-task --task hello --goal "one-line change" --by planner --mode solo
 
 *What you should see:* JSON/summary confirming task `hello` was created with `state: ready`.
 
-### 5. Open the Board
+### 4. Open the Board
 
 Launches the built-in Ratatui terminal cockpit showing your new `hello` task immediately.
 

@@ -1232,6 +1232,324 @@ pub fn update_global(req: UpdateGlobalRequest) -> Result<UpdateGlobalReport, Orb
     })
 }
 
+#[derive(Debug, Clone)]
+pub struct UninstallGlobalRequest {
+    pub bin_dir: Option<PathBuf>,
+    pub purge: bool,
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UninstallGlobalReport {
+    pub dry_run: bool,
+    pub purge: bool,
+    pub home_dir: String,
+    pub binary_path: String,
+    pub config_dir: String,
+    pub removed_paths: Vec<String>,
+    pub updated_paths: Vec<String>,
+    pub preserved_paths: Vec<String>,
+}
+
+/// Safe-by-default global uninstaller (`orbit uninstall [--purge] [--dry-run]`).
+///
+/// Always preserves user's own rules outside Orbit markers, non-Orbit skills,
+/// project `.orbit/` boards, and (unless `--purge`) `~/.config/orbit/{settings,repos,trust}.json`.
+pub fn uninstall_global(req: UninstallGlobalRequest) -> Result<UninstallGlobalReport, OrbitError> {
+    let paths = OrbitGlobalPaths::resolve(req.bin_dir.as_deref());
+    let bin_dest = paths.installed_binary_path();
+    let cache_dir = std::env::var_os("ORBIT_CACHE_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| paths.home_dir.join(".cache").join("orbit"));
+
+    let mut removed_paths = Vec::new();
+    let mut updated_paths = Vec::new();
+    let mut preserved_paths = Vec::new();
+
+    // 1. Remove installed Orbit binary.
+    if bin_dest.exists() {
+        if !req.dry_run {
+            let _ = fs::remove_file(&bin_dest);
+        }
+        removed_paths.push(bin_dest.display().to_string());
+    }
+
+    // 2. Remove ONLY Orbit-owned global skills (`task` + EMBEDDED_SKILLS) across harness dirs.
+    let mut orbit_skill_names: Vec<&str> = vec!["task"];
+    for sk in crate::bundle::EMBEDDED_SKILLS {
+        orbit_skill_names.push(sk.name);
+    }
+    let skill_roots = [
+        paths.home_dir.join(".agents").join("skills"),
+        paths.home_dir.join(".pi").join("agent").join("skills"),
+        paths.home_dir.join(".claude").join("skills"),
+    ];
+    for root in &skill_roots {
+        for name in &orbit_skill_names {
+            let skill_dir = root.join(name);
+            if skill_dir.exists() {
+                if !req.dry_run {
+                    let _ = fs::remove_dir_all(&skill_dir);
+                }
+                removed_paths.push(skill_dir.display().to_string());
+            }
+        }
+    }
+    let pi_task_prompt = paths
+        .home_dir
+        .join(".pi")
+        .join("agent")
+        .join("prompts")
+        .join("task.md");
+    if pi_task_prompt.is_file() {
+        if !req.dry_run {
+            let _ = fs::remove_file(&pi_task_prompt);
+        }
+        removed_paths.push(pi_task_prompt.display().to_string());
+    }
+
+    // 3. Strip ONLY Orbit's global router marked block from `~/.agents/AGENTS.md`.
+    let global_agents = paths.home_dir.join(".agents").join("AGENTS.md");
+    if global_agents.is_file() {
+        match remove_marked_block(
+            &global_agents,
+            GLOBAL_ROUTER_START,
+            GLOBAL_ROUTER_END,
+            req.dry_run,
+        )? {
+            MarkedRemoval::RemovedFile => {
+                removed_paths.push(global_agents.display().to_string());
+            }
+            MarkedRemoval::UpdatedFile => {
+                updated_paths.push(global_agents.display().to_string());
+            }
+            MarkedRemoval::Unchanged => {}
+        }
+    }
+
+    // 4. Remove disposable local cache dir (`~/.cache/orbit`).
+    if cache_dir.exists() {
+        if !req.dry_run {
+            let _ = fs::remove_dir_all(&cache_dir);
+        }
+        removed_paths.push(cache_dir.display().to_string());
+    }
+
+    // 5. Remove Orbit share assets & tmux snippet; preserve user config JSONs unless `--purge`.
+    if req.purge {
+        if paths.config_dir.exists() {
+            if !req.dry_run {
+                let _ = fs::remove_dir_all(&paths.config_dir);
+            }
+            removed_paths.push(paths.config_dir.display().to_string());
+        }
+        if paths.trust_file.exists() && !paths.trust_file.starts_with(&paths.config_dir) {
+            if !req.dry_run {
+                let _ = fs::remove_file(&paths.trust_file);
+            }
+            removed_paths.push(paths.trust_file.display().to_string());
+        }
+    } else {
+        if paths.share_dir.exists() {
+            if !req.dry_run {
+                let _ = fs::remove_dir_all(&paths.share_dir);
+            }
+            removed_paths.push(paths.share_dir.display().to_string());
+        }
+        let tmux_conf = paths.config_dir.join("tmux-popup.conf");
+        if tmux_conf.exists() {
+            if !req.dry_run {
+                let _ = fs::remove_file(&tmux_conf);
+            }
+            removed_paths.push(tmux_conf.display().to_string());
+        }
+        for keep in [&paths.settings_file, &paths.repos_file, &paths.trust_file] {
+            if keep.exists() {
+                preserved_paths.push(keep.display().to_string());
+            }
+        }
+    }
+
+    Ok(UninstallGlobalReport {
+        dry_run: req.dry_run,
+        purge: req.purge,
+        home_dir: paths.home_dir.display().to_string(),
+        binary_path: bin_dest.display().to_string(),
+        config_dir: paths.config_dir.display().to_string(),
+        removed_paths,
+        updated_paths,
+        preserved_paths,
+    })
+}
+
+#[derive(Debug, Clone)]
+pub struct UninstallRepoRequest {
+    pub target_dir: PathBuf,
+    pub purge_tasks: bool,
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UninstallRepoReport {
+    pub dry_run: bool,
+    pub purge_tasks: bool,
+    pub canonical_root: String,
+    pub removed_paths: Vec<String>,
+    pub updated_paths: Vec<String>,
+    pub preserved_paths: Vec<String>,
+}
+
+/// Remove Orbit repo scaffolding cleanly while preserving `.orbit/tasks/` and `ORBIT.md`
+/// unless `purge_tasks` is explicitly enabled.
+pub fn uninstall_repo(req: UninstallRepoRequest) -> Result<UninstallRepoReport, OrbitError> {
+    let (canonical_root, is_git_repo, _) = resolve_init_canonical_root(&req.target_dir)?;
+    let mut removed_paths = Vec::new();
+    let mut updated_paths = Vec::new();
+    let mut preserved_paths = Vec::new();
+
+    // 1. Strip Orbit router block from AGENTS.md and .claude/rules/orbit.md.
+    let agents_md = canonical_root.join("AGENTS.md");
+    if agents_md.is_file() {
+        match remove_marked_block(&agents_md, ROUTER_START, ROUTER_END, req.dry_run)? {
+            MarkedRemoval::RemovedFile => removed_paths.push(agents_md.display().to_string()),
+            MarkedRemoval::UpdatedFile => updated_paths.push(agents_md.display().to_string()),
+            MarkedRemoval::Unchanged => {}
+        }
+    }
+    let claude_rule = canonical_root
+        .join(".claude")
+        .join("rules")
+        .join("orbit.md");
+    if claude_rule.is_file() {
+        match remove_marked_block(&claude_rule, ROUTER_START, ROUTER_END, req.dry_run)? {
+            MarkedRemoval::RemovedFile => removed_paths.push(claude_rule.display().to_string()),
+            MarkedRemoval::UpdatedFile => updated_paths.push(claude_rule.display().to_string()),
+            MarkedRemoval::Unchanged => {}
+        }
+    }
+
+    // 2. Strip `# orbit:exclude:start..end` from `.git/info/exclude`.
+    if is_git_repo {
+        let exclude = canonical_root.join(".git").join("info").join("exclude");
+        if exclude.is_file() {
+            match remove_marked_block(&exclude, EXCLUDE_START, EXCLUDE_END, req.dry_run)? {
+                MarkedRemoval::RemovedFile => removed_paths.push(exclude.display().to_string()),
+                MarkedRemoval::UpdatedFile => updated_paths.push(exclude.display().to_string()),
+                MarkedRemoval::Unchanged => {}
+            }
+        }
+    }
+
+    // 3. Remove scaffolding files; keep `.orbit/tasks/` and `ORBIT.md` unless `purge_tasks`.
+    let orbit_dir = canonical_root.join(".orbit");
+    let orbit_md = canonical_root.join("ORBIT.md");
+    if req.purge_tasks {
+        if orbit_dir.exists() {
+            if !req.dry_run {
+                let _ = fs::remove_dir_all(&orbit_dir);
+            }
+            removed_paths.push(orbit_dir.display().to_string());
+        }
+        if orbit_md.is_file() {
+            if !req.dry_run {
+                let _ = fs::remove_file(&orbit_md);
+            }
+            removed_paths.push(orbit_md.display().to_string());
+        }
+    } else {
+        for rel in ["WORKFLOW.md", "install-manifest.json", "settings.json"] {
+            let p = orbit_dir.join(rel);
+            if p.is_file() {
+                if !req.dry_run {
+                    let _ = fs::remove_file(&p);
+                }
+                removed_paths.push(p.display().to_string());
+            }
+        }
+        let tools_dir = orbit_dir.join("tools");
+        if tools_dir.exists() {
+            if !req.dry_run {
+                let _ = fs::remove_dir_all(&tools_dir);
+            }
+            removed_paths.push(tools_dir.display().to_string());
+        }
+        for keep in [orbit_md, orbit_dir.join("tasks"), orbit_dir.join("shared")] {
+            if keep.exists() {
+                preserved_paths.push(keep.display().to_string());
+            }
+        }
+    }
+
+    // 4. Unregister repo from `~/.config/orbit/repos.json` if present.
+    let paths = OrbitGlobalPaths::resolve(None);
+    if paths.repos_file.is_file()
+        && let Ok(raw) = fs::read(&paths.repos_file)
+        && let Ok(mut reg) = serde_json::from_slice::<ReposRegistryV5>(&raw)
+    {
+        let root_str = canonical_root.display().to_string();
+        let before = reg.repos.len();
+        reg.repos.retain(|r| r.root != root_str);
+        if reg.repos.len() != before {
+            if !req.dry_run {
+                let _ = write_atomic_json(&paths.repos_file, &reg);
+            }
+            updated_paths.push(paths.repos_file.display().to_string());
+        }
+    }
+
+    Ok(UninstallRepoReport {
+        dry_run: req.dry_run,
+        purge_tasks: req.purge_tasks,
+        canonical_root: canonical_root.display().to_string(),
+        removed_paths,
+        updated_paths,
+        preserved_paths,
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MarkedRemoval {
+    Unchanged,
+    UpdatedFile,
+    RemovedFile,
+}
+
+fn remove_marked_block(
+    path: &Path,
+    start_marker: &str,
+    end_marker: &str,
+    dry_run: bool,
+) -> Result<MarkedRemoval, OrbitError> {
+    let existing = fs::read_to_string(path)?;
+    let Some(s_idx) = existing.find(start_marker) else {
+        return Ok(MarkedRemoval::Unchanged);
+    };
+    let Some(e_rel) = existing[s_idx..].find(end_marker) else {
+        return Ok(MarkedRemoval::Unchanged);
+    };
+    let e_end = s_idx + e_rel + end_marker.len();
+    let before = existing[..s_idx].trim_end();
+    let after = existing[e_end..].trim_start();
+    let remaining = match (before.is_empty(), after.is_empty()) {
+        (true, true) => String::new(),
+        (false, true) => format!("{before}\n"),
+        (true, false) => format!("{after}\n"),
+        (false, false) => format!("{before}\n\n{after}\n"),
+    };
+    if remaining.trim().is_empty() {
+        if !dry_run {
+            let _ = fs::remove_file(path);
+        }
+        Ok(MarkedRemoval::RemovedFile)
+    } else {
+        if !dry_run {
+            write_atomic_str(path, &remaining)?;
+        }
+        Ok(MarkedRemoval::UpdatedFile)
+    }
+}
+
 fn upsert_marked_block(
     path: &Path,
     start_marker: &str,

@@ -1520,3 +1520,159 @@ fn scenario_06_bare_orbit_and_human_readable_install_init_guides() {
     assert!(bare_repo_out.contains("当前仓库："), "{bare_repo_out}");
     assert!(bare_repo_out.contains("orbit tui"), "{bare_repo_out}");
 }
+
+#[test]
+fn scenario_07_uninstall_global_and_repo_safe_defaults_and_purge() {
+    let area = TempArea::new("uninstall");
+    // Seed user-owned global AGENTS prose and a custom non-Orbit skill that must survive uninstall.
+    fs::create_dir_all(area.home.join(".agents/skills/my-custom-skill")).expect("custom skill dir");
+    fs::write(
+        area.home.join(".agents/skills/my-custom-skill/SKILL.md"),
+        "# Custom skill\n",
+    )
+    .expect("write custom skill");
+    let global_agents = area.home.join(".agents/AGENTS.md");
+    fs::write(&global_agents, "# Keep my global rules\n").expect("write global AGENTS");
+
+    // Perform global install first.
+    success_json(&orbit_in(
+        &area,
+        &area.home,
+        &[
+            "install",
+            "--global",
+            "--yes",
+            "--profile",
+            "core",
+            "--harnesses",
+            "pi,antigravity",
+            "--global-router",
+            "--tui-popup",
+            "--format",
+            "json",
+        ],
+    ));
+    let bin_path = area.home.join(".local/bin/orbit");
+    assert!(bin_path.is_file());
+    assert!(
+        area.home
+            .join(".agents/skills/bind-role/SKILL.md")
+            .is_file()
+    );
+    assert!(area.config_dir.join("settings.json").is_file());
+
+    // 1. Non-interactive `orbit uninstall` without --yes/--dry-run fails closed exit 2.
+    let refused = orbit_in(&area, &area.home, &["uninstall"]);
+    assert_exit(&refused, 2);
+    assert!(
+        bin_path.is_file(),
+        "refused uninstall must not delete binary"
+    );
+
+    // 2. `--dry-run` previews without mutating anything.
+    let dry = success_json(&orbit_in(
+        &area,
+        &area.home,
+        &["uninstall", "--dry-run", "--format", "json"],
+    ));
+    assert_eq!(dry["dry_run"], true);
+    assert_eq!(dry["purge"], false);
+    assert!(bin_path.is_file(), "dry-run must not delete binary");
+
+    // 3. Safe default `--yes` removes binary/skills/markers/share, preserves config JSONs & user prose & custom skill.
+    let safe = success_json(&orbit_in(
+        &area,
+        &area.home,
+        &["uninstall", "--yes", "--format", "json"],
+    ));
+    assert_eq!(safe["dry_run"], false);
+    assert_eq!(safe["purge"], false);
+    assert!(!bin_path.exists(), "binary removed");
+    assert!(!area.home.join(".agents/skills/bind-role").exists());
+    assert!(!area.home.join(".agents/skills/task").exists());
+    assert!(!area.home.join(".pi/agent/prompts/task.md").exists());
+    assert!(!area.config_dir.join("share").exists());
+    assert!(!area.config_dir.join("tmux-popup.conf").exists());
+    assert!(
+        area.home
+            .join(".agents/skills/my-custom-skill/SKILL.md")
+            .is_file(),
+        "non-Orbit skills must be preserved"
+    );
+    let agents_after = fs::read_to_string(&global_agents).expect("global AGENTS preserved");
+    assert!(agents_after.contains("# Keep my global rules"));
+    assert!(!agents_after.contains("orbit:global-router:start"));
+    assert!(
+        area.config_dir.join("settings.json").is_file(),
+        "default uninstall must preserve settings.json"
+    );
+    assert!(
+        area.trust_file.is_file(),
+        "default uninstall must preserve trust.json"
+    );
+
+    // 4. `--yes --purge` removes `~/.config/orbit/` completely.
+    let purged = success_json(&orbit_in(
+        &area,
+        &area.home,
+        &["uninstall", "--yes", "--purge", "--format", "json"],
+    ));
+    assert_eq!(purged["purge"], true);
+    assert!(!area.config_dir.exists(), "--purge removes config_dir");
+
+    // 5. Repo-level `orbit uninstall --repo` preserves task history & user AGENTS prose by default.
+    let repo = area.base.join("repo_uninstall");
+    init_git_repo(&repo);
+    fs::write(repo.join("AGENTS.md"), "# Keep repo rules\n").expect("write repo AGENTS");
+    success_json(&orbit_in(&area, &repo, &["init", "--format", "json"]));
+    success_json(&orbit_in(
+        &area,
+        &repo,
+        &[
+            "init-task",
+            "--task",
+            "keep_me",
+            "--goal",
+            "preserve history",
+            "--by",
+            "planner",
+            "--mode",
+            "solo",
+        ],
+    ));
+    let repo_safe = success_json(&orbit_in(
+        &area,
+        &repo,
+        &["uninstall", "--repo", "--yes", "--format", "json"],
+    ));
+    assert_eq!(repo_safe["purge_tasks"], false);
+    assert!(!repo.join(".orbit/WORKFLOW.md").exists());
+    assert!(
+        repo.join("ORBIT.md").is_file(),
+        "ORBIT.md preserved by default"
+    );
+    assert!(
+        repo.join(".orbit/tasks/keep_me/state.md").is_file(),
+        "task history preserved by default"
+    );
+    let repo_agents = fs::read_to_string(repo.join("AGENTS.md")).expect("repo AGENTS");
+    assert!(repo_agents.contains("# Keep repo rules"));
+    assert!(!repo_agents.contains("orbit:router:start"));
+
+    // 6. `--repo --purge-tasks --yes` removes `.orbit/` and `ORBIT.md`.
+    let repo_purged = success_json(&orbit_in(
+        &area,
+        &repo,
+        &[
+            "uninstall",
+            "--repo",
+            "--purge-tasks",
+            "--yes",
+            "--format",
+            "json",
+        ],
+    ));
+    assert_eq!(repo_purged["purge_tasks"], true);
+    assert!(!repo.join(".orbit").exists());
+    assert!(!repo.join("ORBIT.md").exists());
+}

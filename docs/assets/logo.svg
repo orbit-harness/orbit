@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none" role="img" aria-label="Orbit logo">
+  <defs>
+    <linearGradient id="orbit-ring" x1="8" y1="52" x2="56" y2="12" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#818cf8"/>
+      <stop offset="55%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#22d3ee"/>
+    </linearGradient>
+    <linearGradient id="orbit-core" x1="22" y1="22" x2="42" y2="42" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#e0e7ff"/>
+      <stop offset="100%" stop-color="#6366f1"/>
+    </linearGradient>
+  </defs>
+  <!-- Tilted outer orbital ring -->
+  <ellipse cx="32" cy="32" rx="25" ry="12.5" transform="rotate(-28 32 32)" stroke="url(#orbit-ring)" stroke-width="3.2" stroke-linecap="round"/>
+  <!-- Secondary subtle counter-orbit -->
+  <ellipse cx="32" cy="32" rx="19" ry="9" transform="rotate(32 32 32)" stroke="#a5b4fc" stroke-opacity="0.45" stroke-width="1.8"/>
+  <!-- Shared-board central core -->
+  <circle cx="32" cy="32" r="8.5" fill="url(#orbit-core)"/>
+  <circle cx="32" cy="32" r="3.4" fill="#0f172a"/>
+  <!-- Orbiting agent nodes (Planner + Executor) -->
+  <circle cx="52.5" cy="21" r="4.2" fill="#22d3ee" stroke="#0f172a" stroke-width="1.5"/>
+  <circle cx="13.5" cy="43.5" r="3.6" fill="#a5b4fc" stroke="#0f172a" stroke-width="1.5"/>
+</svg>

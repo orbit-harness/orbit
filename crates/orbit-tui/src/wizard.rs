@@ -545,9 +545,21 @@ pub fn run_guided_install_wizard(
     loop {
         writeln!(err)?;
         if ascii {
-            writeln!(err, "=== Orbit Guided Setup / Orbit 引导安装 ===")?;
+            writeln!(err, "* Orbit Guided Setup / Orbit 引导安装")?;
         } else {
-            writeln!(err, "◆ Orbit Guided Setup / Orbit 引导安装")?;
+            let _ = execute!(
+                err,
+                SetForegroundColor(Color::Cyan),
+                SetAttribute(Attribute::Bold),
+                Print("◉ Orbit Guided Setup"),
+                ResetColor,
+                SetForegroundColor(Color::DarkGrey),
+                Print("  ·  "),
+                ResetColor,
+                SetAttribute(Attribute::Bold),
+                Print("Orbit 引导安装\n"),
+                ResetColor
+            );
         }
         writeln!(err)?;
 

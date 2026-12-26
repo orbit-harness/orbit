@@ -2,7 +2,7 @@
 # One-command Orbit CLI installer with fail-closed SHA256SUMS verification.
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh
-#   sh scripts/install.sh [--version v0.3.0] [--prefix ~/.local/bin] [--source-dir DIR] [--dry-run] [--no-setup] [--yes]
+#   sh scripts/install.sh [--version v0.3.2] [--prefix ~/.local/bin] [--source-dir DIR] [--dry-run] [--no-setup] [--yes]
 set -eu
 
 REPO="${ORBIT_RELEASE_REPO:-orbit-harness/orbit}"
@@ -14,18 +14,54 @@ DRY_RUN=0
 NO_SETUP=0
 AUTO_YES=0
 
+IS_TTY=0
+if [ -t 1 ]; then
+  IS_TTY=1
+fi
+
+USE_COLOR=0
+if [ "$IS_TTY" -eq 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-}" != "dumb" ]; then
+  USE_COLOR=1
+fi
+
+if [ "$USE_COLOR" -eq 1 ]; then
+  C_ACCENT="$(printf '\033[1;36m')"
+  C_DIM="$(printf '\033[2m')"
+  C_OK="$(printf '\033[1;32m')"
+  C_RESET="$(printf '\033[0m')"
+else
+  C_ACCENT=""
+  C_DIM=""
+  C_OK=""
+  C_RESET=""
+fi
+
+if [ -n "${ORBIT_ASCII:-}" ] && [ "${ORBIT_ASCII}" != "0" ]; then
+  SYM_ORB="*"
+  SYM_OK="OK"
+else
+  SYM_ORB="◉"
+  SYM_OK="✓"
+fi
+
+step() {
+  if [ "$IS_TTY" -eq 1 ]; then
+    printf '%s%s%s %s\n' "$C_ACCENT" "$1" "$C_RESET" "$2"
+  fi
+}
+
 usage() {
   cat <<'EOF'
 Orbit CLI installer (verifies SHA256SUMS before installing)
 
 Options:
-  --version <tag>       Release tag to install (e.g. v0.3.0; default: latest)
+  --version <tag>       Release tag to install (e.g. v0.3.2; default: latest)
   --prefix <dir>        Destination bin directory (default: ~/.local/bin)
   --source-dir <dir>    Install from a local staging dir containing archive + SHA256SUMS
   --target <triple>     Override detected Rust target triple
   --dry-run             Print resolved artifact and destination without writing files
-  --no-setup            Only install the binary; skip post-install setup prompt
-  --yes                 Run 'orbit install --global --yes' after installing binary
+  --no-setup            Only install the binary; skip interactive 'orbit install --global'
+  --yes                 Run non-interactive 'orbit install --global --yes' after installing binary
   -h, --help            Show this help message
 EOF
 }
@@ -185,6 +221,10 @@ if [ "$DRY_RUN" -eq 1 ]; then
   exit 0
 fi
 
+if [ "$IS_TTY" -eq 1 ]; then
+  printf '%s%s Orbit Installer%s %s(%s · %s)%s\n' "$C_ACCENT" "$SYM_ORB" "$C_RESET" "$C_DIM" "$VERSION" "$TARGET" "$C_RESET"
+fi
+
 TMP_WORK="$(mktemp -d "${TMPDIR:-/tmp}/orbit-install.XXXXXX")"
 cleanup() {
   rm -rf "$TMP_WORK"
@@ -197,14 +237,21 @@ SUMS_LOCAL="${TMP_WORK}/SHA256SUMS"
 if [ -n "$SOURCE_DIR" ]; then
   [ -f "$ASSET_PATH" ] || { echo "error: missing archive: $ASSET_PATH" >&2; exit 2; }
   [ -f "$SUMS_SRC" ] || { echo "error: missing SHA256SUMS: $SUMS_SRC" >&2; exit 3; }
+  step "[1/3]" "Reading local archive ${ASSET}..."
   cp "$ASSET_PATH" "$ARCHIVE_LOCAL"
   cp "$SUMS_SRC" "$SUMS_LOCAL"
 else
   command -v curl >/dev/null 2>&1 || { echo "error: curl is required to download releases" >&2; exit 2; }
-  curl -fsSL -o "$ARCHIVE_LOCAL" "$ARCHIVE_URL"
+  step "[1/3]" "Downloading ${ASSET}..."
+  if [ "$IS_TTY" -eq 1 ]; then
+    curl -fL --progress-bar -o "$ARCHIVE_LOCAL" "$ARCHIVE_URL"
+  else
+    curl -fsSL -o "$ARCHIVE_LOCAL" "$ARCHIVE_URL"
+  fi
   curl -fsSL -o "$SUMS_LOCAL" "$SUMS_URL"
 fi
 
+step "[2/3]" "Verifying SHA256SUMS..."
 EXPECTED_SHA="$(lookup_expected_sha256 "$SUMS_LOCAL" "$ASSET")"
 if [ -z "$EXPECTED_SHA" ]; then
   echo "error: missing checksum entry for ${ASSET} in SHA256SUMS" >&2
@@ -217,6 +264,7 @@ if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
   exit 3
 fi
 
+step "[3/3]" "Installing binary to ${DEST_BIN}..."
 EXTRACT_DIR="${TMP_WORK}/extract"
 mkdir -p "$EXTRACT_DIR"
 tar -xzf "$ARCHIVE_LOCAL" -C "$EXTRACT_DIR"
@@ -228,7 +276,11 @@ cp "${EXTRACT_DIR}/orbit" "$STAGE_BIN"
 chmod 0755 "$STAGE_BIN"
 mv -f "$STAGE_BIN" "$DEST_BIN"
 
-echo "Installed orbit (${TARGET}, sha256=${ACTUAL_SHA}) -> ${DEST_BIN}"
+if [ "$IS_TTY" -eq 1 ]; then
+  printf '%s%s%s Installed orbit (%s, sha256=%s) -> %s\n' "$C_OK" "$SYM_OK" "$C_RESET" "$TARGET" "$ACTUAL_SHA" "$DEST_BIN"
+else
+  echo "Installed orbit (${TARGET}, sha256=${ACTUAL_SHA}) -> ${DEST_BIN}"
+fi
 
 case ":${PATH}:" in
   *":${PREFIX}:"*) ;;
@@ -241,6 +293,9 @@ esac
 if [ "$NO_SETUP" -eq 0 ]; then
   if [ "$AUTO_YES" -eq 1 ]; then
     "$DEST_BIN" install --global --yes --format text
+  elif [ "$IS_TTY" -eq 1 ] && [ -r /dev/tty ] && [ -w /dev/tty ]; then
+    printf '\n'
+    "$DEST_BIN" install --global --format text </dev/tty
   else
     echo "Next step: run '${DEST_BIN} install --global' to choose language, harnesses, skills, and TUI options."
   fi

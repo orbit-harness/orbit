@@ -13,7 +13,8 @@
 | `orbit` *（无参数）* | 在 Orbit 仓库内输出当前摘要，在空目录输出精简快速上手卡片 | `orbit` |
 | `orbit install --global` | 交互式中英文向导安装（`--yes`、`--profile full\|core\|minimal`、`--skills`、`--harnesses`、`--lang en\|zh`、`--dry-run`） | `orbit install --global` |
 | `orbit init` | 在任意 Git 仓库、worktree 或普通文件夹初始化 `ORBIT.md` 与 `.orbit/`（`--vendor` 附带 `coord.py`） | `orbit init` |
-| `orbit update` | 校验 `SHA256SUMS` 并自更新二进制与技能，附带 `CHANGELOG.md` 增量（`--dry-run` / `--apply`） | `orbit update --dry-run` |
+| `orbit update` | 校验 `SHA256SUMS` 的在线（或 `--source-dir` 离线）自更新，附带 `CHANGELOG.md` 增量（`--dry-run` / `--apply` / `--yes`） | `orbit update` |
+| `orbit uninstall` | 安全优先的全局或 `--repo` 卸载（默认保留 `~/.config/orbit/` 与项目 `.orbit/tasks/`，传 `--purge` / `--purge-tasks` 才彻底删除） | `orbit uninstall --dry-run` |
 | `orbit doctor` | 严格只读健康体检（schema、断行 JSONL、死链、过期锁） | `orbit doctor --format text` |
 | `orbit migrate` | 暂停写入 + 备份门禁的无损 `v4` Markdown → `v5` JsonlDir 迁移 | `orbit migrate --dry-run` |
 | `orbit guide [topic]` | 打印编译期内置的离线指南（如 `trust`、`tools`） | `orbit guide trust` |

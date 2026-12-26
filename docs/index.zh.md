@@ -2,33 +2,23 @@
 
 **Keep agents in orbit around a single shared board — 让多个 Agent 围绕同一块共享任务板轻量协同。**
 
-按下面 5 步直接跑通你的第一个任务并在 `orbit tui` 中看到实时看板——无论在 Git 仓库**还是**普通空目录都可以运行。
+按下面 4 步直接跑通你的第一个任务并在 `orbit tui` 中看到实时看板——无论在 Git 仓库**还是**普通空目录都可以运行。
 
 ---
 
-## 5 步跑通 Orbit
+## 4 步跑通 Orbit
 
-### 1. 安装 `orbit` 单二进制 CLI
+### 1. 安装 `orbit` 并完成全局引导配置
 
-下载并校验 SHA-256 后，将 `orbit`（内置原生 `orbit tui`）安装到 `~/.local/bin/orbit`。
+下载并校验 SHA-256 后将 `orbit`（内置原生 `orbit tui`）安装到 `~/.local/bin/orbit`，并自动启动交互式中英文安装向导（加 `--no-setup` 可跳过，之后随时可运行 `orbit install --global` 重新配置）。
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.2
 ```
 
-*你应该看到：* `Installed orbit (..., sha256=...) -> ~/.local/bin/orbit`
+*你应该看到：* `✓ Installed orbit (...) -> ~/.local/bin/orbit`，随后进入交互式向导并输出 `✓ Orbit 全局安装完成（v0.3.2）`。
 
-### 2. 运行一次全局引导安装
-
-启动交互式向导（选择语言、技能档位、已安装的 Harness 与 UI 模式），写入 `~/.config/orbit/settings.json`。
-
-```bash
-orbit install --global
-```
-
-*你应该看到：* `✓ Orbit 全局安装完成（v0.3.2）` 以及简明快速上手提示。
-
-### 3. 初始化当前工作区
+### 2. 初始化当前工作区
 
 在目标目录创建 `ORBIT.md` 和 `.orbit/`（普通 Git 仓库、Git worktree **或**普通非 Git 目录均可）。
 
@@ -38,7 +28,7 @@ cd /path/to/your-repo && orbit init
 
 *你应该看到：* `✓ Orbit 仓库初始化完成`，同时生成 `ORBIT.md` 与 `.orbit/`。
 
-### 4. 创建第一个任务
+### 3. 创建第一个任务
 
 直接在 `.orbit/tasks/hello/` 下创建任务目录、实时任务板（`state.md`）与总览（`README.md`），暂不依赖 Agent 理解提示词。
 
@@ -48,7 +38,7 @@ orbit init-task --task hello --goal "one-line change" --by planner --mode solo
 
 *你应该看到：* 确认任务 `hello` 已创建，状态为 `ready`。
 
-### 5. 打开终端驾驶舱看板
+### 4. 打开终端驾驶舱看板
 
 启动内置的 Ratatui 终端驾驶舱，立即看到刚创建的 `hello` 任务。
 
