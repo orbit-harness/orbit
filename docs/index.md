@@ -81,7 +81,7 @@ Orbit organizes all work around a **`task`** (`.orbit/tasks/<id>/`). One task is
 | Area | Guide |
 |---|---|
 | Step-by-step first task + 8 core terms | [First Task](getting-started/first-task.md) |
-| Install options, wizard, updates & `orbit init` details | [Install Details](getting-started/install.md) |
+| Install options, wizard, `orbit update`, `orbit uninstall` & `orbit init` | [Install, Update & Uninstall](getting-started/install.md) |
 | Multi-agent Planner + Executor workflow | [Cowork (Multi-Agent)](getting-started/cowork.md) |
 | 4-tab terminal cockpit (`Board`, `Live`, `Files`, `Diff`) | [Terminal Cockpit (`orbit tui`)](guides/tui.md) |
 | Optional automatic ACP wake-ups (`orbitd`) | [ACP Always-On](guides/acp-always-on.md) |

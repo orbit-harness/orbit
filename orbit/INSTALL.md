@@ -1,7 +1,7 @@
 # Installing Orbit Core (`core-only` profile)
 
 Minimal, zero-skill, zero-UI deployment of **`orbit/`** into an adopting repository.
-For full multi-module installation (adding opt-in `skills/` or `ui/orbit-ui/`), updates,
+For full multi-module installation (adding opt-in `skills/` or the native Rust `orbit tui`), updates,
 uninstalls, or legacy Blueberry (`.coworkers/`) migration, see the root [INSTALL.md](../INSTALL.md).
 
 ## What `core-only` installs

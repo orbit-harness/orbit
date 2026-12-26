@@ -9,13 +9,13 @@ session—or a lower-cost Executor—to verify.
 
 | Path | What lives there |
 |---|---|
+| `crates/` | Rust workspace: `orbit-core`, `orbit-cli`, `orbit-tui` (native 4-tab Ratatui cockpit), and `orbitd` (optional ACP daemon) |
 | `orbit/` | Core router, workflow, templates, stdlib `coord.py` + `coord_lib/`, protocol, and harness adapters |
-| `skills/` | Optional self-contained skills, `skills/manifest.json`, and skill docs |
-| `ui/` | Stateless UI plug-ins, including the optional Neovim cockpit under `ui/orbit-ui/` |
+| `skills/` | Optional self-contained skills (`create-task`, `bind-task`, etc.), `skills/manifest.json`, and skill docs |
+| `docs/` | Bilingual EN/ZH MkDocs handbook and `docs/rfcs/` architecture records |
 | `experiments/` | Reproducible context-footprint and evaluation harnesses |
-| `tests/` | Stdlib `unittest` coverage for assets, coordination, UI, and Tier B graders |
-| `docs/rfcs/` | RFCs and the living architecture/roadmap direction |
-| `.github/` | CI workflow and issue/PR templates |
+| `tests/` | Stdlib `unittest` coverage for assets, coordination, installer scripts, and Tier B graders |
+| `.github/` | CI, Docs (GitHub Pages), and Release workflows plus issue/PR templates |
 
 ## Core invariants
 
@@ -35,30 +35,31 @@ session—or a lower-cost Executor—to verify.
 
 ## Local tests and checks
 
-Prerequisites: Python 3.10+ (POSIX for locking tests) and Git. Neovim >= 0.10 is optional
-locally and installed in CI for headless cockpit tests.
+Prerequisites: Rust stable toolchain (`cargo`), Python 3.10+ (POSIX for locking tests), and Git.
 
 ```bash
-# Full suite used by CI on Python 3.10 and 3.12
+# Rust workspace checks & tests
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+
+# Full Python asset, coordination & installer test suite
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v
 
 # Asset/template contracts, word budgets, and Markdown link resolution
-TMPDIR=/dev/shm PYTHONDONTWRITEBYTECODE=1 python3 -m unittest tests/test_assets.py -v
-
-# Optional headless Neovim cockpit tests (skipped when nvim < 0.10)
-PYTHONDONTWRITEBYTECODE=1 python3 -m unittest tests/test_orbit_ui.py -v
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest tests/test_assets.py -v
 
 # Whitespace and conflict-marker gate
 git diff --check
 
 # Board consistency and link check in an installed checkout with .orbit/
-python3 .orbit/tools/coord.py check --links --format text
+orbit doctor --format text
 ```
 
-CI is defined in `.github/workflows/ci.yml`: it runs `git diff --check`, the Python
-3.10/3.12 unittest matrix, and a dedicated Neovim >= 0.10 headless cockpit job. Do not call
-`coord.py check` on the repository root in CI because `.orbit/` and `ORBIT.md` are absent
-from a fresh GitHub checkout; isolated fixture tests cover that behavior instead.
+CI is defined in `.github/workflows/ci.yml`: it runs `git diff --check`, the Rust
+fmt/clippy/test matrix, the Python 3.10/3.12 unittest matrix, and `mkdocs build --strict`.
+Do not call `coord.py check` on the repository root in CI because `.orbit/` and `ORBIT.md`
+are absent from a fresh GitHub checkout; isolated fixture tests cover that behavior instead.
 
 ## Adding or changing assets
 
@@ -78,13 +79,12 @@ from a fresh GitHub checkout; isolated fixture tests cover that behavior instead
   Never blanket-ignore whole harness directories.
 - `tests/test_assets.py` verifies adapter contracts and manifest-to-disk alignment.
 
-### UI plug-ins
+### Terminal cockpit (`crates/orbit-tui`) & UI clients
 
-- Read `orbit/PROTOCOL.md` first. UI plug-ins are stateless clients of `coord.py` JSON/CAS
-  and stable script discovery (`ORBIT_COORD_SCRIPT`, `.orbit/tools/coord.py`,
-  `orbit/tools/coord.py`).
-- Read-only viewers must not mutate `.orbit/` state or require a daemon. Keep the Neovim
-  cockpit isolated via `NVIM_APPNAME=orbit` and update its tests when behavior changes.
+- Read `orbit/PROTOCOL.md` first. UI clients remain stateless lenses over `.orbit/` using
+  atomic CAS writes and never mutate `.orbit/` in read-only views.
+- Keep `crates/orbit-tui` pure Rust Ratatui with zero hardcoded `Color::` in views and full
+  `--ascii` fallback support.
 
 ## RFC-first slice workflow
 

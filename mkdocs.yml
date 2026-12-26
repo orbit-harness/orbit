@@ -62,7 +62,7 @@ plugins:
             Home: 首页
             Getting Started: 快速开始
             First Task: 第一个任务
-            Install Details: 安装与初始化
+            Install, Update & Uninstall: 安装、升级与卸载
             Cowork (Multi-Agent): 多 Agent 协同（Cowork）
             Guides: 使用指南
             Use Cases & Recipes: 典型用例
@@ -94,7 +94,7 @@ nav:
   - Home: index.md
   - Getting Started:
       - First Task: getting-started/first-task.md
-      - Install Details: getting-started/install.md
+      - Install, Update & Uninstall: getting-started/install.md
       - Cowork (Multi-Agent): getting-started/cowork.md
   - Guides:
       - Use Cases & Recipes: guides/use-cases.md

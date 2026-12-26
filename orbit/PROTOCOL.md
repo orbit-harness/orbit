@@ -1,6 +1,6 @@
 # Orbit Extension & Integration Protocol
 
-This document defines the stable contract exposed by **`orbit/`** (core) so **`skills/`**, **`ui/`**, and harness **`adapters/`** stay cleanly decoupled and independently installable or extensible.
+This document defines the stable contract exposed by **`orbit/`** (core) so **`skills/`**, **`crates/orbit-tui`** (and future UIs), and harness **`adapters/`** stay cleanly decoupled and independently installable or extensible.
 
 ---
 
@@ -24,9 +24,9 @@ Orbit keeps all live coordination state in plain Markdown on a local POSIX files
 
 ---
 
-## 2. UI Plugin Contract (`ui/*`)
+## 2. UI Client Contract
 
-Any UI (`ui/orbit-ui/`, or a future web UI / IDE extension / TUI) is a **stateless lens** over `.orbit/` communicating exclusively through `coord.py`:
+Any UI (`crates/orbit-tui`, or a future web UI / IDE extension / TUI) is a **stateless lens** over `.orbit/` communicating exclusively through `orbit` / `coord.py`:
 
 ### 2.1 `coord.py` Discovery Priority
 

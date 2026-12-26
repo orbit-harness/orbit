@@ -134,5 +134,5 @@ orbit tui
 
 ## What's next?
 
-- Want full details on install flags, `orbit update`, or vendored Python `coord.py`? Read [Install Details](install.md).
+- Want full details on install flags, `orbit update`, `orbit uninstall`, or vendored Python `coord.py`? Read [Install, Update & Uninstall](install.md).
 - Ready to pair a high-reasoning **Planner** with a faster **Executor** on one task? Read [Cowork (Multi-Agent)](cowork.md).

@@ -81,7 +81,7 @@ Orbit 以 **`task`**（`.orbit/tasks/<id>/`）作为最小工作单元，一个�
 | 主题 | 文档入口 |
 |---|---|
 | 首个任务完整步骤 + 8 个核心术语 | [第一个任务](getting-started/first-task.md) |
-| 安装参数、交互向导、升级与 `orbit init` 细节 | [安装与初始化](getting-started/install.md) |
+| 安装参数、交互向导、`orbit update`、`orbit uninstall` 与 `orbit init` | [安装、升级与卸载](getting-started/install.md) |
 | 双会话 Planner + Executor 协同实战 | [多 Agent 协同（Cowork）](getting-started/cowork.md) |
 | 4 标签终端驾驶舱（`看板` / `实时` / `文件` / `差异`） | [终端驾驶舱（`orbit tui`）](guides/tui.md) |
 | 可选 ACP Always-On 自动唤醒（`orbitd`） | [ACP Always-On 自动唤醒](guides/acp-always-on.md) |

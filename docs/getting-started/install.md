@@ -1,4 +1,4 @@
-# Install & Setup
+# Install, Update & Uninstall
 
 Orbit installs as a single Rust binary (`orbit`) that bundles the CLI, native 4-tab `orbit tui`, optional `orbitd` daemon, and all embedded templates and skills.
 

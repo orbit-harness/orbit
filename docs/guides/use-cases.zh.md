@@ -8,9 +8,12 @@ Orbit 随任务复杂度按需伸缩——从单会话 Solo 起步，扩展到�
 
 **适用场景：** 单个 Agent 即可端到端完成设计、实现与测试，但你希望保留可审计决策、跨压缩断点续做或 GPU/端口锁保护。
 
-```bash
-orbit init-task --task fix_retry_timeout --goal "将 HTTP 重试超时上限设为 3 秒并补回归测试" --by planner --mode solo
+```text
+# 在你的编码 Agent CLI 中直接触发（Antigravity / Claude Code 用 /create-task；Pi 用 /skill:create-task；Codex 用 $create-task）：
+/create-task 将 HTTP 重试超时上限设为 3 秒并补回归测试 solo
 ```
+
+*（也可以先在终端用 `orbit init-task --task fix_retry_timeout --goal "将 HTTP 重试超时上限设为 3 秒并补回归测试" --by solo --mode solo` 建任务，再通过 `/bind-task fix_retry_timeout solo` 绑定会话。）*
 
 - 在 `.orbit/tasks/fix_retry_timeout/state.md` 记录 `Mode: solo`，小任务无需编写 `stages/`。
 - 任务中途变复杂时，随时可无缝切到 `cowork` 引入 Executor 协同。

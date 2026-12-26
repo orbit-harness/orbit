@@ -435,7 +435,7 @@ class AssetTests(unittest.TestCase):
                          "# blueberry:exclude:start/end",
                          "non-standard task-root items",
                          "Linked worktree check",
-                         "Optional `orbit-ui` terminal cockpit notice",
+                         "Native Terminal Cockpit (`orbit tui`)",
                          "Never blanket-ignore `.agents/`, `.pi/` or `.claude/`"):
             self.assertIn(required, install)
         pi_adapter = (ROOT / "orbit/adapters/pi/README.md").read_text()
@@ -483,7 +483,7 @@ class AssetTests(unittest.TestCase):
 
         # 4. Brand hygiene: zero stale toolkit/ or blue-ui references in skills
         # (excluding compat alias code in audit.py and historical RFCs), and ui/orbit-ui sunset.
-        self.assertFalse((ROOT / "ui/orbit-ui").exists(), "deprecated Neovim ui/orbit-ui should be sunset")
+        self.assertFalse((ROOT / "ui").exists(), "deprecated Neovim ui/ directory should be sunset")
         for p in SKILLS.rglob("*"):
             if not p.is_file():
                 continue

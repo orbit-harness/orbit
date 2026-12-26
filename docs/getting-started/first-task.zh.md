@@ -133,5 +133,5 @@ orbit tui
 
 ## 下一步
 
-- 想了解所有安装选项、`orbit update` 升级或独立 Python `coord.py`？请看 [安装与初始化](install.md)。
+- 想了解所有安装选项、`orbit update` 升级、`orbit uninstall` 卸载或独立 Python `coord.py`？请看 [安装、升级与卸载](install.md)。
 - 准备用高推理 **Planner** + 低成本 **Executor** 两个会话协同完成同一任务？请看 [多 Agent 协同（Cowork）](cowork.md)。

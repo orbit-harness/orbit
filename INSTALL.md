@@ -1,7 +1,7 @@
 # Unified installation and lifecycle
 
 Agent-executable procedure for installing, updating, migrating, and removing **Orbit**
-(`orbit/` core, opt-in `skills/`, and optional `ui/orbit-ui/`) across supported coding
+(`orbit/` core and opt-in `skills/`) across supported coding
 harnesses. There is no blind installer script: deployment uses explicit local copies and
 human-reviewed merges.
 
@@ -76,10 +76,10 @@ Confirm which modular profile the user wants before copying files:
 
 | Profile | Modules installed | Best for |
 |---|---|---|
-| **`core-only`** | `orbit/` + harness adapter (+ optional `/task`) | Lightest shared-board setup ([orbit/INSTALL.md](orbit/INSTALL.md)) |
-| **`core + selected skills`** *(recommended)* | `orbit/` + chosen skills from [skills/manifest.json](skills/manifest.json) | Full workflow with only the skills you actually use |
+| **`core-only`** | `orbit/` + harness adapter | Lightest shared-board setup ([orbit/INSTALL.md](orbit/INSTALL.md)) |
+| **`core + selected skills`** *(recommended)* | `orbit/` + chosen skills from [skills/manifest.json](skills/manifest.json) (`create-task`, `bind-task`, etc.) | Full workflow with only the skills you actually use |
 | **`standalone skills`** | Selected standalone skills (e.g. `skills/learn-from-target/`) | Adopting individual skills without `.orbit/` |
-| **`+ ui/orbit-ui`** *(optional, user-global)* | `ui/orbit-ui/bin/orbit-ui --install` (asks approval first) | Visual multi-task triage & diff audit over SSH |
+| **`+ native orbit tui`** *(bundled in Rust binary)* | `orbit install --global` | Visual 4-tab cockpit (`Board` / `Live` / `Files` / `Diff`) alongside your agent CLI |
 
 ## Harness and asset matrix
 
@@ -121,8 +121,7 @@ Orbit's section cleanly:
    (including `agents/openai.yaml`) for Pi + Antigravity + Codex (never duplicate into
    `.pi/skills/`); copy separately to `.claude/skills/<name>/` only when Claude Code is
    installed.
-4. **Non-colliding `/task` helpers:** `.pi/prompts/task.md`, `.agents/skills/task/`, and
-   `.claude/skills/task/SKILL.md` coexist cleanly.
+4. **Unified core task skills:** `create-task` and `bind-task` live in `.agents/skills/` (Pi + Antigravity + Codex) and `.claude/skills/` (Claude Code) with zero legacy `/task` / `.pi/prompts/task.md` duplication.
 
 ## Linked worktrees
 
@@ -169,9 +168,9 @@ and the selected adapter(s), list every file to create, merge or preserve:
 - **Router destination:** `AGENTS.md` by default. If `AGENTS.md` is already Git-tracked,
   **ask explicitly** before modifying it, offering either the marked additive merge or the
   harness's untracked zero-tracked-diff fallback.
-- **Opt-in skills (`skills/`):** copy only the user's selected skills (`fork-task`,
-  `task-cleaner`, `update-orbit`, `learn-from-target`, `dream-reflect`) into
-  `.agents/skills/<name>/` (or `.claude/skills/<name>/`) plus optional `/task`.
+- **Opt-in skills (`skills/`):** copy only the user's selected skills (`create-task`,
+  `bind-task`, `fork-task`, `task-cleaner`, `learn-from-target`, `dream-reflect`,
+  `report-issue`) into `.agents/skills/<name>/` (or `.claude/skills/<name>/`).
 - **Canonical coordination root:** local POSIX filesystem across worktrees (see
   [coordination helper limits](orbit/tools/README.md)).
 
@@ -198,9 +197,8 @@ and the selected adapter(s), list every file to create, merge or preserve:
     (verify no symlink on the file or parent). Append missing rules inside
     `# orbit:exclude:start` ... `# orbit:exclude:end` for untracked local-only harness files:
     `/AGENTS.md` (only when newly created local-only), selected `/.agents/skills/<name>/`
-    (`fork-task`, `task-cleaner`, `update-orbit`, `learn-from-target`, `dream-reflect`,
-    `task`), `/.pi/prompts/task.md`, selected `/.claude/skills/<name>/` (`fork-task`,
-    `task-cleaner`, `update-orbit`, `learn-from-target`, `dream-reflect`, `task`), or an
+    (`create-task`, `bind-task`, `fork-task`, `task-cleaner`, `learn-from-target`,
+    `dream-reflect`, `report-issue`), selected `/.claude/skills/<name>/`, or an
     approved fallback router (`/.pi/APPEND_SYSTEM.md`, `/.agents/rules/orbit.md`,
     `/.claude/rules/orbit.md`)—plus `/.orbit/` and `/ORBIT.md` if chosen for zero-tracked-diff.
   - **Never blanket-ignore `.agents/`, `.pi/` or `.claude/`:** harness directories often
@@ -223,14 +221,11 @@ and the selected adapter(s), list every file to create, merge or preserve:
   reload steps.
 - **Post-install quick-start (first-time setup only):** finish with a short, skimmable
   quick-start card (~15 lines, matching [Response language](#core-contract)) covering
-  `Task` / `Cowork` vs `Solo` / `Shared`, starter actions (`/task`, `coord.py status`,
-  any installed skills), **Start fresh** (advise opening a **new session** for clean
-  context), `.orbit/WORKFLOW.md` pointer, and **asking explicitly** whether the user wants
-  to install the optional `ui/orbit-ui` terminal cockpit (before installing, check
-  `~/.local/bin` / `PATH` for any legacy `blue-ui` or alias symlinks pointing to retired
-  `bin/blue-ui` and ask before removing them; if approved, ask plain terminal vs. `tmux`
-  popup default and optional `--name` alias, then run `--install`, `--sync`,
-  `--init-config`, `--checkhealth`, and note `~/.config/orbit/config.toml`).
+  `Task` / `Cowork` vs `Solo` / `Shared`, starter actions (`/create-task`, `/bind-task`,
+  `orbit status` / `coord.py status`, any installed skills), **Start fresh** (advise opening
+  a **new session** for clean context), `.orbit/WORKFLOW.md` pointer, and noting that
+  native **`orbit tui`** works alongside your coding agent CLI (`agy` / `pi` / `codex` /
+  `claude`) rather than replacing it.
 
 ## Update procedure
 
@@ -252,10 +247,10 @@ Installed copies change only through this explicit comparison, compatibility-aud
    skill `agents/openai.yaml` companions) as `unchanged`, `upstream_only`, `local_only`,
    `both_modified`, or `missing_local`, and lists unchosen skills separately under
    `available_skills`. **Explicitly present `available_skills` to the user** (highlighting
-   new `core-lifecycle` skills such as `update-orbit`, plus optional `learn-from-target` /
-   `dream-reflect`) and ask which new skills to opt into—never forcing unchosen skills
-   silently, and never skipping asking. Surface any `non-standard task-root items`
-   warnings as optional `assets/` tidy items.
+   new `core-lifecycle` skills such as `create-task` / `bind-task`, plus optional
+   `learn-from-target` / `dream-reflect` / `report-issue`) and ask which new skills to opt
+   into—never forcing unchosen skills silently, and never skipping asking. Surface any
+   `non-standard task-root items` warnings as optional `assets/` tidy items.
 3. **Apply, transfer incompatible task assets, and record:**
    - **No mixed-version state:** if Step 1 found incompatible layouts (including legacy
      Blueberry v2/v3 `.coworkers/` → Orbit v4 `.orbit/`) or active board schema/order
@@ -292,15 +287,10 @@ Installed copies change only through this explicit comparison, compatibility-aud
      — confirm every active and closed task parses cleanly.
    - **Linked worktree check:** inspect `git -C <target-repository> worktree list` and offer
      to refresh local router/skill copies in any active linked worktrees.
-   - **Optional `orbit-ui` terminal cockpit notice:** check `~/.local/bin` and `PATH` for
-     both `orbit-ui` and any legacy `blue-ui` / alias symlinks pointing to retired
-     `bin/blue-ui` (plus optional `~/.cache/blue*` / `~/.config/blue*`). If a legacy
-     `blue-ui` symlink exists, ask approval before removing it prior to installing
-     `orbit-ui`. If `orbit-ui` is installed on `PATH`, check its symlink target against
-     `<orbit-checkout>/ui/orbit-ui/bin/orbit-ui` and ask approval before repairing symlinks
-     or running `--sync` / `--checkhealth` (never overwrite `~/.config/orbit/config.toml`).
-     If not installed, ask whether to install it (and if approved, confirm plain terminal
-     vs. `tmux` popup default and optional `--name` alias).
+   - **Native `orbit tui` & legacy cleanup notice:** Orbit bundles native Ratatui
+     `orbit tui` inside the `orbit` binary (no Neovim required). Legacy `orbit-ui` /
+     `blue-ui` symlinks in `~/.local/bin` are no longer used and may be removed after user
+     approval.
    Report applied, transferred, skipped and conflicting items plus reload steps (advise a
    fresh session if router or skills changed).
 
@@ -311,9 +301,9 @@ Removal reverses only Orbit-installed assets; coordination history and evidence 
 1. **Inventory first:** list Orbit-installed files, marked `AGENTS.md` router block,
    `# orbit:ignore:start` ... `# orbit:ignore:end` in `.gitignore`, and
    `# orbit:exclude:start` ... `# orbit:exclude:end` in `info/exclude` (covering installed
-   skills under `.agents/skills/{task-cleaner,local-tests-cleaner,fork-task,update-orbit,learn-from-target,dream-reflect,task}`,
-   `.claude/skills/{task-cleaner,local-tests-cleaner,fork-task,update-orbit,learn-from-target,dream-reflect,task}`,
-   `.pi/prompts/task.md`, fallback routers, and `.orbit/{WORKFLOW.md,tools/}`). Ask before
+   skills under `.agents/skills/{create-task,bind-task,fork-task,task-cleaner,learn-from-target,dream-reflect,report-issue}`
+   plus any retired legacy dirs `{task,bind-role,update-orbit,local-tests-cleaner}`,
+   `.claude/skills/...`, fallback routers, and `.orbit/{WORKFLOW.md,tools/}`). Ask before
    touching anything ambiguous or locally edited.
 2. **Remove only installed pieces:** delete approved skill/prompt/helper/workflow copies;
    strip only the marked Orbit block from `AGENTS.md` (deleting `AGENTS.md` only if

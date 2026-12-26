@@ -9,8 +9,11 @@ Orbit adapts to how heavy the job is—start with a single Solo session, scale u
 **Best when:** One agent can own design, implementation, and tests end-to-end, but you still want auditable decisions, resumable state across compaction, and shared GPU/port claims.
 
 ```text
-Start a solo task `fix_retry_timeout` to cap HTTP retries at 3s and add a regression test.
+# Inside your coding agent CLI (Antigravity / Claude Code; use /skill:create-task in Pi, $create-task in Codex):
+/create-task fix HTTP retry timeout to 3s and add a regression test solo
 ```
+
+*(Or create it directly from any shell with `orbit init-task --task fix_retry_timeout --goal "Cap HTTP retries at 3s and add regression test" --by solo --mode solo`, then attach via `/bind-task fix_retry_timeout solo`.)*
 
 - Records `Mode: solo` in `.orbit/tasks/fix_retry_timeout/state.md`.
 - Skips unnecessary `stages/` ceremony for small tasks.
