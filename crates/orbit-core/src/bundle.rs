@@ -39,8 +39,8 @@ pub const RUNS_POLICY_MD: &str = include_str!("../../../orbit/templates/runs-pol
 /// Legacy skill names cleaned up automatically during `orbit install --global`, `orbit update`, and `orbit uninstall`.
 pub const LEGACY_SKILL_NAMES: &[&str] = &["task", "bind-role", "update-orbit"];
 
-/// Conditional global router (~28 words, <= 35-word budget): activates ONLY when `ORBIT.md` exists.
-pub const GLOBAL_ROUTER_SNIPPET: &str = "If `ORBIT.md` exists in the repository root, follow its `orbit:router` protocol and `orbit guide router` selectively. When `ORBIT.md` is absent, ignore this rule completely.";
+/// Conditional global router (~27 words, <= 35-word budget): activates ONLY when `ORBIT.md` exists.
+pub const GLOBAL_ROUTER_SNIPPET: &str = "If `ORBIT.md` exists in the repo root, follow `orbit:router` and `orbit guide router` selectively; keep commit/PR messages clean (no internal Stage/Slice/1A labels). Ignore when `ORBIT.md` is absent.";
 
 /// Optional `tmux` keybinding snippet for launching `orbit tui --popup`.
 pub const TMUX_POPUP_SNIPPET: &str =

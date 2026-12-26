@@ -28,7 +28,7 @@ are workspace-relative unless `ORBIT.md` sets another root.
   existing test command or new tests for critical behavior and negative cases
   (prerequisites + expected) and confirms they fail for the intended reason on
   broken baseline where practical (else note limit). Exploration uses a
-  bounded experiment + evidence.
+  bounded experiment+evidence.
 - **Executor / Review:** Executor owns delegated slices, test/benchmark runs, regressions,
   jobs/`runs/`; must not weaken acceptance checks without Planner approval. Stop/replan
   on invalidating findings. Planner treats Executor conclusions with reservation and
@@ -40,7 +40,7 @@ are workspace-relative unless `ORBIT.md` sets another root.
 - **Layout:** `ORBIT.md`, `.orbit/shared/{README.md,scripts/,baselines/}`,
   `.orbit/tasks/README.md`,
   `.orbit/tasks/<id>/{README.md,state.md,history.md,stages/NN_*.md,assets/,runs/<run_id>/}`,
-  `.orbit/.locks/` (ignored via `/.orbit/`). Never rename IDs or copy plans into `state.md`.
+  `.orbit/.locks/` (ignored via `/.orbit/`). Never rename IDs or copy plans to `state.md`.
   Put task-local durable drafts/reports/figures/tables in `assets/` (on demand,
   protected from `/task-cleaner`); put tracked project deliverables in the repo.
 - **Path parity:** Multi-stage tasks (past `single_stage`) write `stages/NN_*.md` and
@@ -65,9 +65,9 @@ are workspace-relative unless `ORBIT.md` sets another root.
 
 ## 5. Git, closure and gates
 
-- **Local-first Git:** Checkpoint locally; commit before runs or save patch + env. Never
-  commit secrets or `.orbit/`. Before push: freeze writers, backup refs, review
-  commits, validate, ask user.
+- **Local-first Git:** Checkpoint locally; commit before runs or save patch+env. Never
+  commit secrets, `.orbit/`, or Stage/Slice/1A labels in commit/PR msgs. Before
+  push: freeze writers, backup refs, review, validate, ask user.
 - **Closure & cleanup:** Reconcile `tasks/<id>/README.md`, release claims/jobs, run
   `close-task` (archives in `tasks/README.md`). Explicit cleanup (`/task-cleaner`;
   project-wide needs approval); `compact-task` archives >15 handoffs / >20 decisions.
