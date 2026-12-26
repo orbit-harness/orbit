@@ -49,15 +49,18 @@ pub use remote::{
 };
 pub use transport::{
     AcpTransport, BackendProbe, BoxFuture, ColdResumeTransport, DeliveryReceipt, DeliveryStatus,
-    ExternalCardTransport, OSC_7501_CAPABILITY_REPLY, OSC_7501_MAX_RECORDS, OSC_7501_MAX_SEQ_BYTES,
-    OrbitPtyTransport, Osc7501BlockedKind, Osc7501Record, Osc7501State, OscPromptState,
-    PiRpcTransport, PtySession, REX_MIN_API_REVISION, ReadinessReport, ReadinessState,
-    RexBlockMeta, RexBlockTarget, RexBlockTransport, RexInputMode, RexProcessEntry, RexProcessInfo,
-    RexProgramStatusOwner, RexProgramStatusRecord, RexProgramStatusResponse, SeatCandidate,
-    SeatModel, TmuxPaneMeta, TmuxPaneTransport, TransportConfig, WakeContext, WakeTransport,
-    WatchClientRole, WatchTarget, format_rex_handle, has_tui_busy_indicator, has_unsent_draft,
-    parse_osc_prompt_state, parse_rex_handle, query_rex_block_meta_sync, query_tmux_pane_meta_sync,
-    resolve_watch_target, seat_model_for, tail_capture_lines,
+    ExternalCardTransport, HERDR_MIN_PROTOCOL, HerdrPaneInfo, HerdrPaneMeta, HerdrPaneTarget,
+    HerdrPaneTransport, HerdrProcessEntry, HerdrProcessInfo, HerdrScrollInfo,
+    OSC_7501_CAPABILITY_REPLY, OSC_7501_MAX_RECORDS, OSC_7501_MAX_SEQ_BYTES, OrbitPtyTransport,
+    Osc7501BlockedKind, Osc7501Record, Osc7501State, OscPromptState, PiRpcTransport, PtySession,
+    REX_MIN_API_REVISION, ReadinessReport, ReadinessState, RexBlockMeta, RexBlockTarget,
+    RexBlockTransport, RexInputMode, RexProcessEntry, RexProcessInfo, RexProgramStatusOwner,
+    RexProgramStatusRecord, RexProgramStatusResponse, SeatCandidate, SeatModel, TmuxPaneMeta,
+    TmuxPaneTransport, TransportConfig, WakeContext, WakeTransport, WatchClientRole, WatchTarget,
+    format_herdr_handle, format_rex_handle, has_tui_busy_indicator, has_unsent_draft,
+    parse_herdr_handle, parse_osc_prompt_state, parse_rex_handle, query_herdr_pane_meta_sync,
+    query_rex_block_meta_sync, query_tmux_pane_meta_sync, resolve_watch_target, seat_model_for,
+    tail_capture_lines,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

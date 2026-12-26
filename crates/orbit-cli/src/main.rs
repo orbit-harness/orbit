@@ -414,7 +414,7 @@ enum Commands {
         session: String,
         #[arg(long)]
         harness: Option<String>,
-        /// Wake transport (`rex_block` inside Rex or `tmux_pane` inside tmux when omitted; otherwise `orbit_pty`)
+        /// Wake transport (`herdr_pane`/`rex_block`/`tmux_pane` auto-selected when inside a multiplexer; otherwise `orbit_pty`)
         #[arg(long)]
         transport: Option<String>,
         #[arg(long)]
@@ -2559,6 +2559,49 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                         }
                     }
                     (eff_handle, eff_pid, detected_cwd)
+                } else if parsed_transport == TransportKind::HerdrPane {
+                    let raw_handle = handle
+                        .map(|h| h.trim().to_string())
+                        .filter(|h| !h.is_empty())
+                        .or_else(|| {
+                            std::env::var("HERDR_PANE_ID")
+                                .ok()
+                                .map(|v| v.trim().to_string())
+                                .filter(|v| !v.is_empty())
+                        });
+                    let herdr_session = std::env::var("HERDR_SESSION")
+                        .ok()
+                        .map(|v| v.trim().to_string())
+                        .filter(|v| !v.is_empty() && !v.eq_ignore_ascii_case("default"));
+                    let eff_handle = raw_handle.map(|h| {
+                        if h.starts_with("herdr://") || h.contains('/') {
+                            if h.starts_with("herdr://") {
+                                h
+                            } else {
+                                format!("herdr://{h}")
+                            }
+                        } else if let Some(ref sess) = herdr_session {
+                            format!("herdr://{sess}/{h}")
+                        } else {
+                            format!("herdr://{h}")
+                        }
+                    });
+                    let mut eff_pid = pid;
+                    let mut detected_cwd: Option<String> = None;
+                    if let Some(ref herdr_handle) = eff_handle
+                        && (eff_pid.is_none() || cwd.is_none())
+                    {
+                        #[cfg(feature = "daemon")]
+                        if let Some(meta) = orbitd::query_herdr_pane_meta_sync(herdr_handle, None) {
+                            if eff_pid.is_none() {
+                                eff_pid = meta.pid;
+                            }
+                            if cwd.is_none() {
+                                detected_cwd = meta.cwd;
+                            }
+                        }
+                    }
+                    (eff_handle, eff_pid, detected_cwd)
                 } else {
                     (handle, pid, None)
                 };
@@ -2736,7 +2779,7 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                                 || seat.liveness != orbit_core::v5::schema::LivenessState::Live
                             {
                                 warnings.push(format!(
-                                    "seat '{}' ({}, {}) cannot auto-wake; rebind with rex_block/tmux_pane/acp/pi_rpc or expect Human Attention Cards",
+                                    "seat '{}' ({}, {}) cannot auto-wake; rebind with herdr_pane/rex_block/tmux_pane/acp/pi_rpc or expect Human Attention Cards",
                                     seat.role,
                                     seat.transport.as_str(),
                                     seat.liveness.as_str()
@@ -2849,6 +2892,14 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
         } => {
             let root = resolve_root(cli.root.as_deref(), None)?;
             let run_cwd = std::env::current_dir().unwrap_or_else(|_| root.clone());
+            let herdr_pane = std::env::var("HERDR_PANE_ID")
+                .ok()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty());
+            let herdr_session = std::env::var("HERDR_SESSION")
+                .ok()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty() && !v.eq_ignore_ascii_case("default"));
             let rex_block = std::env::var("REX_BLOCK")
                 .ok()
                 .map(|v| v.trim().to_string())
@@ -2859,6 +2910,7 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                 .filter(|v| !v.is_empty());
             let parsed_transport = match transport.as_deref() {
                 Some(raw) => TransportKind::parse_str(raw)?,
+                None if herdr_pane.is_some() => TransportKind::HerdrPane,
                 None if rex_block.is_some() => TransportKind::RexBlock,
                 None if tmux_pane.is_some() => TransportKind::TmuxPane,
                 None => TransportKind::OrbitPty,
@@ -2866,7 +2918,17 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
             let (program, args) = cmd
                 .split_first()
                 .ok_or_else(|| OrbitError::invalid("orbit run requires a command after --"))?;
-            let handle = if parsed_transport == TransportKind::RexBlock {
+            let handle = if parsed_transport == TransportKind::HerdrPane {
+                herdr_pane
+                    .map(|p| {
+                        if let Some(ref sess) = herdr_session {
+                            format!("herdr://{sess}/{p}")
+                        } else {
+                            format!("herdr://{p}")
+                        }
+                    })
+                    .unwrap_or_else(|| format!("cmd:{}", cmd.join(" ")))
+            } else if parsed_transport == TransportKind::RexBlock {
                 rex_block
                     .map(|b| {
                         if b.starts_with("rex://") {

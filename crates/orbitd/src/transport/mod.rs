@@ -9,6 +9,7 @@
 pub mod acp;
 pub mod cold_resume;
 pub mod external_card;
+pub mod herdr;
 pub mod orbit_pty;
 pub mod osc;
 pub mod pi_rpc;
@@ -28,6 +29,11 @@ use serde_json::Value;
 pub use acp::AcpTransport;
 pub use cold_resume::ColdResumeTransport;
 pub use external_card::ExternalCardTransport;
+pub use herdr::{
+    HERDR_MIN_PROTOCOL, HerdrPaneInfo, HerdrPaneMeta, HerdrPaneTarget, HerdrPaneTransport,
+    HerdrProcessEntry, HerdrProcessInfo, HerdrScrollInfo, format_herdr_handle, parse_herdr_handle,
+    query_herdr_pane_meta_sync,
+};
 pub use orbit_pty::{OrbitPtyTransport, PtySession};
 pub use osc::{
     OSC_7501_CAPABILITY_REPLY, OSC_7501_MAX_RECORDS, OSC_7501_MAX_SEQ_BYTES, Osc7501BlockedKind,
@@ -105,6 +111,8 @@ pub struct TransportConfig {
     pub tmux_bin: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rex_bin: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub herdr_bin: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -235,9 +243,10 @@ pub trait WakeTransport: Send + Sync {
 
 pub fn seat_model_for(kind: TransportKind) -> SeatModel {
     match kind {
-        TransportKind::TmuxPane | TransportKind::RexBlock | TransportKind::OrbitPty => {
-            SeatModel::InteractiveTerminal
-        }
+        TransportKind::TmuxPane
+        | TransportKind::RexBlock
+        | TransportKind::HerdrPane
+        | TransportKind::OrbitPty => SeatModel::InteractiveTerminal,
         TransportKind::Acp => SeatModel::HeadlessAcp,
         TransportKind::PiRpc => SeatModel::HeadlessRpc,
         TransportKind::ColdResume | TransportKind::ExternalCard => SeatModel::ManualFallback,
@@ -332,6 +341,7 @@ pub fn default_transport_for(kind: TransportKind) -> Arc<dyn WakeTransport> {
         TransportKind::Acp => Arc::new(AcpTransport),
         TransportKind::TmuxPane => Arc::new(TmuxPaneTransport),
         TransportKind::RexBlock => Arc::new(RexBlockTransport),
+        TransportKind::HerdrPane => Arc::new(HerdrPaneTransport),
         TransportKind::OrbitPty => Arc::new(OrbitPtyTransport),
         TransportKind::ColdResume => Arc::new(ColdResumeTransport),
         TransportKind::ExternalCard => Arc::new(ExternalCardTransport),
