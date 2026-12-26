@@ -676,7 +676,7 @@ impl WakeTransport for HerdrPaneTransport {
             };
 
             let herdr_bin = resolve_herdr_bin(None);
-            let herdr_timeout = Duration::from_secs_f64(ctx.timeout_secs.clamp(0.5, 10.0));
+            let herdr_timeout = Duration::from_secs_f64(ctx.timeout_secs.clamp(0.5, 15.0));
             let session = target.session.as_deref();
             let pane_id = target.pane_id.as_str();
 
@@ -990,7 +990,7 @@ impl WakeTransport for HerdrPaneTransport {
             };
 
             let herdr_bin = resolve_herdr_bin(None);
-            let herdr_timeout = Duration::from_secs_f64(ctx.timeout_secs.clamp(0.5, 10.0));
+            let herdr_timeout = Duration::from_secs_f64(ctx.timeout_secs.clamp(0.5, 15.0));
             let submit_delay_ms = env_ms("ORBIT_HERDR_SUBMIT_DELAY_MS", 150, 2000);
             let verify_delay_ms = env_ms("ORBIT_HERDR_VERIFY_DELAY_MS", 250, 2000);
             let session = target.session.as_deref();

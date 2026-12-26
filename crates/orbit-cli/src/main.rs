@@ -1835,6 +1835,7 @@ fn stop_registered_daemons() {
 
 fn run(cli: Cli) -> Result<i32, OrbitError> {
     let acp_timeout = cli.timeout.unwrap_or(12.0);
+    let daemon_timeout = cli.timeout.unwrap_or(8.0);
     let lock_timeout = cli.timeout.unwrap_or(2.0);
     let Some(command) = cli.command else {
         print_bare_orbit_overview(cli.root.as_deref());
@@ -2948,7 +2949,7 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
         }
         Commands::Daemon { action } => {
             let root = resolve_root(cli.root.as_deref(), None)?;
-            handle_daemon_command(&root, action, lock_timeout)?;
+            handle_daemon_command(&root, action, daemon_timeout)?;
             Ok(0)
         }
         Commands::Run {
