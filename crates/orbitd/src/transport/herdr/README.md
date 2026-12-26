@@ -112,6 +112,7 @@ Herdr runs a per-session background server over a local Unix socket (`~/.config/
 | **`pane.revision` during streaming** | `pane.revision` stayed `0` while shell output streamed in live testing. | Do not rely on `pane.revision` for streaming detection; always use 2-sample `pane read` diff. |
 | **Raw OSC 7501 vs. `report-agent`** | Herdr does not map raw OSC 7501 into `pane.agent_status`; it uses `herdr pane report-agent` / built-in integrations. | Check both `pane.agent_status` AND shared screen/OSC heuristics. |
 | **`pane focus` is directional** | `herdr pane focus` accepts `--direction left\|right\|up\|down`, not a target `pane_id`. | Use `tab focus <tab_id>` inside the same Herdr session and `session attach <name>` / `herdr` outside. |
+| **Ambient `HERDR_SOCKET_PATH` / `HC_TERMINAL_SOCKET` env vars** | Panes inside Herdr inherit `HERDR_SOCKET_PATH=~/.config/herdr/herdr.sock` and `HC_TERMINAL_SOCKET=...`, which override `HOME`. Isolated tests overriding only `HOME` would talk to (and `server stop`) the host's live Herdr server. | Any isolated Herdr test MUST clear and override `HERDR_SOCKET_PATH`, `HC_TERMINAL_SOCKET`, `XDG_CONFIG_HOME`, and `XDG_STATE_HOME` into its temp dir, and assert `status.server.socket` stays under that temp dir before calling `server stop`. |
 | **Unknown fields forward-compat** | Future protocol revisions (`> 16`) may add fields to `PaneInfo` / `PaneProcessInfo`. | Use `#[serde(default)]` and never `deny_unknown_fields` on Herdr JSON structs. |
 
 ---

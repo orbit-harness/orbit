@@ -1448,6 +1448,41 @@ fn resolve_bin_on_path(name: &str) -> Option<PathBuf> {
     }
 }
 
+fn isolated_herdr_socket_path(home: &Path) -> PathBuf {
+    home.join(".config").join("herdr").join("herdr.sock")
+}
+
+fn isolated_hc_terminal_socket_path(home: &Path) -> PathBuf {
+    home.join(".local")
+        .join("state")
+        .join("herdr-core")
+        .join("default")
+        .join("default.sock")
+}
+
+fn configure_isolated_herdr_cmd(cmd: &mut Command, home: &Path) {
+    for var in [
+        "HERDR_SOCKET_PATH",
+        "HC_TERMINAL_SOCKET",
+        "HERDR_ENV",
+        "HERDR_SESSION",
+        "HERDR_PANE_ID",
+        "HERDR_TAB_ID",
+        "HERDR_WORKSPACE_ID",
+        "HERDR_STARTUP_CWD",
+        "XDG_CONFIG_HOME",
+        "XDG_STATE_HOME",
+        "XDG_RUNTIME_DIR",
+    ] {
+        cmd.env_remove(var);
+    }
+    cmd.env("HOME", home)
+        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .env("XDG_STATE_HOME", home.join(".local").join("state"))
+        .env("HERDR_SOCKET_PATH", isolated_herdr_socket_path(home))
+        .env("HC_TERMINAL_SOCKET", isolated_hc_terminal_socket_path(home));
+}
+
 struct HerdrServerGuard {
     herdr_bin: PathBuf,
     home: PathBuf,
@@ -1456,10 +1491,16 @@ struct HerdrServerGuard {
 
 impl Drop for HerdrServerGuard {
     fn drop(&mut self) {
-        let _ = Command::new(&self.herdr_bin)
-            .args(["server", "stop"])
-            .env("HOME", &self.home)
-            .output();
+        let isolated_sock = isolated_herdr_socket_path(&self.home);
+        // Safety invariant: ONLY invoke `herdr server stop` against the isolated temp socket.
+        // Never allow ambient `HERDR_SOCKET_PATH` from an outer Herdr pane to shut down the
+        // developer's live Herdr server.
+        if isolated_sock.exists() {
+            let mut stop_cmd = Command::new(&self.herdr_bin);
+            stop_cmd.args(["server", "stop"]);
+            configure_isolated_herdr_cmd(&mut stop_cmd, &self.home);
+            let _ = stop_cmd.output();
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
         let _ = fs::remove_dir_all(&self.home);
@@ -1482,20 +1523,40 @@ async fn herdr_live_isolated_server_smoke_if_available() {
 
     let seq = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     // Short /tmp HOME keeps the Herdr socket path well under macOS sun_path limits and
-    // never touches the real ~/.config/herdr state.
+    // never touches the real ~/.config/herdr state. Clear and override ALL ambient Herdr
+    // socket env vars (`HERDR_SOCKET_PATH`, `HC_TERMINAL_SOCKET`, `XDG_*`) so running this
+    // test from inside a live Herdr pane can NEVER connect to or stop the host Herdr server.
     let home = PathBuf::from(format!(
         "/tmp/orbit-herdr-live-{}-{seq}",
         std::process::id()
     ));
+    let isolated_sock = isolated_herdr_socket_path(&home);
     fs::create_dir_all(&home).expect("create isolated herdr HOME");
 
-    let child = match Command::new(&herdr_bin)
+    let _home_env = EnvGuard::set_path("HOME", &home);
+    let _xdg_config_env = EnvGuard::set_path("XDG_CONFIG_HOME", &home.join(".config"));
+    let _xdg_state_env = EnvGuard::set_path("XDG_STATE_HOME", &home.join(".local").join("state"));
+    let _xdg_runtime_env = EnvGuard::remove("XDG_RUNTIME_DIR");
+    let _herdr_sock_env = EnvGuard::set_path("HERDR_SOCKET_PATH", &isolated_sock);
+    let _hc_sock_env = EnvGuard::set_path(
+        "HC_TERMINAL_SOCKET",
+        &isolated_hc_terminal_socket_path(&home),
+    );
+    let _herdr_env = EnvGuard::remove("ORBIT_HERDR_BIN");
+    let _herdr_session_env = EnvGuard::remove("HERDR_SESSION");
+    let _herdr_pane_env = EnvGuard::remove("HERDR_PANE_ID");
+    let _herdr_tab_env = EnvGuard::remove("HERDR_TAB_ID");
+    let _herdr_ws_env = EnvGuard::remove("HERDR_WORKSPACE_ID");
+    let _herdr_startup_env = EnvGuard::remove("HERDR_STARTUP_CWD");
+    let _herdr_env_flag = EnvGuard::remove("HERDR_ENV");
+
+    let mut server_cmd = Command::new(&herdr_bin);
+    server_cmd
         .arg("server")
-        .env("HOME", &home)
         .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-    {
+        .stderr(Stdio::piped());
+    configure_isolated_herdr_cmd(&mut server_cmd, &home);
+    let child = match server_cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
             let _ = fs::remove_dir_all(&home);
@@ -1508,18 +1569,24 @@ async fn herdr_live_isolated_server_smoke_if_available() {
         child,
     };
 
-    // Wait for the isolated server to become ready.
+    // Wait for the isolated server to become ready on its isolated socket.
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut ready = false;
     while Instant::now() < deadline {
-        if let Ok(out) = Command::new(&herdr_bin)
-            .args(["status", "--json"])
-            .env("HOME", &home)
-            .output()
-        {
+        let mut status_cmd = Command::new(&herdr_bin);
+        status_cmd.args(["status", "--json"]);
+        configure_isolated_herdr_cmd(&mut status_cmd, &home);
+        if let Ok(out) = status_cmd.output() {
             if out.status.success()
-                && String::from_utf8_lossy(&out.stdout).contains("\"running\":true")
+                && let Ok(parsed) = serde_json::from_slice::<Value>(&out.stdout)
+                && parsed["server"]["running"].as_bool() == Some(true)
             {
+                let reported_sock = parsed["server"]["socket"].as_str().unwrap_or("");
+                assert!(
+                    Path::new(reported_sock).starts_with(&home),
+                    "isolated herdr status reported non-isolated socket '{reported_sock}' (expected under {})",
+                    home.display()
+                );
                 ready = true;
                 break;
             }
@@ -1574,11 +1641,10 @@ async fn herdr_live_isolated_server_smoke_if_available() {
     }
 
     // Create a disposable workspace inside the isolated server.
-    let create = Command::new(&herdr_bin)
-        .args(["workspace", "create", "--cwd", "/tmp", "--label", "smoke"])
-        .env("HOME", &home)
-        .output()
-        .expect("run herdr workspace create");
+    let mut create_cmd = Command::new(&herdr_bin);
+    create_cmd.args(["workspace", "create", "--cwd", "/tmp", "--label", "smoke"]);
+    configure_isolated_herdr_cmd(&mut create_cmd, &home);
+    let create = create_cmd.output().expect("run herdr workspace create");
     if !create.status.success() {
         let stderr = String::from_utf8_lossy(&create.stderr).trim().to_string();
         if classify_sandbox_block(&stderr) {
@@ -1601,11 +1667,6 @@ async fn herdr_live_isolated_server_smoke_if_available() {
     let root = area.root();
     trust_root_file(&area);
     let live_pid = std::process::id();
-    let _home_env = EnvGuard::set_path("HOME", &home);
-    let _herdr_env = EnvGuard::remove("ORBIT_HERDR_BIN");
-    let _herdr_session_env = EnvGuard::remove("HERDR_SESSION");
-    let _herdr_pane_env = EnvGuard::remove("HERDR_PANE_ID");
-    let _herdr_env_flag = EnvGuard::remove("HERDR_ENV");
     let _stability_env = EnvGuard::set("ORBIT_HERDR_STABILITY_MS", "120");
     let _submit_env = EnvGuard::set("ORBIT_HERDR_SUBMIT_DELAY_MS", "60");
     let _verify_env = EnvGuard::set("ORBIT_HERDR_VERIFY_DELAY_MS", "80");
@@ -1697,21 +1758,20 @@ async fn herdr_live_isolated_server_smoke_if_available() {
     );
 
     // Real `pane read` must show the wake prompt reached the live pane.
-    let read_out = Command::new(&herdr_bin)
-        .args([
-            "pane",
-            "read",
-            &pane_id,
-            "--source",
-            "recent-unwrapped",
-            "--lines",
-            "64",
-            "--format",
-            "text",
-        ])
-        .env("HOME", &home)
-        .output()
-        .expect("run live herdr pane read");
+    let mut read_cmd = Command::new(&herdr_bin);
+    read_cmd.args([
+        "pane",
+        "read",
+        &pane_id,
+        "--source",
+        "recent-unwrapped",
+        "--lines",
+        "64",
+        "--format",
+        "text",
+    ]);
+    configure_isolated_herdr_cmd(&mut read_cmd, &home);
+    let read_out = read_cmd.output().expect("run live herdr pane read");
     assert!(
         read_out.status.success(),
         "live herdr pane read failed: {}",
