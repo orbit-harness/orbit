@@ -19,7 +19,7 @@
       "openai_yaml": "skills/bind-task/agents/openai.yaml",
       "optional_files": [".orbit/sessions.json"],
       "harnesses": ["pi", "antigravity", "codex", "claude-code"],
-      "summary": "Fast guided flow to bind this session to an Orbit task, role, and transport (tmux_pane, acp, external_card) with selective loading."
+      "summary": "Fast guided flow to bind this session to an Orbit task, role, and transport (herdr_pane, rex_block, tmux_pane, acp, external_card) with selective loading."
     },
     {
       "name": "fork-task",

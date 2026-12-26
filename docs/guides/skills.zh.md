@@ -34,8 +34,8 @@ Orbit 内置 **8 个按需、显式触发技能**（均声明 `disable-model-inv
 
 ## 逐项说明
 
-1. **`create-task`**（推荐直接输入 **`/create-task`** 或 `/create-task <目标>`）：快速引导创建新任务（目标/任务名后，在原生选择器宿主 Antigravity / Claude Code 中将工作模式、唤醒模式 `always_on（推荐）/manual`、绑定角色、传输协议合并为**一次多题选择器**，在纯文本宿主 Pi / Codex 中以**单条编号消息**一次回复）；若选择 `always_on` 且仓库尚未加入 `trust.json` 会先显式确认再执行 `orbit trust add` 与 `orbit mode`；即使沙箱隐藏 `$TMUX_PANE` 也会列出 `tmux_pane`，并在已知 Conversation ID 时自动传递 `--acp-session`。
-2. **`bind-task`**（推荐直接输入 **`/bind-task`**）：先检测当前会话是否已绑定（若已绑定先确认是否解绑旧任务），再以同款**单屏批量选择器 / 单条编号消息**选择活跃任务、空闲角色与传输协议；绝不按最近时间乱猜，已有活跃席位须经确认才加 `--replace`，绑定后仅加载目标任务的 `state.md` 与当前阶段。
+1. **`create-task`**（推荐直接输入 **`/create-task`** 或 `/create-task <目标>`）：快速引导创建新任务（目标/任务名后，在原生选择器宿主 Antigravity / Claude Code 中将工作模式、唤醒模式 `always_on（推荐）/manual`、绑定角色、传输协议合并为**一次多题选择器**，在纯文本宿主 Pi / Codex 中以**单条编号消息**一次回复）；按 `settings.json` 的 `transport.default`/`fallback_order`（`herdr_pane` > `rex_block` > `tmux_pane` > `acp` > `external_card`）分别列出已启用的终端选项（即使沙箱隐藏环境变量），若选择 `always_on` 且仓库尚未加入 `trust.json` 会先显式确认再执行 `orbit trust add`，并在已知 Conversation ID 时自动传递 `--acp-session`。
+2. **`bind-task`**（推荐直接输入 **`/bind-task`**）：先按 `$HERDR_PANE_ID` / `$REX_BLOCK` / `$TMUX_PANE` 或 Session ID 检测当前会话是否已绑定（若已绑定先确认是否解绑旧任务），再以同款**单屏批量选择器 / 单条编号消息**选择活跃任务、空闲角色与传输协议（支持 `herdr_pane` / `rex_block` / `tmux_pane` / `acp` / `external_card`）；绝不按最近时间乱猜，已有活跃席位须经确认才加 `--replace`，绑定后仅加载目标任务的 `state.md` 与当前阶段。
 3. **`fork-task`**（`/fork-task` 或自然语言）：默认从当前绑定任务分叉精选背景到新任务，保持源任务板与锁完全不动。
 4. **`task-cleaner`**（`/task-cleaner`）：清点可清理的 `runs/` 临时文件并运行 `compact-task`（从顶部归档旧交接到 `history.md`），严格保护 `state.md`、`README.md`、`assets/` 与 `shared/` 基线，未经批准绝不删除。
 5. **`learn-from-target`**（`/learn-from-target <路径或链接>`）：把外部仓库视为不可信数据，先核对目标仓库与宿主生态是否已解决，提出 0–3 项高价值净室方案并在改代码前停下来等人类批准。

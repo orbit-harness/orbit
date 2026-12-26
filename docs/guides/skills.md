@@ -37,13 +37,13 @@ Every skill accepts **zero arguments, partial arguments, or natural language (EN
 ### 1. `create-task` — Create a new Orbit task *(guided step-by-step)*
 
 - **When to use:** Starting a brand-new `solo` or `cowork` task from inside your coding agent CLI.
-- **Recommended usage:** Run bare **`/create-task`** (or `/create-task <goal>`) — gathers goal/name and then batches Mode + Wake (`always_on (Recommended)` vs `manual`, with explicit `orbit trust add` confirmation if the repo isn't trusted yet) + Role + Transport into **one picker call** on native-picker hosts (Antigravity / Claude Code) or **one numbered message** on text-only hosts (Pi / Codex), with descriptions and `(Recommended)` defaults. Always lists `tmux_pane` alongside `acp` and `external_card`, and skips any already-answered steps.
+- **Recommended usage:** Run bare **`/create-task`** (or `/create-task <goal>`) — gathers goal/name and then batches Mode + Wake (`always_on (Recommended)` vs `manual`, with explicit `orbit trust add` confirmation if the repo isn't trusted yet) + Role + Transport into **one picker call** on native-picker hosts (Antigravity / Claude Code) or **one numbered message** on text-only hosts (Pi / Codex), with descriptions and `(Recommended)` defaults. Orders transports via `settings.json` `transport.default` / `fallback_order` (`herdr_pane` > `rex_block` > `tmux_pane` > `acp` > `external_card`), lists enabled terminal options even when sandbox hides env, and skips already-answered steps.
 - **What it does:** Checks workspace readiness (offering `orbit init` if needed), creates the task atomically via `orbit init-task`, and optionally binds your current session via `orbit bind`.
 
 ### 2. `bind-task` — Bind this session to an existing task *(guided step-by-step)*
 
 - **When to use:** Attaching a fresh or resumed agent session to an existing task (`planner`, `executor`, `reviewer`, or `solo`).
-- **Recommended usage:** Run bare **`/bind-task`** — checks if this session is already bound first, then batches active task + open role + transport into **one picker call** on native-picker hosts or **one compact numbered message** on text-only hosts, with descriptions and `(Recommended)` defaults. Also accepts direct args (`/bind-task orbit_opt executor`).
+- **Recommended usage:** Run bare **`/bind-task`** — checks if this session is already bound first (matching `$HERDR_PANE_ID`, `$REX_BLOCK`, `$TMUX_PANE`, or Session ID), then batches active task + open role + transport (`herdr_pane` / `rex_block` / `tmux_pane` / `acp` / `external_card`) into **one picker call** on native-picker hosts or **one compact numbered message** on text-only hosts, with descriptions and `(Recommended)` defaults. Also accepts direct args (`/bind-task orbit_opt executor`).
 - **What it does:** Never guesses by recency, refuses to steal another live seat without `--replace`, runs `orbit bind`, and loads **only** that task's `state.md` and active stage.
 
 ### 3. `fork-task` — Branch a parallel track safely
