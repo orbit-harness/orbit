@@ -1,0 +1,431 @@
+//! Modular `WakeTransport` architecture and concrete backend implementations:
+//! - Tier 1A: `PiRpcTransport` (`pi_rpc.rs`)
+//! - Tier 1B: `AcpTransport` (`acp.rs`, Headless ACP seat)
+//! - Tier 2A: `TmuxPaneTransport` (`tmux.rs`, Interactive Terminal seat)
+//! - Tier 2B: `OrbitPtyTransport` + `PtySession` (`orbit_pty.rs`)
+//! - Tier 3:  `ColdResumeTransport` (`cold_resume.rs`) & `ExternalCardTransport` (`external_card.rs`)
+//! - Telemetry: OSC 7501 rev 0.4 + OSC 7577 + harness-aware TUI heuristics (`osc.rs`)
+
+pub mod acp;
+pub mod cold_resume;
+pub mod external_card;
+pub mod orbit_pty;
+pub mod osc;
+pub mod pi_rpc;
+pub mod tmux;
+
+use std::future::Future;
+use std::path::PathBuf;
+use std::pin::Pin;
+use std::sync::Arc;
+
+use orbit_core::v5::schema::{AcpPermissionPolicy, InboxMessage};
+use orbit_core::v5::sessions::{SessionRecord, TransportKind};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+pub use acp::AcpTransport;
+pub use cold_resume::ColdResumeTransport;
+pub use external_card::ExternalCardTransport;
+pub use orbit_pty::{OrbitPtyTransport, PtySession};
+pub use osc::{
+    OSC_7501_CAPABILITY_REPLY, OSC_7501_MAX_RECORDS, OSC_7501_MAX_SEQ_BYTES, Osc7501BlockedKind,
+    Osc7501Record, Osc7501State, OscPromptState, has_tui_busy_indicator, has_unsent_draft,
+    normalize_screen_for_stability, parse_osc_prompt_state, prompt_contains_unsent_text,
+    strip_ansi_sequences,
+};
+pub use pi_rpc::PiRpcTransport;
+pub use tmux::{
+    TmuxPaneMeta, TmuxPaneTransport, is_bare_shell_command, is_known_agent_harness,
+    parse_tmux_pane_meta, query_tmux_pane_meta_sync,
+};
+
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// Classification distinguishing Interactive Terminal seats from Headless ACP/RPC seats
+/// (RFC 0004 §5.1 — prevents expecting terminal-window attach on headless ACP seats).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SeatModel {
+    InteractiveTerminal,
+    HeadlessAcp,
+    HeadlessRpc,
+    ManualFallback,
+}
+
+impl SeatModel {
+    pub fn display_label(self) -> &'static str {
+        match self {
+            Self::InteractiveTerminal => "Interactive Terminal seat",
+            Self::HeadlessAcp => "Headless ACP seat",
+            Self::HeadlessRpc => "Headless RPC seat",
+            Self::ManualFallback => "Manual fallback seat",
+        }
+    }
+}
+
+/// Client role used for native `orbit-protocol` (`termd`) endpoints (RFC 0004 §3.2).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum WatchClientRole {
+    Observer,
+    Interactive,
+}
+
+/// Standardized, strongly typed watch/attach descriptor consumed by CLI, `orbit-tui`,
+/// and future `orbit-app` (RFC 0004 §5.1 — no free-form strings).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum WatchTarget {
+    NativeProtocolEndpoint {
+        endpoint: String,
+        term_id: String,
+        role: WatchClientRole,
+    },
+    ExternalCommand {
+        cmd: String,
+        args: Vec<String>,
+        label: String,
+    },
+    NotSupported {
+        reason: String,
+    },
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TransportConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tmux_bin: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BackendProbe {
+    pub transport: TransportKind,
+    pub seat_model: SeatModel,
+    pub available: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SeatCandidate {
+    pub transport: TransportKind,
+    pub handle: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    pub label: String,
+    pub is_current: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ReadinessState {
+    Ready,
+    Deferred,
+    FailedClosed { reason: String },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReadinessReport {
+    pub state: ReadinessState,
+    pub detail: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payload: Option<Value>,
+}
+
+#[derive(Debug, Clone)]
+pub struct WakeContext {
+    pub root: PathBuf,
+    pub task_id: String,
+    pub target_role: String,
+    pub ticket: InboxMessage,
+    pub session: SessionRecord,
+    pub prompt_text: String,
+    pub acp_permission_policy: AcpPermissionPolicy,
+    pub restart_limit: u32,
+    pub prior_cold_resumes: u32,
+    pub timeout_secs: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DeliveryStatus {
+    Delivered,
+    DraftWaitDeferred,
+    FailedClosed { reason: String, detail: String },
+    TransportError(String),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeliveryReceipt {
+    pub transport: TransportKind,
+    pub status: DeliveryStatus,
+    pub detail: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_payload: Option<Value>,
+}
+
+pub trait WakeTransport: Send + Sync {
+    fn kind(&self) -> TransportKind;
+
+    fn probe<'a>(&'a self, _cfg: &'a TransportConfig) -> BoxFuture<'a, BackendProbe> {
+        let kind = self.kind();
+        let seat_model = seat_model_for(kind);
+        Box::pin(async move {
+            BackendProbe {
+                transport: kind,
+                seat_model,
+                available: true,
+                version: None,
+                detail: format!("{} ({})", kind.as_str(), seat_model.display_label()),
+            }
+        })
+    }
+
+    fn discover_seats<'a>(
+        &'a self,
+        _cfg: &'a TransportConfig,
+    ) -> BoxFuture<'a, Vec<SeatCandidate>> {
+        Box::pin(async { Vec::new() })
+    }
+
+    fn check_readiness<'a>(&'a self, _ctx: &'a WakeContext) -> BoxFuture<'a, ReadinessReport> {
+        Box::pin(async {
+            ReadinessReport {
+                state: ReadinessState::Ready,
+                detail: "ready".to_string(),
+                payload: None,
+            }
+        })
+    }
+
+    fn deliver<'a>(&'a self, ctx: &'a WakeContext) -> BoxFuture<'a, DeliveryReceipt>;
+
+    /// Deliver after `check_readiness` already succeeded (avoids duplicate preflight probes
+    /// while keeping standalone `deliver()` self-contained).
+    fn deliver_verified<'a>(
+        &'a self,
+        ctx: &'a WakeContext,
+        _readiness: ReadinessReport,
+    ) -> BoxFuture<'a, DeliveryReceipt> {
+        self.deliver(ctx)
+    }
+
+    fn watch_target(&self, _seat: &SessionRecord, _cfg: &TransportConfig) -> WatchTarget {
+        WatchTarget::NotSupported {
+            reason: format!(
+                "{} does not expose a terminal watch target",
+                self.kind().as_str()
+            ),
+        }
+    }
+}
+
+pub fn seat_model_for(kind: TransportKind) -> SeatModel {
+    match kind {
+        TransportKind::TmuxPane | TransportKind::OrbitPty => SeatModel::InteractiveTerminal,
+        TransportKind::Acp => SeatModel::HeadlessAcp,
+        TransportKind::PiRpc => SeatModel::HeadlessRpc,
+        TransportKind::ColdResume | TransportKind::ExternalCard => SeatModel::ManualFallback,
+    }
+}
+
+/// Resolve the typed `WatchTarget` for any bound `SessionRecord`.
+pub fn resolve_watch_target(seat: &SessionRecord, cfg: &TransportConfig) -> WatchTarget {
+    let transport = default_transport_for(seat.transport);
+    transport.watch_target(seat, cfg)
+}
+
+/// Collapse whitespace/newlines and truncate safely on UTF-8 char boundaries so
+/// terminal wake injections stay single-line and well below OS PTY input buffer limits.
+pub fn truncate_single_line(raw: &str, max_chars: usize) -> String {
+    let compact = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if compact.chars().count() <= max_chars {
+        return compact;
+    }
+    let keep = max_chars.saturating_sub(3);
+    let mut out: String = compact.chars().take(keep).collect();
+    out.push_str("...");
+    out
+}
+
+/// Build a compact, bounded single-line wake prompt pointing the target role to `state.md`.
+pub fn build_wake_prompt(
+    task_id: &str,
+    role: &str,
+    from_actor: &str,
+    summary: &str,
+    board_revision: &str,
+) -> String {
+    let rev_short: String = board_revision.chars().take(8).collect();
+    let rev_tag = if rev_short.is_empty() {
+        String::new()
+    } else {
+        format!(" (rev {rev_short})")
+    };
+    let short_summary = truncate_single_line(summary, 120);
+    let prompt = format!(
+        "[Orbit wake task={task_id} role={role} from={from_actor}] Read .orbit/tasks/{task_id}/state.md{rev_tag} — {short_summary}"
+    );
+    truncate_single_line(&prompt, 240)
+}
+
+/// Split a `cmd:<program> <args...>` handle into argv tokens (respecting single/double quotes).
+pub fn parse_cmd_handle(handle: &str) -> Option<Vec<String>> {
+    let raw = handle
+        .strip_prefix("cmd:")
+        .or_else(|| handle.strip_prefix("exec:"))?
+        .trim();
+    if raw.is_empty() {
+        return None;
+    }
+    Some(split_shell_words(raw))
+}
+
+pub fn split_shell_words(input: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    for ch in input.chars() {
+        if escaped {
+            cur.push(ch);
+            escaped = false;
+            continue;
+        }
+        match ch {
+            '\\' if !in_single => escaped = true,
+            '\'' if !in_double => in_single = !in_single,
+            '"' if !in_single => in_double = !in_double,
+            c if c.is_whitespace() && !in_single && !in_double => {
+                if !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                }
+            }
+            c => cur.push(c),
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+pub fn default_transport_for(kind: TransportKind) -> Arc<dyn WakeTransport> {
+    match kind {
+        TransportKind::PiRpc => Arc::new(PiRpcTransport),
+        TransportKind::Acp => Arc::new(AcpTransport),
+        TransportKind::TmuxPane => Arc::new(TmuxPaneTransport),
+        TransportKind::OrbitPty => Arc::new(OrbitPtyTransport),
+        TransportKind::ColdResume => Arc::new(ColdResumeTransport),
+        TransportKind::ExternalCard => Arc::new(ExternalCardTransport),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use orbit_core::v5::schema::LivenessState;
+
+    #[test]
+    fn acp_resolves_cmd_handle_and_watch_target_boundary() {
+        let mut ctx = WakeContext {
+            root: PathBuf::from("."),
+            task_id: "t1".to_string(),
+            target_role: "planner".to_string(),
+            ticket: InboxMessage {
+                id: "inb_1".to_string(),
+                ts: "2026-12-25 00:00".to_string(),
+                task_id: "t1".to_string(),
+                slice_id: None,
+                from_actor: "executor".to_string(),
+                target_role: "planner".to_string(),
+                kind: "wake".to_string(),
+                summary: "wake".to_string(),
+                board_revision: String::new(),
+                op_id: None,
+            },
+            session: SessionRecord {
+                task_id: "t1".to_string(),
+                role: "planner".to_string(),
+                session_id: "planner/p1".to_string(),
+                harness: Some("antigravity".to_string()),
+                transport: TransportKind::Acp,
+                handle: Some("cmd:agy acp --stdio".to_string()),
+                acp_session_id: Some("conv-123".to_string()),
+                cwd: None,
+                model: None,
+                thinking: None,
+                host: None,
+                pid: None,
+                liveness: LivenessState::Live,
+                bound_at: "2026-12-25 00:00".to_string(),
+                updated_at: "2026-12-25 00:00".to_string(),
+            },
+            prompt_text: "hello".to_string(),
+            acp_permission_policy: AcpPermissionPolicy::Supervised,
+            restart_limit: 2,
+            prior_cold_resumes: 0,
+            timeout_secs: 2.0,
+        };
+        assert_eq!(
+            AcpTransport::resolve_adapter_argv(&ctx),
+            Some(vec![
+                "agy".to_string(),
+                "acp".to_string(),
+                "--stdio".to_string()
+            ])
+        );
+        let watch = resolve_watch_target(&ctx.session, &TransportConfig::default());
+        match watch {
+            WatchTarget::NotSupported { reason } => {
+                assert!(reason.contains("Headless ACP seat"));
+                assert!(reason.contains("agy --resume conv-123"));
+            }
+            other => panic!("expected WatchTarget::NotSupported for ACP, got {other:?}"),
+        }
+
+        ctx.session.handle = None;
+        if orbit_core::v5::acp_catalog::find_executable_in_path("agy").is_some() {
+            assert_eq!(
+                AcpTransport::resolve_adapter_argv(&ctx),
+                Some(vec![
+                    "agy".to_string(),
+                    "acp".to_string(),
+                    "--stdio".to_string()
+                ])
+            );
+        }
+    }
+
+    #[test]
+    fn footer_aware_draft_wait_and_bounded_wake_prompt() {
+        let agy_idle = "done\n────────\n>\n────────\n╭─ READY ╱ agy\n╰─ ctx 60%";
+        assert!(!has_unsent_draft(agy_idle));
+        assert!(!has_tui_busy_indicator(agy_idle));
+
+        let agy_draft =
+            "done\n────────\n> typing half a sentence\n────────\n╭─ READY ╱ agy\n╰─ ctx 60%";
+        assert!(has_unsent_draft(agy_draft));
+
+        let agy_working = "done\n────────\n>\n────────\n╭─ ⚙ WORKING [auto] ╱ agy\n╰─ ctx 60%";
+        assert!(!has_unsent_draft(agy_working));
+        assert!(has_tui_busy_indicator(agy_working));
+
+        let long_summary = "Completed Slice 2C\n".repeat(80);
+        let prompt = build_wake_prompt(
+            "orbit_opt",
+            "planner",
+            "executor/pi-1",
+            &long_summary,
+            "de94020b194595a0b46f3845",
+        );
+        assert!(!prompt.contains('\n'));
+        assert!(prompt.chars().count() <= 240);
+        assert!(prompt.contains("Read .orbit/tasks/orbit_opt/state.md (rev de94020b)"));
+    }
+}

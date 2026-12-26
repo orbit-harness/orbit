@@ -361,6 +361,18 @@ enum Commands {
         #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
         format: OutputFormat,
     },
+    /// Inspect or attach to a bound role seat's live session (typed WatchTarget)
+    Watch {
+        #[arg(long)]
+        task: String,
+        #[arg(long)]
+        role: String,
+        /// Execute the resolved external attach/focus command directly
+        #[arg(long)]
+        exec: bool,
+        #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+        format: OutputFormat,
+    },
     /// Configure task execution mode (`manual` vs `always-on`) and loop breakers (requires trust.json for always-on)
     Mode {
         #[arg(long)]
@@ -2487,6 +2499,36 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                 ));
             }
             let bind_cwd = resolve_bind_cwd(&root, &task, cwd.as_deref())?;
+            let (resolved_handle, resolved_pid, tmux_detected_cwd) =
+                if parsed_transport == TransportKind::TmuxPane {
+                    let eff_handle = handle
+                        .map(|h| h.trim().to_string())
+                        .filter(|h| !h.is_empty())
+                        .or_else(|| {
+                            std::env::var("TMUX_PANE")
+                                .ok()
+                                .map(|v| v.trim().to_string())
+                                .filter(|v| !v.is_empty())
+                        });
+                    let mut eff_pid = pid;
+                    let mut detected_cwd: Option<String> = None;
+                    if let Some(ref pane) = eff_handle
+                        && (eff_pid.is_none() || cwd.is_none())
+                    {
+                        #[cfg(feature = "daemon")]
+                        if let Some(meta) = orbitd::query_tmux_pane_meta_sync(pane, None) {
+                            if eff_pid.is_none() {
+                                eff_pid = meta.pane_pid;
+                            }
+                            if cwd.is_none() {
+                                detected_cwd = meta.current_path;
+                            }
+                        }
+                    }
+                    (eff_handle, eff_pid, detected_cwd)
+                } else {
+                    (handle, pid, None)
+                };
             let (resolved_acp_session, effective_cwd) = if latest || new_session {
                 resolve_bind_acp_session(
                     &root,
@@ -2497,7 +2539,15 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                     acp_timeout,
                 )?
             } else {
-                let stored_cwd = if cwd.is_some() || parsed_transport == TransportKind::Acp {
+                let stored_cwd = if let Some(ref c) = cwd {
+                    Some(
+                        resolve_bind_cwd(&root, &task, Some(c.as_path()))?
+                            .display()
+                            .to_string(),
+                    )
+                } else if let Some(dcwd) = tmux_detected_cwd {
+                    Some(dcwd)
+                } else if parsed_transport == TransportKind::Acp {
                     Some(bind_cwd.display().to_string())
                 } else {
                     None
@@ -2521,7 +2571,7 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                     session_id: session,
                     harness: canonical_harness,
                     transport: parsed_transport,
-                    handle,
+                    handle: resolved_handle,
                     acp_session_id: resolved_acp_session,
                     cwd: effective_cwd,
                     model: model
@@ -2531,7 +2581,7 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                         .map(|s| s.trim().to_string())
                         .filter(|s| !s.is_empty()),
                     host,
-                    pid,
+                    pid: resolved_pid,
                     replace,
                     liveness_override: None,
                 },
@@ -2583,6 +2633,15 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                 }
             }
             Ok(0)
+        }
+        Commands::Watch {
+            task,
+            role,
+            exec,
+            format,
+        } => {
+            let root = resolve_root(cli.root.as_deref(), None)?;
+            handle_watch_command(&root, &task, &role, exec, format)
         }
         Commands::Mode {
             task,
@@ -5006,6 +5065,109 @@ fn handle_index_command(_root: &std::path::Path, _action: IndexCommands) -> Resu
     Err(OrbitError::invalid(
         "orbit-cli was compiled without the `index` feature; rebuild with `--features index`",
     ))
+}
+
+fn handle_watch_command(
+    root: &Path,
+    task: &str,
+    role: &str,
+    exec: bool,
+    format: OutputFormat,
+) -> Result<i32, OrbitError> {
+    let role_norm = role.trim().to_ascii_lowercase();
+    let seats = list_sessions(root, Some(task))?;
+    let seat = seats
+        .into_iter()
+        .find(|s| s.role == role_norm)
+        .ok_or_else(|| {
+            OrbitError::invalid(format!(
+                "role '{role_norm}' is not bound on task '{task}'; run `orbit seats --task {task}`"
+            ))
+        })?;
+
+    #[cfg(feature = "daemon")]
+    {
+        let cfg = orbitd::TransportConfig::default();
+        let target = orbitd::resolve_watch_target(&seat, &cfg);
+        let seat_model = orbitd::seat_model_for(seat.transport);
+
+        if exec {
+            match target {
+                orbitd::WatchTarget::ExternalCommand { cmd, args, .. } => {
+                    let status = std::process::Command::new(&cmd).args(&args).status()?;
+                    return Ok(status.code().unwrap_or(1));
+                }
+                orbitd::WatchTarget::NativeProtocolEndpoint {
+                    endpoint, term_id, ..
+                } => {
+                    return Err(OrbitError::invalid(format!(
+                        "native protocol attach ({endpoint} / {term_id}) is not yet wired to --exec"
+                    )));
+                }
+                orbitd::WatchTarget::NotSupported { reason } => {
+                    return Err(OrbitError::invalid(reason));
+                }
+            }
+        }
+
+        match format {
+            OutputFormat::Json => {
+                print_json(&json!({
+                    "task_id": seat.task_id,
+                    "role": seat.role,
+                    "session_id": seat.session_id,
+                    "harness": seat.harness,
+                    "transport": seat.transport.as_str(),
+                    "seat_model": seat_model,
+                    "seat_model_label": seat_model.display_label(),
+                    "liveness": seat.liveness.as_str(),
+                    "handle": seat.handle,
+                    "watch_target": target,
+                }))?;
+            }
+            OutputFormat::Text => {
+                println!(
+                    "Seat: {} {}={} [{}] ({} / {})",
+                    seat.task_id,
+                    seat.role,
+                    seat.session_id,
+                    seat.liveness.as_str(),
+                    seat.transport.as_str(),
+                    seat_model.display_label()
+                );
+                match target {
+                    orbitd::WatchTarget::ExternalCommand { cmd, args, label } => {
+                        let full = std::iter::once(cmd)
+                            .chain(args)
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        println!("Watch: {label}");
+                        println!("Command: {full}");
+                    }
+                    orbitd::WatchTarget::NativeProtocolEndpoint {
+                        endpoint,
+                        term_id,
+                        role,
+                    } => {
+                        println!(
+                            "Watch: native orbit-protocol ({endpoint}, term_id={term_id}, role={role:?})"
+                        );
+                    }
+                    orbitd::WatchTarget::NotSupported { reason } => {
+                        println!("Watch: not supported — {reason}");
+                    }
+                }
+            }
+        }
+        Ok(0)
+    }
+    #[cfg(not(feature = "daemon"))]
+    {
+        let _ = (exec, format, seat);
+        Err(OrbitError::invalid(
+            "orbit watch requires the `daemon` feature enabled at compile time",
+        ))
+    }
 }
 
 fn main() -> ExitCode {

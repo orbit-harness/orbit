@@ -182,11 +182,12 @@ fn configure_always_on(area: &TempArea, task_id: &str, max_hops: u32, restart_li
     .expect("set always-on policy");
 }
 
-fn bind_tmux_seat(
+fn bind_tmux_seat_with_harness(
     area: &TempArea,
     task_id: &str,
     role: &str,
     session_id: &str,
+    harness: Option<&str>,
     handle: &str,
     pid: Option<u32>,
 ) -> LivenessState {
@@ -196,7 +197,7 @@ fn bind_tmux_seat(
             task_id: task_id.to_string(),
             role: role.to_string(),
             session_id: session_id.to_string(),
-            harness: Some("pi".to_string()),
+            harness: harness.map(str::to_string),
             transport: TransportKind::TmuxPane,
             handle: Some(handle.to_string()),
             acp_session_id: None,
@@ -212,6 +213,17 @@ fn bind_tmux_seat(
     )
     .expect("bind tmux seat");
     record.liveness
+}
+
+fn bind_tmux_seat(
+    area: &TempArea,
+    task_id: &str,
+    role: &str,
+    session_id: &str,
+    handle: &str,
+    pid: Option<u32>,
+) -> LivenessState {
+    bind_tmux_seat_with_harness(area, task_id, role, session_id, Some("pi"), handle, pid)
 }
 
 fn enqueue_wake(root: &Path, role: &str, task_id: &str, ticket_id: &str, summary: &str) {
@@ -378,19 +390,25 @@ async fn scenario_01_tmux_clean_wake_delivers_single_line_and_enter() {
     assert!(outcome.card_id.is_none());
 
     let calls = tmux_calls(&log);
+    let sends = send_key_calls(&calls);
     assert_eq!(
-        calls.len(),
-        3,
-        "expected capture-pane + literal send-keys + Enter, got {calls:?}"
+        sends.len(),
+        2,
+        "expected literal send-keys + Enter, got {calls:?}"
     );
-    assert_eq!(calls[0], args(&["capture-pane", "-p", "-e", "-t", "%42"]));
-    assert_eq!(calls[1].len(), 5, "send-keys -l carries exactly one arg");
     assert_eq!(
-        calls[1][..4],
+        calls[0].first().map(String::as_str),
+        Some("display-message"),
+        "preflight must query tmux metadata first: {calls:?}"
+    );
+    assert_eq!(calls[1], args(&["capture-pane", "-p", "-e", "-t", "%42"]));
+    assert_eq!(sends[0].len(), 5, "send-keys -l carries exactly one arg");
+    assert_eq!(
+        sends[0][..4],
         args(&["send-keys", "-t", "%42", "-l"])[..],
-        "second invocation must be literal send-keys on the bound pane"
+        "first send-keys must be literal text on the bound pane"
     );
-    let literal = &calls[1][4];
+    let literal = &sends[0][4];
     assert_eq!(literal, &expected_prompt, "prompt must reach tmux verbatim");
     assert!(!literal.contains('\n'), "must be single-line: {literal:?}");
     assert!(!literal.contains('\t'), "must not carry tabs: {literal:?}");
@@ -408,9 +426,14 @@ async fn scenario_01_tmux_clean_wake_delivers_single_line_and_enter() {
         literal.chars().count()
     );
     assert_eq!(
-        calls[2],
-        args(&["send-keys", "-t", "%42", "Enter"]),
+        sends[1],
+        &args(&["send-keys", "-t", "%42", "Enter"]),
         "literal prompt must be followed by Enter"
+    );
+    assert_eq!(
+        calls.last().expect("post-submit verify capture"),
+        &args(&["capture-pane", "-p", "-e", "-t", "%42"]),
+        "final call must be post-submit verification capture-pane"
     );
     assert_eq!(
         latest_effects(root)["wake_tmux_clean"].status,
@@ -507,8 +530,8 @@ async fn scenario_02_tmux_osc7501_rev04_working_and_blocked_defer_then_deliver()
             .iter()
             .filter(|c| c.first().is_some_and(|a| a == "capture-pane"))
             .count(),
-        3,
-        "one capture-pane per tick (working, blocked, done): {calls:?}"
+        4,
+        "three preflight captures (working, blocked, done; OSC settled skips stability sample) + one post-submit verify capture: {calls:?}"
     );
     let sends = send_key_calls(&calls);
     assert_eq!(
@@ -517,9 +540,9 @@ async fn scenario_02_tmux_osc7501_rev04_working_and_blocked_defer_then_deliver()
         "delivery sends literal prompt + Enter only after state=done: {calls:?}"
     );
     assert_eq!(
-        calls.last().expect("last tmux call"),
+        sends[1],
         &args(&["send-keys", "-t", "%42", "Enter"]),
-        "final call must be Enter after literal prompt"
+        "second send-keys must be Enter after literal prompt"
     );
     assert!(
         sends[0]
@@ -637,8 +660,8 @@ async fn scenario_03_tmux_unsent_draft_and_busy_footer_defer_then_deliver() {
             .iter()
             .filter(|c| c.first().is_some_and(|a| a == "capture-pane"))
             .count(),
-        4,
-        "one capture-pane per tick: {calls:?}"
+        6,
+        "3 deferred captures + 2 stability captures on clean non-OSC tick + 1 post-submit verify capture: {calls:?}"
     );
     let sends = send_key_calls(&calls);
     assert_eq!(
@@ -647,9 +670,9 @@ async fn scenario_03_tmux_unsent_draft_and_busy_footer_defer_then_deliver() {
         "only the final clean tick may send literal prompt + Enter: {calls:?}"
     );
     assert_eq!(
-        calls.last().expect("last tmux call"),
+        sends[1],
         &args(&["send-keys", "-t", "%42", "Enter"]),
-        "delivery must finish with Enter"
+        "delivery must finish send-keys with Enter"
     );
     assert_eq!(
         latest_effects(root)["wake_draft_1"].status,
@@ -910,11 +933,14 @@ async fn scenario_05_real_tmux_live_pane_smoke() {
 
     create_task(root, "tmux_real_task");
     configure_always_on(&area, "tmux_real_task", 10, 2);
-    let liveness = bind_tmux_seat(
+    // Intentional shell pane (`/bin/sh` with `harness: None`) so the bare-shell agent-exit
+    // guard permits live shell smoke testing while still protecting declared agent harnesses.
+    let liveness = bind_tmux_seat_with_harness(
         &area,
         "tmux_real_task",
         "executor",
         "executor/real-tmux",
+        None,
         &pane_id,
         Some(pane_pid),
     );

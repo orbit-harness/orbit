@@ -48,11 +48,13 @@ pub use remote::{
     RemoteWakePayload, RemoteWakeResponse, execute_remote_wake, serve_remote_handshake,
 };
 pub use transport::{
-    AcpTransport, BoxFuture, ColdResumeTransport, DeliveryReceipt, DeliveryStatus,
+    AcpTransport, BackendProbe, BoxFuture, ColdResumeTransport, DeliveryReceipt, DeliveryStatus,
     ExternalCardTransport, OSC_7501_CAPABILITY_REPLY, OSC_7501_MAX_RECORDS, OSC_7501_MAX_SEQ_BYTES,
     OrbitPtyTransport, Osc7501BlockedKind, Osc7501Record, Osc7501State, OscPromptState,
-    PiRpcTransport, PtySession, TmuxPaneTransport, WakeContext, WakeTransport, has_unsent_draft,
-    parse_osc_prompt_state,
+    PiRpcTransport, PtySession, ReadinessReport, ReadinessState, SeatCandidate, SeatModel,
+    TmuxPaneMeta, TmuxPaneTransport, TransportConfig, WakeContext, WakeTransport, WatchClientRole,
+    WatchTarget, has_tui_busy_indicator, has_unsent_draft, parse_osc_prompt_state,
+    query_tmux_pane_meta_sync, resolve_watch_target, seat_model_for,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
