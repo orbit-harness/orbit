@@ -66,6 +66,8 @@ pub struct Osc7501Record {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<Osc7501BlockedKind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub msg: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
@@ -142,6 +144,11 @@ impl OscPromptState {
     }
 }
 
+fn contains_disallowed_control_chars(s: &str) -> bool {
+    s.chars()
+        .any(|c| c <= '\u{001F}' || c == '\u{007F}' || ('\u{0080}'..='\u{009F}').contains(&c))
+}
+
 fn decode_osc7501_base64(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > OSC_7501_MAX_SEQ_BYTES {
@@ -151,7 +158,11 @@ fn decode_osc7501_base64(raw: &str) -> Option<String> {
         .decode(trimmed)
         .or_else(|_| STANDARD_NO_PAD.decode(trimmed))
         .ok()?;
-    String::from_utf8(bytes).ok()
+    let decoded = String::from_utf8(bytes).ok()?;
+    if contains_disallowed_control_chars(&decoded) {
+        return None;
+    }
+    Some(decoded)
 }
 
 fn is_osc7501_rev04_payload(rest: &str) -> bool {
@@ -163,7 +174,7 @@ fn is_osc7501_rev04_payload(rest: &str) -> bool {
         if let Some((k, _)) = pair.split_once('=') {
             matches!(
                 k.trim().to_ascii_lowercase().as_str(),
-                "state" | "app" | "id" | "kind" | "msg" | "title"
+                "state" | "app" | "id" | "kind" | "progress" | "msg" | "title"
             )
         } else {
             false
@@ -182,6 +193,7 @@ fn apply_osc7501_rev04(state: &mut OscPromptState, rest: &str) {
     let mut app: Option<String> = None;
     let mut id: Option<String> = None;
     let mut kind: Option<Osc7501BlockedKind> = None;
+    let mut progress: Option<u8> = None;
     let mut msg: Option<String> = None;
     let mut title: Option<String> = None;
 
@@ -204,12 +216,21 @@ fn apply_osc7501_rev04(state: &mut OscPromptState, rest: &str) {
             "kind" => {
                 kind = Osc7501BlockedKind::parse(val);
             }
-            "msg" => {
-                msg = decode_osc7501_base64(val);
+            "progress" => {
+                if let Ok(p) = val.parse::<u8>()
+                    && p <= 100
+                {
+                    progress = Some(p);
+                }
             }
-            "title" => {
-                title = decode_osc7501_base64(val);
-            }
+            "msg" => match decode_osc7501_base64(val) {
+                Some(decoded) => msg = Some(decoded),
+                None => return,
+            },
+            "title" => match decode_osc7501_base64(val) {
+                Some(decoded) => title = Some(decoded),
+                None => return,
+            },
             _ => {}
         }
     }
@@ -221,7 +242,10 @@ fn apply_osc7501_rev04(state: &mut OscPromptState, rest: &str) {
     if st == Osc7501State::Clear {
         match (id.as_deref(), app.as_deref()) {
             (Some(k), _) => {
-                state.records.remove(k);
+                let prefix = format!("{k}/");
+                state
+                    .records
+                    .retain(|rec_id, _| rec_id != k && !rec_id.starts_with(&prefix));
             }
             (None, Some(a)) => {
                 state.records.remove(a);
@@ -262,6 +286,11 @@ fn apply_osc7501_rev04(state: &mut OscPromptState, rest: &str) {
     }
     entry.kind = if st == Osc7501State::Blocked {
         kind
+    } else {
+        None
+    };
+    entry.progress = if st == Osc7501State::Working {
+        progress
     } else {
         None
     };
@@ -801,5 +830,29 @@ Turn took 3m 41s
             claude_draft,
             "[Orbit wake task=t1"
         ));
+    }
+
+    #[test]
+    fn osc7501_rev04_progress_hierarchical_clear_and_control_char_rejection() {
+        // progress=42 stored on working, cleared on done; hierarchical clear removes task/1 & task/2
+        let stream = "\x1b]7501;state=working:app=rex:id=task/1:progress=42\x1b\\\
+                      \x1b]7501;state=working:app=rex:id=task/2:progress=150\x1b\\\
+                      \x1b]7501;state=working:app=rex:id=other\x1b\\";
+        let st = parse_osc_prompt_state(stream);
+        assert_eq!(st.records.get("task/1").and_then(|r| r.progress), Some(42));
+        // Out-of-range progress (>100) ignored
+        assert_eq!(st.records.get("task/2").and_then(|r| r.progress), None);
+
+        let cleared = format!("{stream}\x1b]7501;state=clear:id=task\x1b\\");
+        let st2 = parse_osc_prompt_state(&cleared);
+        assert!(!st2.records.contains_key("task/1"));
+        assert!(!st2.records.contains_key("task/2"));
+        assert!(st2.records.contains_key("other"));
+
+        // Base64 payload containing NUL / ESC control characters must discard the entire report
+        let bad_msg = BASE64_STANDARD.encode("bad\x1b[31mtext");
+        let bad_stream = format!("\x1b]7501;state=working:id=bad:msg={bad_msg}\x1b\\");
+        let st3 = parse_osc_prompt_state(&bad_stream);
+        assert!(st3.records.is_empty());
     }
 }

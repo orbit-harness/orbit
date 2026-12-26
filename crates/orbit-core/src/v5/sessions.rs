@@ -29,6 +29,7 @@ pub enum TransportKind {
     Acp,
     OrbitPty,
     TmuxPane,
+    RexBlock,
     ColdResume,
     #[default]
     ExternalCard,
@@ -41,6 +42,7 @@ impl TransportKind {
             Self::Acp => "acp",
             Self::OrbitPty => "orbit_pty",
             Self::TmuxPane => "tmux_pane",
+            Self::RexBlock => "rex_block",
             Self::ColdResume => "cold_resume",
             Self::ExternalCard => "external_card",
         }
@@ -52,10 +54,11 @@ impl TransportKind {
             "acp" => Ok(Self::Acp),
             "orbit_pty" | "orbit-pty" | "pty" => Ok(Self::OrbitPty),
             "tmux_pane" | "tmux-pane" | "tmux" => Ok(Self::TmuxPane),
+            "rex_block" | "rex-block" | "rex" => Ok(Self::RexBlock),
             "cold_resume" | "cold-resume" | "resume" => Ok(Self::ColdResume),
             "external_card" | "external-card" | "card" => Ok(Self::ExternalCard),
             other => Err(OrbitError::invalid(format!(
-                "invalid transport '{other}'; expected pi_rpc, acp, orbit_pty, tmux_pane, cold_resume, or external_card"
+                "invalid transport '{other}'; expected pi_rpc, acp, orbit_pty, tmux_pane, rex_block, cold_resume, or external_card"
             ))),
         }
     }

@@ -414,7 +414,7 @@ enum Commands {
         session: String,
         #[arg(long)]
         harness: Option<String>,
-        /// Wake transport (`tmux_pane` auto-selected inside tmux when omitted; otherwise `orbit_pty`)
+        /// Wake transport (`rex_block` inside Rex or `tmux_pane` inside tmux when omitted; otherwise `orbit_pty`)
         #[arg(long)]
         transport: Option<String>,
         #[arg(long)]
@@ -2499,7 +2499,7 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                 ));
             }
             let bind_cwd = resolve_bind_cwd(&root, &task, cwd.as_deref())?;
-            let (resolved_handle, resolved_pid, tmux_detected_cwd) =
+            let (resolved_handle, resolved_pid, detected_terminal_cwd) =
                 if parsed_transport == TransportKind::TmuxPane {
                     let eff_handle = handle
                         .map(|h| h.trim().to_string())
@@ -2526,6 +2526,39 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                         }
                     }
                     (eff_handle, eff_pid, detected_cwd)
+                } else if parsed_transport == TransportKind::RexBlock {
+                    let raw_handle = handle
+                        .map(|h| h.trim().to_string())
+                        .filter(|h| !h.is_empty())
+                        .or_else(|| {
+                            std::env::var("REX_BLOCK")
+                                .ok()
+                                .map(|v| v.trim().to_string())
+                                .filter(|v| !v.is_empty())
+                        });
+                    let eff_handle = raw_handle.map(|h| {
+                        if h.starts_with("rex://") {
+                            h
+                        } else {
+                            format!("rex://{h}")
+                        }
+                    });
+                    let mut eff_pid = pid;
+                    let mut detected_cwd: Option<String> = None;
+                    if let Some(ref rex_handle) = eff_handle
+                        && (eff_pid.is_none() || cwd.is_none())
+                    {
+                        #[cfg(feature = "daemon")]
+                        if let Some(meta) = orbitd::query_rex_block_meta_sync(rex_handle, None) {
+                            if eff_pid.is_none() {
+                                eff_pid = meta.pid;
+                            }
+                            if cwd.is_none() {
+                                detected_cwd = meta.cwd;
+                            }
+                        }
+                    }
+                    (eff_handle, eff_pid, detected_cwd)
                 } else {
                     (handle, pid, None)
                 };
@@ -2545,7 +2578,7 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                             .display()
                             .to_string(),
                     )
-                } else if let Some(dcwd) = tmux_detected_cwd {
+                } else if let Some(dcwd) = detected_terminal_cwd {
                     Some(dcwd)
                 } else if parsed_transport == TransportKind::Acp {
                     Some(bind_cwd.display().to_string())
@@ -2703,7 +2736,7 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                                 || seat.liveness != orbit_core::v5::schema::LivenessState::Live
                             {
                                 warnings.push(format!(
-                                    "seat '{}' ({}, {}) cannot auto-wake; rebind with tmux_pane/acp/pi_rpc or expect Human Attention Cards",
+                                    "seat '{}' ({}, {}) cannot auto-wake; rebind with rex_block/tmux_pane/acp/pi_rpc or expect Human Attention Cards",
                                     seat.role,
                                     seat.transport.as_str(),
                                     seat.liveness.as_str()
@@ -2816,19 +2849,34 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
         } => {
             let root = resolve_root(cli.root.as_deref(), None)?;
             let run_cwd = std::env::current_dir().unwrap_or_else(|_| root.clone());
+            let rex_block = std::env::var("REX_BLOCK")
+                .ok()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty());
             let tmux_pane = std::env::var("TMUX_PANE")
                 .ok()
                 .map(|v| v.trim().to_string())
                 .filter(|v| !v.is_empty());
             let parsed_transport = match transport.as_deref() {
                 Some(raw) => TransportKind::parse_str(raw)?,
+                None if rex_block.is_some() => TransportKind::RexBlock,
                 None if tmux_pane.is_some() => TransportKind::TmuxPane,
                 None => TransportKind::OrbitPty,
             };
             let (program, args) = cmd
                 .split_first()
                 .ok_or_else(|| OrbitError::invalid("orbit run requires a command after --"))?;
-            let handle = if parsed_transport == TransportKind::TmuxPane {
+            let handle = if parsed_transport == TransportKind::RexBlock {
+                rex_block
+                    .map(|b| {
+                        if b.starts_with("rex://") {
+                            b
+                        } else {
+                            format!("rex://{b}")
+                        }
+                    })
+                    .unwrap_or_else(|| format!("cmd:{}", cmd.join(" ")))
+            } else if parsed_transport == TransportKind::TmuxPane {
                 tmux_pane.unwrap_or_else(|| format!("cmd:{}", cmd.join(" ")))
             } else {
                 format!("cmd:{}", cmd.join(" "))

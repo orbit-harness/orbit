@@ -12,6 +12,7 @@ pub mod external_card;
 pub mod orbit_pty;
 pub mod osc;
 pub mod pi_rpc;
+pub mod rex;
 pub mod tmux;
 
 use std::future::Future;
@@ -35,6 +36,12 @@ pub use osc::{
     strip_ansi_sequences,
 };
 pub use pi_rpc::PiRpcTransport;
+pub use rex::{
+    REX_MIN_API_REVISION, RexBlockMeta, RexBlockTarget, RexBlockTransport, RexInputMode,
+    RexProcessEntry, RexProcessInfo, RexProgramStatusOwner, RexProgramStatusRecord,
+    RexProgramStatusResponse, format_rex_handle, parse_rex_handle, query_rex_block_meta_sync,
+    tail_capture_lines,
+};
 pub use tmux::{
     TmuxPaneMeta, TmuxPaneTransport, is_bare_shell_command, is_known_agent_harness,
     parse_tmux_pane_meta, query_tmux_pane_meta_sync,
@@ -96,6 +103,8 @@ pub enum WatchTarget {
 pub struct TransportConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tmux_bin: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rex_bin: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -226,7 +235,9 @@ pub trait WakeTransport: Send + Sync {
 
 pub fn seat_model_for(kind: TransportKind) -> SeatModel {
     match kind {
-        TransportKind::TmuxPane | TransportKind::OrbitPty => SeatModel::InteractiveTerminal,
+        TransportKind::TmuxPane | TransportKind::RexBlock | TransportKind::OrbitPty => {
+            SeatModel::InteractiveTerminal
+        }
         TransportKind::Acp => SeatModel::HeadlessAcp,
         TransportKind::PiRpc => SeatModel::HeadlessRpc,
         TransportKind::ColdResume | TransportKind::ExternalCard => SeatModel::ManualFallback,
@@ -320,6 +331,7 @@ pub fn default_transport_for(kind: TransportKind) -> Arc<dyn WakeTransport> {
         TransportKind::PiRpc => Arc::new(PiRpcTransport),
         TransportKind::Acp => Arc::new(AcpTransport),
         TransportKind::TmuxPane => Arc::new(TmuxPaneTransport),
+        TransportKind::RexBlock => Arc::new(RexBlockTransport),
         TransportKind::OrbitPty => Arc::new(OrbitPtyTransport),
         TransportKind::ColdResume => Arc::new(ColdResumeTransport),
         TransportKind::ExternalCard => Arc::new(ExternalCardTransport),
