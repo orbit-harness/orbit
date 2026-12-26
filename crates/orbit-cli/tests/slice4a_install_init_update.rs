@@ -1067,9 +1067,12 @@ fn scenario_04_untrusted_vs_trusted_gate_after_init() {
             "Trust gate after orbit init",
             "--by",
             "planner/p1",
+            "--execution",
+            "manual",
         ],
     ));
     assert_eq!(task["task_id"], "gate_task");
+    assert_eq!(task["execution_mode"], "manual");
     assert!(!area.trust_file.exists(), "init must not auto-trust repo");
 
     // Untrusted: always-on is refused exit 2 untrusted_project.

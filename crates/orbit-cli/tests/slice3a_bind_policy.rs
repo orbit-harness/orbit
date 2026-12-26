@@ -380,6 +380,20 @@ fn scenario_01_bind_anti_hijack_replace_seats_liveness_and_unbind() {
 fn scenario_02_trust_gate_and_execution_policy() {
     let area = TempArea::new("policy");
     let root = area.root();
+    let default_task = success_json(&orbit_root(
+        &area,
+        &[
+            "init-task",
+            "--task",
+            "default_auto_task",
+            "--goal",
+            "Default always-on check",
+            "--by",
+            "planner/p1",
+        ],
+    ));
+    assert_eq!(default_task["execution_mode"], "always_on");
+
     success_json(&orbit_root(
         &area,
         &[
@@ -390,6 +404,8 @@ fn scenario_02_trust_gate_and_execution_policy() {
             "Policy E2E",
             "--by",
             "planner/p1",
+            "--execution",
+            "manual",
         ],
     ));
 
@@ -423,7 +439,7 @@ fn scenario_02_trust_gate_and_execution_policy() {
 
     // Manual reads and handoffs work without trust.
     let status = success_json(&orbit_root(&area, &["status", "--all", "--format", "json"]));
-    assert_eq!(status["tasks"].as_array().unwrap().len(), 1);
+    assert_eq!(status["tasks"].as_array().unwrap().len(), 2);
     let manual_handoff = success_json(&orbit_root(
         &area,
         &[

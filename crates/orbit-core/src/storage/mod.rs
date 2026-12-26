@@ -66,7 +66,7 @@ impl CreateTaskRequest {
             task_id: task_id.into(),
             goal: goal.into(),
             mode: TaskMode::Cowork,
-            execution_mode: ExecutionMode::Manual,
+            execution_mode: ExecutionMode::AlwaysOn,
             stage: "single_stage".to_string(),
             workspace: "(current workspace)".to_string(),
             planner: actor_str.clone(),

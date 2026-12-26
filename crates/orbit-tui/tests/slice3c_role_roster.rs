@@ -145,13 +145,10 @@ fn fixture_state(root: &Path, task_id: &str, readonly: bool, width: u16, height:
 
 fn create_v5_task(root: &Path, task_id: &str) {
     let mut store = JsonlDirStorage::open(root, OpenMode::ReadWrite).expect("open JsonlDir RW");
-    store
-        .create_task(CreateTaskRequest::simple(
-            task_id,
-            format!("Slice 3C fixture {task_id}"),
-            "planner/p1",
-        ))
-        .expect("create v5 task");
+    let mut req =
+        CreateTaskRequest::simple(task_id, format!("Slice 3C fixture {task_id}"), "planner/p1");
+    req.execution_mode = ExecutionMode::Manual;
+    store.create_task(req).expect("create v5 task");
 }
 
 fn set_task_next(root: &Path, task_id: &str, next: &str) {

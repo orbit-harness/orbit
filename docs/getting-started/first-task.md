@@ -13,7 +13,7 @@ Read these once; you won't need to jump to any other page to finish this guide:
 - **`handoff`** — Writing the current status and exact `Next` step onto the task's shared board (`state.md`).
 - **`seat`** — A specific human-controlled agent session bound to a role on a task.
 - **`trust`** — Explicit per-repo opt-in (`trust.json`) allowing automatic wakes and hooks; it is an automation consent gate, **not** an OS sandbox.
-- **`always-on`** — Optional background wake mode (`orbitd` + ACP); **off by default** (`manual` mode is default).
+- **`always-on`** — Background wake mode (`orbitd` + `tmux_pane` / ACP); **default for new tasks** (actual auto-wakes still fail closed until you run `orbit trust add`; opt out with `--execution manual`).
 - **`harness`** — The coding agent host you run (such as Pi, Antigravity, Codex CLI, or Claude Code).
 - **`claim`** — An atomic lock on a shared resource like a GPU or port (not needed for your first task).
 

@@ -643,12 +643,10 @@ mod tests {
 
     fn seed_task(root: &Path, task_id: &str) -> TaskStateV5 {
         let mut rw = JsonlDirStorage::open(root, OpenMode::ReadWrite).unwrap();
-        rw.create_task(CreateTaskRequest::simple(
-            task_id,
-            "Orbit actions parity fixture",
-            "planner/p1",
-        ))
-        .unwrap()
+        let mut req =
+            CreateTaskRequest::simple(task_id, "Orbit actions parity fixture", "planner/p1");
+        req.execution_mode = ExecutionMode::Manual;
+        rw.create_task(req).unwrap()
     }
 
     #[test]

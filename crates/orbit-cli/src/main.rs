@@ -113,6 +113,9 @@ enum Commands {
         by: String,
         #[arg(long, default_value = "cowork")]
         mode: String,
+        /// Initial wake execution mode (`always-on` default, or `manual`)
+        #[arg(long, default_value = "always-on")]
+        execution: String,
         #[arg(long, default_value = "single_stage")]
         stage: String,
         #[arg(long, default_value = "(current workspace)")]
@@ -1828,6 +1831,7 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
             goal,
             by,
             mode,
+            execution,
             stage,
             workspace,
             next,
@@ -1838,7 +1842,7 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                 JsonlDirStorage::open(&root, OpenMode::ReadWrite)?.with_lock_timeout(lock_timeout);
             let mut req = CreateTaskRequest::simple(&task, goal, &by);
             req.mode = TaskMode::parse_str(&mode)?;
-            req.execution_mode = ExecutionMode::Manual;
+            req.execution_mode = ExecutionMode::parse_str(&execution)?;
             req.stage = stage;
             req.workspace = workspace;
             if req.mode == TaskMode::Solo {

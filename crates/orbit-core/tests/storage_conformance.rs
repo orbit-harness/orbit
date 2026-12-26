@@ -188,7 +188,7 @@ fn conformance_01_task_crud_and_v4_compatible_projection() {
         assert_eq!(alpha.goal, "Alpha goal");
         assert_eq!(alpha.state, WorkState::Ready);
         assert_eq!(alpha.mode, TaskMode::Cowork);
-        assert_eq!(alpha.execution_mode, ExecutionMode::Manual);
+        assert_eq!(alpha.execution_mode, ExecutionMode::AlwaysOn);
         assert_eq!(alpha.rev_seq, 1);
         assert_eq!(alpha.board_revision.len(), 64);
         assert!(

@@ -13,7 +13,7 @@
 - **`handoff`** — 把当前状态和明确的下一步（`Next`）原子写入该任务的共享任务板（`state.md`）。
 - **`seat`** — 绑定到某个任务角色上的具体人类可控 Agent 会话。
 - **`trust`** — 针对仓库的显式授权（`trust.json`），仅用于允许自动唤醒和钩子；它是授权开关，**不是** OS 内核沙箱。
-- **`always-on`** — 可选的后台自动唤醒模式（`orbitd` + ACP），**默认关闭**（默认是 `manual` 手动模式）。
+- **`always-on`** — 后台自动唤醒模式（`orbitd` + `tmux_pane` / ACP），**新建任务默认开启**（未执行 `orbit trust add` 授权前仍默认拒绝自动唤醒，可用 `--execution manual` 切回手动模式）。
 - **`harness`** — 你使用的编程 Agent 宿主工具（如 Pi、Antigravity、Codex CLI、Claude Code）。
 - **`claim`** — GPU、端口等共享资源的原子互斥锁（第一个任务完全用不到）。
 

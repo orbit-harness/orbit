@@ -531,7 +531,7 @@ fn mode_acp_permissions_round_trip_and_output() {
         assert_eq!(out["acp_permission_policy"], expected);
         let stored = read_json(&state_path);
         assert_eq!(stored["acp_permission_policy"], expected);
-        assert_eq!(stored["execution_mode"], "manual");
+        assert_eq!(stored["execution_mode"], "always_on");
     }
 
     // --execution + --acp-permissions together also works and text format displays policy.

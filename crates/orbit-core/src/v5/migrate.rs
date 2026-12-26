@@ -440,7 +440,7 @@ pub fn parse_v4_board_to_v5(
         task_id: task_id.to_string(),
         goal: fields.get("goal").cloned().unwrap_or_default(),
         mode,
-        execution_mode: ExecutionMode::Manual,
+        execution_mode: ExecutionMode::AlwaysOn,
         acp_permission_policy: crate::v5::schema::AcpPermissionPolicy::default(),
         max_hops: crate::v5::schema::default_max_hops(),
         restart_limit: crate::v5::schema::default_restart_limit(),
