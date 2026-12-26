@@ -76,38 +76,75 @@ orbit init
 
 ---
 
-## 第 3 步 — 用 CLI 创建第一个任务
+## 第 3 步 — 冷启动创建第一个任务（`/create-task` 或 CLI）
 
-直接用 `orbit init-task` 创建任务（完全不依赖 Agent 是否已经重载技能）：
+重载技能后，最顺手的冷启动方式是在编程 Agent 对话里直接运行 **`/create-task`** —— 完全不用背任何参数：
 
-```bash
-orbit init-task --task hello --goal "完成一处小改动并验证" --by planner --mode solo
-```
+=== "引导式技能（推荐）"
 
-*参数说明：*
+    直接输入 `/create-task`（也可以把目标直接写在后面，例如 `/create-task 完成一处小改动并验证`）：
 
-- `--task hello` — 任务 ID（小写下划线，对应目录 `.orbit/tasks/hello/`）。
-- `--goal "..."` — 一句话目标，会直接显示在看板上。
-- `--by planner` — 创建者身份标识。
-- `--mode solo` — 单会话模式（后续随时可升级为 `cowork`）。
+    - **Antigravity / Claude Code：** `/create-task`
+    - **Pi：** `/skill:create-task`
+    - **Codex CLI：** `$create-task`
 
-*你应该看到：* 确认 `.orbit/tasks/hello/state.md` 与 `README.md` 已生成，状态为 `ready`。
+    **执行流程：**
+
+    1. **自动检测工作区：** 如果当前目录还没执行过 `orbit init`，`/create-task` 会先征得你确认再初始化。
+    2. **询问目标** *（若命令里已写目标则自动跳过）* 并自动生成不冲突的 `snake_case` 任务 ID。
+    3. **单屏批量选择** *（Antigravity/Claude Code 为原生多题选择器，Pi/Codex 为单条编号消息一次回复）*：
+        - **协作模式：** `cowork（推荐）` 或 `solo`
+        - **唤醒模式：** `always_on（推荐）` 或 `manual` *（未信任仓库会先显式确认再执行 `orbit trust add`）*
+        - **绑定角色：** `planner（推荐）` / `executor` / `reviewer` / `跳过绑定` *（`solo` 模式自动绑定 `solo`）*
+        - **传输协议：** 按 `settings.json` 顺序列出（`herdr_pane`、`rex_block`、`tmux_pane`、`acp` 或 `external_card`）
+    4. **一步落盘：** 自动创建 `.orbit/tasks/<id>/state.md` 并绑定当前会话，直接开始工作。
+
+=== "直接用 CLI（确定性路径）"
+
+    也可以直接用 `orbit init-task` 在终端创建任务（不依赖 Agent 是否已经重载技能）：
+
+    ```bash
+    orbit init-task --task hello --goal "完成一处小改动并验证" --by planner --mode solo
+    ```
+
+    *参数说明：*
+
+    - `--task hello` — 任务 ID（小写下划线，对应目录 `.orbit/tasks/hello/`）。
+    - `--goal "..."` — 一句话目标，会直接显示在看板上。
+    - `--by planner` — 创建者身份标识。
+    - `--mode solo` — 单会话模式（后续随时可升级为 `cowork`）。
+
+*你应该看到：* 确认 `.orbit/tasks/<id>/state.md` 已生成且状态为 `ready`（若使用 `/create-task`，同时会展示已绑定的席位信息）。
 
 ---
 
-## 第 4 步 — 在 Agent 中绑定到 `hello`
+## 第 4 步 — 绑定新会话或断点续接（`/bind-task`）
 
-在新开的编程 Agent 会话里输入：
+如果你是通过 CLI 建的任务，或之后新开了**第二个终端**、**新对话**、**另一个 Harness**，只需运行 **`/bind-task`** 即可无损接入：
 
-```text
-/bind-task hello solo
-```
+=== "引导式技能（推荐）"
 
-*（Codex CLI 输入 `$bind-task hello solo`，Pi 输入 `/skill:bind-task hello solo`；也可以直接输入 `/bind-task` 不带参数交互式选择！）*
+    直接输入 `/bind-task`（或直接附带参数 `/bind-task hello solo`）：
 
-*这条命令的作用：* 让 Agent **只加载** `ORBIT.md` 和 `.orbit/tasks/hello/state.md`，不扫描其他无关任务或日志。
+    - **Antigravity / Claude Code：** `/bind-task`
+    - **Pi：** `/skill:bind-task`
+    - **Codex CLI：** `$bind-task`
 
-接着直接让 Agent 完成你的小改动并运行验证；完成后 Agent 会把交接记录写入 `.orbit/tasks/hello/state.md`。
+    **执行流程：**
+
+    1. **先检测当前窗口绑定状态：** 按 `$HERDR_PANE_ID`、`$REX_BLOCK`、`$TMUX_PANE` 或 Session ID 精确匹配；若当前窗口已绑定其他任务，会先询问是否解绑再重绑（绝不静默抢占席位）。
+    2. **单屏批量选择：** 选择**活跃任务**（绝不按最近时间乱猜）、**空闲角色**（`planner` / `executor` / `reviewer` / `solo`）与**传输协议**（`herdr_pane` / `rex_block` / `tmux_pane` / `acp` / `external_card`）。
+    3. **按需轻加载：** 执行 `orbit bind` 后，**只读取** `ORBIT.md`、`.orbit/tasks/<id>/state.md` 和当前阶段文件，绝不扫描无关任务。
+
+=== "直接带参数"
+
+    ```text
+    /bind-task hello solo
+    ```
+
+    *（Codex CLI 输入 `$bind-task hello solo`，Pi 输入 `/skill:bind-task hello solo`。）*
+
+接着直接让 Agent 完成你的小改动并运行验证；完成后 Agent 会把交接记录写入 `.orbit/tasks/<id>/state.md`。
 
 ---
 

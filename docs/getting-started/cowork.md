@@ -18,13 +18,25 @@ Both sessions share the exact same task folder (`.orbit/tasks/<id>/state.md`) as
 
 ---
 
-## Step 1 — Create a `cowork` task
+## Step 1 — Cold-start a `cowork` task in Terminal A (`/create-task`)
 
-In your initialized Orbit repository:
+Open **Terminal A** with your high-reasoning Planner agent and run:
 
-```bash
-orbit init-task --task startup_latency --goal "Cut cold-start load time below 12s" --by planner --mode cowork
-```
+=== "Guided skill (Recommended)"
+
+    ```text
+    /create-task Cut cold-start load time below 12s
+    ```
+
+    Pick **`cowork (Recommended)` → `planner (Recommended)` → your transport** (`herdr_pane` / `rex_block` / `tmux_pane` / `acp` / `external_card`) in one choice screen. Orbit creates `.orbit/tasks/startup_latency/` and binds Terminal A as `planner` in a single step!
+
+=== "Direct CLI"
+
+    ```bash
+    orbit init-task --task startup_latency --goal "Cut cold-start load time below 12s" --by planner --mode cowork
+    ```
+
+    Then bind Terminal A inside your Planner chat with `/bind-task startup_latency planner`.
 
 *What this does:* Creates `.orbit/tasks/startup_latency/` with `Mode: cowork` so Planner and Executor roles are tracked explicitly on the board.
 
@@ -32,10 +44,7 @@ orbit init-task --task startup_latency --goal "Cut cold-start load time below 12
 
 ## Step 2 — Planner plans & hands off (Terminal A)
 
-1. Open **Terminal A** with your high-reasoning agent and bind to the Planner role:
-   ```text
-   /bind-task startup_latency planner
-   ```
+1. *(Skip if you already bound via `/create-task` above.)* Otherwise run `/bind-task startup_latency planner`.
 2. Align on the plan and acceptance test command (for multi-step work, the Planner writes `.orbit/tasks/startup_latency/stages/01_<name>.md`).
 3. Hand off the bounded slice to the Executor:
    ```bash
@@ -52,11 +61,11 @@ orbit init-task --task startup_latency --goal "Cut cold-start load time below 12
 
 ## Step 3 — Executor implements & hands back (Terminal B)
 
-1. Open **Terminal B** with your faster Executor agent (same harness or a different one!) and bind to the Executor role:
+1. Open **Terminal B** with your faster Executor agent (same harness or a different one!) and bind to the Executor role using **`/bind-task`** (bare `/bind-task` opens the 1-screen picker, or pass arguments directly):
    ```text
    /bind-task startup_latency executor
    ```
-   *(Codex CLI: `$task startup_latency executor`.)*
+   *(Pi: `/skill:bind-task startup_latency executor` · Codex CLI: `$bind-task startup_latency executor`.)*
 2. The Executor reads **only** `ORBIT.md`, `.orbit/tasks/startup_latency/state.md`, and the active stage file — zero unrelated context.
 3. After implementing the slice and running the acceptance tests, the Executor hands raw evidence back for review:
    ```bash

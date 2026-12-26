@@ -18,13 +18,25 @@
 
 ---
 
-## 第 1 步 — 创建一个 `cowork` 任务
+## 第 1 步 — 在终端 A 用 `/create-task` 冷启动 `cowork` 任务
 
-在已初始化的 Orbit 仓库中执行：
+在**终端 A** 打开高推理 Planner Agent，直接运行：
 
-```bash
-orbit init-task --task startup_latency --goal "将冷启动耗时降到 12 秒以内" --by planner --mode cowork
-```
+=== "引导式技能（推荐）"
+
+    ```text
+    /create-task 将冷启动耗时降到 12 秒以内
+    ```
+
+    在单屏选择中确认 **`cowork（推荐）` → `planner（推荐）` → 传输协议**（`herdr_pane` / `rex_block` / `tmux_pane` / `acp` / `external_card`），一步完成创建 `.orbit/tasks/startup_latency/` 并绑定终端 A 为 `planner`。
+
+=== "直接用 CLI"
+
+    ```bash
+    orbit init-task --task startup_latency --goal "将冷启动耗时降到 12 秒以内" --by planner --mode cowork
+    ```
+
+    然后在终端 A 的 Planner 对话中运行 `/bind-task startup_latency planner`。
 
 *命令说明：* 创建 `.orbit/tasks/startup_latency/` 并设置 `Mode: cowork`，任务板会自动区分 Planner 与 Executor 角色。
 
@@ -32,10 +44,7 @@ orbit init-task --task startup_latency --goal "将冷启动耗时降到 12 秒�
 
 ## 第 2 步 — Planner 制定计划并交接（终端 A）
 
-1. 在**终端 A** 打开高推理 Agent，绑定为 Planner：
-   ```text
-   /bind-task startup_latency planner
-   ```
+1. *（若第 1 步已通过 `/create-task` 绑定，可直接跳过。）* 否则运行 `/bind-task startup_latency planner`。
 2. 明确实现方案与验收测试命令（多步骤任务可写入 `.orbit/tasks/startup_latency/stages/01_<name>.md`）。
 3. 执行 `orbit handoff` 把清晰边界的切片交给 Executor：
    ```bash
@@ -52,11 +61,11 @@ orbit init-task --task startup_latency --goal "将冷启动耗时降到 12 秒�
 
 ## 第 3 步 — Executor 执行并回传证据（终端 B）
 
-1. 在**终端 B** 打开更快的 Executor Agent（同工具或跨工具皆可），绑定为 Executor：
+1. 在**终端 B** 打开更快的 Executor Agent（同工具或跨工具皆可），用 **`/bind-task`** 绑定为 Executor（直接输入 `/bind-task` 即可单屏选择，或附带参数）：
    ```text
    /bind-task startup_latency executor
    ```
-   *（Codex CLI 输入 `$task startup_latency executor`。）*
+   *（Pi：`/skill:bind-task startup_latency executor` · Codex CLI：`$bind-task startup_latency executor`。）*
 2. Executor **只读取** `ORBIT.md`、`.orbit/tasks/startup_latency/state.md` 与当前阶段计划，保持极低上下文成本。
 3. 完成修改并跑通测试后，把原始验证证据交回 Planner 复核：
    ```bash

@@ -76,38 +76,75 @@ orbit init
 
 ---
 
-## Step 3 — Create your first task from the CLI
+## Step 3 — Cold-start your first task (`/create-task` or CLI)
 
-Create the task directly with `orbit init-task` (this works deterministically without relying on your agent having reloaded prompts yet):
+Once your harness has reloaded skills, the fastest way to cold-start is running **`/create-task`** inside your coding-agent chat — zero flags to memorize:
 
-```bash
-orbit init-task --task hello --goal "Make a small one-line improvement and verify it" --by planner --mode solo
-```
+=== "Guided skill (Recommended)"
 
-*What each flag means:*
+    Type bare `/create-task` (or include your goal inline, e.g. `/create-task Make a small one-line improvement`):
 
-- `--task hello` — snake_case task ID (creates `.orbit/tasks/hello/`).
-- `--goal "..."` — one-line objective shown on the Board.
-- `--by planner` — who created the task.
-- `--mode solo` — single-session ownership (you can upgrade to `cowork` anytime).
+    - **Antigravity / Claude Code:** `/create-task`
+    - **Pi:** `/skill:create-task`
+    - **Codex CLI:** `$create-task`
 
-*What you should see:* Confirmation that `.orbit/tasks/hello/state.md` and `README.md` were created with `State: ready`.
+    **What happens step by step:**
+
+    1. **Auto-checks workspace:** If `orbit init` hasn't been run yet, `/create-task` offers to initialize Orbit for you first.
+    2. **Asks your goal** *(skipped if you passed it inline)* and derives a clean `snake_case` task ID automatically.
+    3. **One compact choice screen** *(a native picker dialog in Antigravity/Claude Code, or one numbered message in Pi/Codex)* covering:
+        - **Mode:** `cowork (Recommended)` or `solo`
+        - **Wake:** `always_on (Recommended)` or `manual` *(asks explicit confirmation before `orbit trust add` on untrusted repos)*
+        - **Bind role:** `planner (Recommended)` / `executor` / `reviewer` / `Skip binding` *(defaults to `solo` in `solo` mode)*
+        - **Transport:** ordered from `settings.json` (`herdr_pane`, `rex_block`, `tmux_pane`, `acp`, or `external_card`)
+    4. **Executes atomically:** Creates `.orbit/tasks/<id>/state.md` and binds your current session immediately — ready to start working!
+
+=== "Direct CLI (deterministic)"
+
+    Create the task directly from your shell (works even before reloading agent skills):
+
+    ```bash
+    orbit init-task --task hello --goal "Make a small one-line improvement and verify it" --by planner --mode solo
+    ```
+
+    *What each flag means:*
+
+    - `--task hello` — `snake_case` task ID (creates `.orbit/tasks/hello/`).
+    - `--goal "..."` — one-line objective shown on the Board.
+    - `--by planner` — who created the task.
+    - `--mode solo` — single-session ownership (you can upgrade to `cowork` anytime).
+
+*What you should see:* Confirmation that `.orbit/tasks/<id>/state.md` was created with `State: ready` (and your bound seat if you used `/create-task`).
 
 ---
 
-## Step 4 — Bind your agent session to `hello`
+## Step 4 — Bind another session or resume later (`/bind-task`)
 
-In your fresh coding-agent chat, type:
+If you created the task from the CLI (or whenever you open a **fresh chat**, **second terminal**, or **different harness** later), bind that session with **`/bind-task`**:
 
-```text
-/bind-task hello solo
-```
+=== "Guided skill (Recommended)"
 
-*(In Codex CLI, type `$bind-task hello solo`; in Pi, `/skill:bind-task hello solo`. You can also just run `/bind-task` with no arguments and pick interactively!)*
+    Type bare `/bind-task` (or pass args like `/bind-task hello solo`):
 
-*What this does:* Tells the agent to read **only** `ORBIT.md` and `.orbit/tasks/hello/state.md` — keeping context small and focused on `hello`.
+    - **Antigravity / Claude Code:** `/bind-task`
+    - **Pi:** `/skill:bind-task`
+    - **Codex CLI:** `$bind-task`
 
-Now ask the agent to make your one-line edit and verify it. When the agent finishes, it records a handoff on `.orbit/tasks/hello/state.md`.
+    **What happens step by step:**
+
+    1. **Checks current session first:** Matches `$HERDR_PANE_ID`, `$REX_BLOCK`, `$TMUX_PANE`, or Session ID — if this window is already bound to another task, it asks whether to unbind before rebinding (never silently hijacks seats).
+    2. **One compact choice screen:** Pick the **active task** (never guesses by recency), **open role** (`planner` / `executor` / `reviewer` / `solo`), and **transport** (`herdr_pane` / `rex_block` / `tmux_pane` / `acp` / `external_card`).
+    3. **Selective load:** Runs `orbit bind` and reads **only** `ORBIT.md`, `.orbit/tasks/<id>/state.md`, and the active stage — zero sibling board bloat.
+
+=== "Direct args"
+
+    ```text
+    /bind-task hello solo
+    ```
+
+    *(Codex CLI: `$bind-task hello solo`; Pi: `/skill:bind-task hello solo`.)*
+
+Now ask the agent to make your one-line edit and verify it. When the agent finishes, it records a handoff on `.orbit/tasks/<id>/state.md`.
 
 ---
 
