@@ -8,16 +8,15 @@ disable-model-invocation: true
 
 Run only when explicitly invoked. Bare `/create-task` is **recommended**. With a native picker (`ask_question` / `AskUserQuestion`), ask **one question per turn**; in text-only chat (Pi/Codex), show remaining choices in **one numbered message** for a single reply (e.g. `fix bug; 1 1 1` or `defaults`). Include short descriptions, put `(Recommended)` first, accept **zero arguments**, partial args, or **natural language** (EN/ZH), skip answered steps, and match user language (`settings.json` or prompt).
 
-## Pre-flight (read-only)
+## Pre-flight (1 fast read-only turn)
 
-1. Check `ORBIT.md`/`.orbit/` via `orbit status --format text` (fallback: `coord.py status --format text`) and `orbit seats --format text`. If uninitialized, ask single-choice (`Initialize Orbit here (Recommended)` / `Cancel`) before `orbit init`.
-2. Read `~/.config/orbit/settings.json` (`acp_harnesses`, `language`, `transports`/`default_transport`) and `$TMUX_PANE`.
+1. Run **one** command: `orbit status --format text && orbit seats --format text && echo "TMUX=${TMUX_PANE:-}"` (fallback: `coord.py status --format text`), reading `~/.config/orbit/settings.json` (`acp_harnesses`, `language`, `transports`/`default_transport`) in parallel. If uninitialized, ask (`Initialize Orbit here (Recommended)` / `Cancel`) before `orbit init`.
 
 ## Guided flow (skip answered steps)
 
 1. **Goal & name:** Ask goal + optional `snake_case` `task_id` (<=64 chars; auto-derive non-colliding `snake_case` ID if omitted).
 2. **Mode (single-choice):** `cowork (Recommended)` — Planner + Executor (optional Reviewer); `solo` — single session end-to-end.
-3. **Bind session (single-choice; skipped in `solo`, defaults to `solo`):** If `orbit seats` shows this session (`$TMUX_PANE`, PID, or ACP ID) is **already bound** to `<old_task>/<old_role>`, note it and confirm unbinding `<old_task>` before rebinding:
+3. **Bind session (single-choice; skipped in `solo`, defaults to `solo`):** Match `orbit seats` **only** by `$TMUX_PANE` or known Conversation/Session ID (never probe PID trees); if **already bound** to `<old_task>/<old_role>`, confirm unbinding `<old_task>` before rebinding:
    - `planner (Recommended)` — Scope, plans, core code & acceptance.
    - `executor` — Delegated slices, builds & tests.
    - `reviewer` — Independent diff/evidence audit.

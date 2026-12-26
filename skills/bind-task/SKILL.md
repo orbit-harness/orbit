@@ -8,10 +8,10 @@ disable-model-invocation: true
 
 Run only when explicitly invoked. Bare `/bind-task` is **recommended**. With a native picker (`ask_question` / `AskUserQuestion`), ask **one question per turn**; in text-only chat (Pi/Codex), show remaining choices in **one numbered message** for a single reply (e.g. `1 2 1` or `defaults`). Include short descriptions, put `(Recommended)` first, accept **zero arguments**, partial args, or **natural language** (EN/ZH), skip answered steps, and match user language (`settings.json` or prompt).
 
-## Pre-flight (read-only)
+## Pre-flight (1 fast read-only turn)
 
-1. Run `orbit status --format text` (fallback: `coord.py status --format text`) and `orbit seats --format text`. Read `~/.config/orbit/settings.json` (`acp_harnesses`, `language`, `transports`/`default_transport`) and `$TMUX_PANE`.
-2. **Check current session binding first:** If `orbit seats` shows this session (`$TMUX_PANE`, PID, or ACP ID) is **already bound** to `<old_task>/<old_role>`, ask first: `Unbind <old_task>/<old_role> and rebind (Recommended)` vs. `Keep current binding (Cancel)`. Stop if kept.
+1. Run **one** command: `orbit status --format text && orbit seats --format text && echo "TMUX=${TMUX_PANE:-}"` (fallback: `coord.py status --format text`), reading `~/.config/orbit/settings.json` (`acp_harnesses`, `language`, `transports`) in parallel.
+2. **Check current session binding first:** Match **only** by `$TMUX_PANE` or Session ID (never probe PID trees). If **already bound** to `<old_task>/<old_role>`, ask: `Unbind <old_task>/<old_role> & rebind (Recommended)` vs. `Keep current binding (Cancel)`. Stop if kept.
 
 ## Guided flow (skip answered steps)
 
