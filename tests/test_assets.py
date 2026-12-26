@@ -43,7 +43,7 @@ class AssetTests(unittest.TestCase):
             "orbit/system-prompts/project.md": 110,
             "orbit/WORKFLOW.md": 550,
             "orbit/tools/README.md": 400,
-            "skills/create-task/SKILL.md": 380,
+            "skills/create-task/SKILL.md": 430,
             "skills/bind-task/SKILL.md": 380,
             "skills/task-cleaner/SKILL.md": 430,
             "skills/fork-task/SKILL.md": 340,
@@ -67,7 +67,7 @@ class AssetTests(unittest.TestCase):
 
     def test_create_and_bind_task_skills_and_wake_capabilities_contract(self):
         create_skill = (SKILLS / "create-task/SKILL.md").read_text(encoding="utf-8")
-        self.assertLessEqual(len(create_skill.split()), 380, "create-task skill word budget exceeded")
+        self.assertLessEqual(len(create_skill.split()), 430, "create-task skill word budget exceeded")
         create_meta = create_skill.split("---", 2)[1]
         self.assertIn("name: create-task\n", create_meta)
         self.assertIn("disable-model-invocation: true", create_meta)
@@ -82,6 +82,10 @@ class AssetTests(unittest.TestCase):
             "one numbered message",
             "(Recommended)",
             "settings.json",
+            "trust.json",
+            "always_on (Recommended)",
+            "orbit trust add",
+            "orbit mode",
             "tmux_pane",
             "external_card",
             "already bound",

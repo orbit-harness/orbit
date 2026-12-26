@@ -37,7 +37,7 @@ Every skill accepts **zero arguments, partial arguments, or natural language (EN
 ### 1. `create-task` — Create a new Orbit task *(guided step-by-step)*
 
 - **When to use:** Starting a brand-new `solo` or `cowork` task from inside your coding agent CLI.
-- **Recommended usage:** Run bare **`/create-task`** (or `/create-task <goal>`) — gathers goal/name and then batches Mode + Role + Transport into **one picker call** on native-picker hosts (Antigravity / Claude Code) or **one numbered message** on text-only hosts (Pi / Codex), with descriptions and `(Recommended)` defaults. Always lists `tmux_pane` alongside `acp` and `external_card`, and skips any already-answered steps.
+- **Recommended usage:** Run bare **`/create-task`** (or `/create-task <goal>`) — gathers goal/name and then batches Mode + Wake (`always_on (Recommended)` vs `manual`, with explicit `orbit trust add` confirmation if the repo isn't trusted yet) + Role + Transport into **one picker call** on native-picker hosts (Antigravity / Claude Code) or **one numbered message** on text-only hosts (Pi / Codex), with descriptions and `(Recommended)` defaults. Always lists `tmux_pane` alongside `acp` and `external_card`, and skips any already-answered steps.
 - **What it does:** Checks workspace readiness (offering `orbit init` if needed), creates the task atomically via `orbit init-task`, and optionally binds your current session via `orbit bind`.
 
 ### 2. `bind-task` — Bind this session to an existing task *(guided step-by-step)*
