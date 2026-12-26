@@ -282,17 +282,22 @@ fn unselected_background_task_syncs_working_triage_buckets_and_large_transcripts
         .find(|l| l.contains("01_spec.md"))
         .expect("task_bg stage 01");
     assert!(
-        s_bg_01.contains("2/5"),
-        "expected 2/5 on unselected task_bg stage, got: {s_bg_01:?}"
+        s_bg_01.contains("2/5│"),
+        "expected 2/5 flush against left module divider, got: {s_bg_01:?}"
     );
     let s_a_02 = screen
         .lines()
         .find(|l| l.contains("02_done.md"))
         .expect("task_review stage 02");
     assert!(
-        s_a_02.contains("done"),
-        "expected done on task_review stage 02, got: {s_a_02:?}"
+        s_a_02.contains("done│"),
+        "expected done flush against left module divider, got: {s_a_02:?}"
     );
+
+    // Fast TickAnim advances anim_frame cleanly without extra disk I/O while working.
+    let before_anim = app.anim_frame;
+    app.reduce(AppEvent::TickAnim);
+    assert_eq!(app.anim_frame, before_anim + 1);
 
     // Scene 4: Both tasks work simultaneously (Task A's Antigravity ACP writes USER_INPUT).
     fs::write(
@@ -378,9 +383,10 @@ fn unselected_background_task_syncs_working_triage_buckets_and_large_transcripts
     assert!(!app.has_working_role());
     let frozen = app.anim_frame;
     app.reduce(AppEvent::TickLog);
+    app.reduce(AppEvent::TickAnim);
     assert_eq!(
         app.anim_frame, frozen,
-        "anim_frame must freeze once all tasks return to idle"
+        "anim_frame must freeze on both TickLog and TickAnim once all tasks return to idle"
     );
 
     unsafe {

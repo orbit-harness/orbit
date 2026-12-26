@@ -23,6 +23,12 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
     let inner_w = inner.width as usize;
 
     let rows = state.build_rail_rows();
+    let has_scrollbar = rows.len() > inner.height as usize && ui.rail_scrollbar.is_some();
+    let content_w = if has_scrollbar {
+        inner_w.saturating_sub(1)
+    } else {
+        inner_w
+    };
     let (_, _, closed_list) = state.classified_tasks();
     let closed_count = closed_list.len();
     let claims_count = state.status.claims.len();
@@ -259,15 +265,13 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                     let lead_w = UnicodeWidthStr::width(lead.as_str());
                     let right_ratio = if raw_badge.is_empty() {
                         String::new()
-                    } else if inner_w >= lead_w + UnicodeWidthStr::width(raw_badge.as_str()) + 6 {
-                        format!(" {raw_badge} ")
                     } else {
                         format!(" {raw_badge}")
                     };
                     let right_w = UnicodeWidthStr::width(right_ratio.as_str());
-                    let lbl_budget = inner_w.saturating_sub(lead_w + right_w).max(1);
+                    let lbl_budget = content_w.saturating_sub(lead_w + right_w).max(1);
                     let lbl = truncate_display(label, lbl_budget, state.ascii);
-                    let pad = inner_w
+                    let pad = content_w
                         .saturating_sub(lead_w + UnicodeWidthStr::width(lbl.as_str()) + right_w);
                     let st = if active {
                         Style::default()

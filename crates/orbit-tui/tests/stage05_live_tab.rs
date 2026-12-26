@@ -1870,7 +1870,7 @@ fn board_wrapped_stage_doc_scrolls_to_exact_bottom_and_shows_stage_progress_badg
     let done_count = state_screen
         .lines()
         .filter(|l| {
-            l.contains(" done ")
+            l.contains(" done│")
                 && (l.contains("01_dev_env") || l.contains("03_tui") || l.contains("04_acp"))
         })
         .count();
@@ -1879,8 +1879,8 @@ fn board_wrapped_stage_doc_scrolls_to_exact_bottom_and_shows_stage_progress_badg
         "all 3 finished stages (01, 03, 04) must uniformly show `done` in Rail:\n{state_screen}"
     );
     assert!(
-        state_screen.contains("05_tui_live") && state_screen.contains(" 2/3 "),
-        "in-progress Stage 05 must show `2/3` right-aligned in Rail:\n{state_screen}"
+        state_screen.contains("05_tui_live") && state_screen.contains(" 2/3│"),
+        "in-progress Stage 05 must show `2/3` right-aligned flush with divider in Rail:\n{state_screen}"
     );
     // Viewing Stage 04 in Board still attributes `slice_3b1` + `slice_3b2` -> `Stage 04: 2/2 done (3B1–3B2)`.
     app.active_doc = BoardDocKind::Stage(stages_dir.join("04_acp.md"));

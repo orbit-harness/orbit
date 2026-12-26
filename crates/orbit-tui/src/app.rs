@@ -412,6 +412,7 @@ pub enum AppEvent {
     FocusLost,
     TickWatch,
     TickLog,
+    TickAnim,
     RefreshDone(Result<GlobalStatus, String>),
     MutationDone(MutationOutcome),
 }
@@ -1861,6 +1862,13 @@ impl AppState {
                     return vec![AppAction::FetchStatus];
                 }
                 self.last_watch_sig = sig;
+                Vec::new()
+            }
+            AppEvent::TickAnim => {
+                if self.has_working_role() {
+                    self.anim_frame = self.anim_frame.wrapping_add(1);
+                    self.dirty = true;
+                }
                 Vec::new()
             }
             AppEvent::TickLog => {

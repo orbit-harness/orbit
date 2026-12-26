@@ -91,8 +91,10 @@ async fn run_async(opts: TuiOptions) -> Result<(), OrbitError> {
 
     let mut watch_tick = tokio::time::interval(Duration::from_millis(2500));
     watch_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let mut log_tick = tokio::time::interval(Duration::from_millis(1500));
+    let mut log_tick = tokio::time::interval(Duration::from_millis(1000));
     log_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut anim_tick = tokio::time::interval(Duration::from_millis(120));
+    anim_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     guard.draw_synced(|frame| views::render(&state, frame))?;
     state.dirty = false;
@@ -108,6 +110,7 @@ async fn run_async(opts: TuiOptions) -> Result<(), OrbitError> {
             }
             _ = watch_tick.tick() => AppEvent::TickWatch,
             _ = log_tick.tick() => AppEvent::TickLog,
+            _ = anim_tick.tick(), if state.has_working_role() => AppEvent::TickAnim,
         };
 
         if matches!(ev, AppEvent::RefreshDone(_)) {
