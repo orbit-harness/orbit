@@ -71,13 +71,27 @@ impl TaskLiveSnapshot {
     }
 }
 
-/// Deterministic Left Rail triage classification:
-/// - `CLOSED`: `done`, `cancelled`, `archived`
-/// - `NEEDS YOU`: `blocked`, `review`, unassigned planner/owner, or stale claims
-/// - `ACTIVE`: `ready`, `running` (agent-owned active work)
+/// Deterministic Left Rail triage classification (static fallback without live snapshots).
 pub fn classify_tasks(
     status: &GlobalStatus,
 ) -> (Vec<&TaskSummary>, Vec<&TaskSummary>, Vec<&TaskSummary>) {
+    classify_tasks_with_live(status, &BTreeMap::new())
+}
+
+/// Live-aware Left Rail triage classification:
+/// - `CLOSED`: `done`, `cancelled`, `archived`
+/// - `NEEDS YOU`: `blocked`, unanswered pending `DecisionCard`, unassigned planner/owner,
+///   stale claims, or `review` when **no** bound role is actively `working`
+/// - `ACTIVE`: `ready`, `running`, or `review` while a role is actively `working` (with no
+///   pending Decision Card / blocker) so Left Rail never contradicts Board's live working badge.
+pub fn classify_tasks_with_live<'a>(
+    status: &'a GlobalStatus,
+    task_live: &BTreeMap<String, TaskLiveSnapshot>,
+) -> (
+    Vec<&'a TaskSummary>,
+    Vec<&'a TaskSummary>,
+    Vec<&'a TaskSummary>,
+) {
     let stale_tasks: HashSet<&str> = status
         .claims
         .iter()
@@ -98,10 +112,16 @@ pub fn classify_tasks(
                 t.planner.trim()
             };
             let unassigned = holder.is_empty() || holder.eq_ignore_ascii_case("(unassigned)");
+            let snap = task_live.get(&t.task);
+            let is_live_working = snap.is_some_and(TaskLiveSnapshot::is_working);
+            let has_pending_card = snap
+                .and_then(|s| s.v5.as_ref())
+                .is_some_and(|v| !v.pending_cards().is_empty());
             if st == "blocked"
-                || st == "review"
+                || has_pending_card
                 || unassigned
                 || stale_tasks.contains(t.task.as_str())
+                || (st == "review" && !is_live_working)
             {
                 attention.push(t);
             } else {

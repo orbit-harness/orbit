@@ -97,7 +97,6 @@ pub enum BoardDocKind {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RailRow {
-    SearchBar,
     Spacer,
     SectionHeader(String),
     Task {
@@ -967,12 +966,12 @@ impl AppState {
     }
 
     pub fn classified_tasks(&self) -> (Vec<&TaskSummary>, Vec<&TaskSummary>, Vec<&TaskSummary>) {
-        crate::board_model::classify_tasks(&self.status)
+        crate::board_model::classify_tasks_with_live(&self.status, &self.task_live)
     }
 
     pub fn build_rail_rows(&self) -> Vec<RailRow> {
         let (attention, active, closed) = self.classified_tasks();
-        let mut rows = vec![RailRow::SearchBar, RailRow::Spacer];
+        let mut rows = Vec::new();
 
         if !attention.is_empty() {
             rows.push(RailRow::SectionHeader(format!(
@@ -1676,6 +1675,46 @@ impl AppState {
 
     pub fn palette_items(&self, query: &str) -> Vec<PaletteItem> {
         let mut all = vec![
+            PaletteItem {
+                id: "act:mode".into(),
+                label: "Toggle always-on / manual mode".into(),
+                hint: "M".into(),
+            },
+            PaletteItem {
+                id: "act:wake".into(),
+                label: "Wake bound role".into(),
+                hint: "W".into(),
+            },
+            PaletteItem {
+                id: "act:unbind".into(),
+                label: "Unbind role seat".into(),
+                hint: "U".into(),
+            },
+            PaletteItem {
+                id: "act:tab_board".into(),
+                label: "Switch tab: Board".into(),
+                hint: "1".into(),
+            },
+            PaletteItem {
+                id: "act:tab_live".into(),
+                label: "Switch tab: Live".into(),
+                hint: "2".into(),
+            },
+            PaletteItem {
+                id: "act:tab_files".into(),
+                label: "Switch tab: Files".into(),
+                hint: "3".into(),
+            },
+            PaletteItem {
+                id: "act:tab_diff".into(),
+                label: "Switch tab: Diff".into(),
+                hint: "4".into(),
+            },
+            PaletteItem {
+                id: "act:theme".into(),
+                label: "Cycle color theme".into(),
+                hint: "T".into(),
+            },
             PaletteItem {
                 id: "act:handoff".into(),
                 label: "Handoff selected task".into(),
@@ -3967,12 +4006,6 @@ impl AppState {
             return Vec::new();
         };
         match row {
-            RailRow::SearchBar => {
-                self.modal = Some(ModalState::CommandPalette {
-                    query: String::new(),
-                    selected: 0,
-                });
-            }
             RailRow::ClosedToggle => self.show_closed = !self.show_closed,
             RailRow::ClaimsToggle => self.show_claims = !self.show_claims,
             RailRow::Task { task_id, .. } => {
@@ -5060,6 +5093,35 @@ impl AppState {
             return Vec::new();
         }
         match id {
+            "act:mode" => self.trigger_toggle_mode(),
+            "act:wake" => {
+                self.open_confirm_wake_modal();
+                Vec::new()
+            }
+            "act:unbind" => {
+                self.open_confirm_unbind_modal();
+                Vec::new()
+            }
+            "act:tab_board" => {
+                self.switch_view_mode(ViewMode::Board);
+                Vec::new()
+            }
+            "act:tab_live" => {
+                self.switch_view_mode(ViewMode::Live);
+                Vec::new()
+            }
+            "act:tab_files" => {
+                self.switch_view_mode(ViewMode::Files);
+                Vec::new()
+            }
+            "act:tab_diff" => {
+                self.switch_view_mode(ViewMode::Diff);
+                Vec::new()
+            }
+            "act:theme" => {
+                self.cycle_theme();
+                Vec::new()
+            }
             "act:handoff" => {
                 self.open_handoff_modal();
                 Vec::new()

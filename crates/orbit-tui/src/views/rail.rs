@@ -39,19 +39,6 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
         .map(|(idx, row)| {
             let is_cur = idx == state.rail_cursor && focused;
             match row {
-                RailRow::SearchBar => {
-                    let left = format!(" {} Palette ", sym.arrow);
-                    let hint = "(Ctrl-P)";
-                    let avail = inner_w.saturating_sub(UnicodeWidthStr::width(left.as_str()));
-                    let shown_hint = truncate_display(hint, avail, state.ascii);
-                    ListItem::new(Line::from(vec![
-                        Span::styled(left, Style::default().fg(theme.accent).bg(theme.panel_bg)),
-                        Span::styled(
-                            shown_hint,
-                            Style::default().fg(theme.muted).bg(theme.panel_bg),
-                        ),
-                    ]))
-                }
                 RailRow::Spacer => ListItem::new(Line::default()),
                 RailRow::SectionHeader(raw_title) => {
                     // Parse "ACTIVE (1)" -> left="ACTIVE", right="1" on subtle_bg band

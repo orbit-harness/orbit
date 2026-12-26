@@ -340,12 +340,14 @@ fn unselected_background_task_syncs_working_triage_buckets_and_large_transcripts
     assert!(!app.task_live["task_bg"].is_working());
     assert!(app.task_live["task_review"].is_working());
     let (attention, active, _) = app.classified_tasks();
-    assert_eq!(
-        attention.len(),
-        2,
-        "background task_bg transitioning to review must move into NEEDS YOU automatically"
+    assert!(
+        attention.iter().any(|t| t.task == "task_bg"),
+        "idle background task_bg transitioning to review must move into NEEDS YOU automatically"
     );
-    assert!(active.is_empty());
+    assert!(
+        active.iter().any(|t| t.task == "task_review"),
+        "live working task_review must sit in ACTIVE while its agent is running"
+    );
 
     // Scene 5: ASCII spinner + narrow terminal (84 cols -> rail_w=20) + Chinese UI badge safety.
     app.ascii = true;
@@ -646,6 +648,125 @@ fn scene8_and_scene9_multi_seat_ambiguity_guard_ask_question_and_unfocused_new_t
         actions.iter().any(|a| matches!(a, AppAction::FetchStatus)),
         "new task created while TUI is unfocused must trigger FetchStatus on TickWatch"
     );
+
+    unsafe {
+        if let Some(v) = prev_home {
+            std::env::set_var("ORBIT_HOME", v);
+        } else {
+            std::env::remove_var("ORBIT_HOME");
+        }
+    }
+}
+
+#[test]
+fn scene10_review_task_moves_to_active_while_working_and_palette_row_removed() {
+    let _env_guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let repo = TempRepo::new("scene10");
+    let fake_home = repo.dir.join("_fake_home");
+    let agy_dir = fake_home.join(".gemini/antigravity-cli/brain/conv-rev/.system_generated/logs");
+    fs::create_dir_all(&agy_dir).unwrap();
+
+    let mut rw = JsonlDirStorage::open(&repo.dir, OpenMode::ReadWrite).unwrap();
+    let mut req = CreateTaskRequest::simple("review_live", "Review live sync", "planner/agy-acp");
+    req.workspace = repo.dir.display().to_string();
+    rw.create_task(req).unwrap();
+    rw.apply_handoff(HandoffV5Request {
+        task_id: "review_live".to_string(),
+        actor: "planner/agy-acp".to_string(),
+        next: Some("Human: verify".to_string()),
+        state: Some(WorkState::Review),
+        stage: None,
+        msg: "Ready for human review".to_string(),
+        blocked_by: None,
+        evidence: Vec::new(),
+        expected_revision: None,
+        op_id: None,
+        inbox_target_role: None,
+    })
+    .unwrap();
+    drop(rw);
+
+    bind_role(
+        &repo.dir,
+        BindRoleRequest {
+            task_id: "review_live".to_string(),
+            role: "planner".to_string(),
+            session_id: "planner/agy-acp".to_string(),
+            harness: Some("antigravity".to_string()),
+            transport: TransportKind::Acp,
+            handle: None,
+            acp_session_id: Some("conv-rev".to_string()),
+            cwd: Some(repo.dir.display().to_string()),
+            model: None,
+            thinking: None,
+            host: None,
+            pid: None,
+            replace: true,
+            liveness_override: None,
+        },
+        2.0,
+    )
+    .unwrap();
+
+    let prev_home = std::env::var_os("ORBIT_HOME");
+    unsafe {
+        std::env::set_var("ORBIT_HOME", &fake_home);
+    }
+
+    // 1. Idle `review` task -> NEEDS YOU.
+    fs::write(
+        agy_dir.join("transcript.jsonl"),
+        "{\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"tool_calls\":[]}\n",
+    )
+    .unwrap();
+    let status = load_status_auto(&repo.dir).unwrap();
+    let mut app = AppState::new(
+        repo.dir.clone(),
+        status,
+        Some("review_live".into()),
+        false,
+        false,
+        (120, 32),
+    );
+    let (att, act, _) = app.classified_tasks();
+    assert!(att.iter().any(|t| t.task == "review_live"));
+    assert!(!act.iter().any(|t| t.task == "review_live"));
+
+    // 2. Planner starts actively working -> moves from NEEDS YOU to ACTIVE!
+    fs::write(
+        agy_dir.join("transcript.jsonl"),
+        "{\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"tool_calls\":[{\"name\":\"run_command\"}]}\n",
+    )
+    .unwrap();
+    app.reduce(AppEvent::TickLog);
+    let (att, act, _) = app.classified_tasks();
+    assert!(
+        !att.iter().any(|t| t.task == "review_live"),
+        "live working review task must not sit in NEEDS YOU"
+    );
+    assert!(
+        act.iter().any(|t| t.task == "review_live"),
+        "live working review task must move into ACTIVE"
+    );
+
+    // 3. Planner returns to idle -> moves back to NEEDS YOU!
+    fs::write(
+        agy_dir.join("transcript.jsonl"),
+        "{\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"tool_calls\":[]}\n",
+    )
+    .unwrap();
+    app.reduce(AppEvent::TickLog);
+    let (att, act, _) = app.classified_tasks();
+    assert!(att.iter().any(|t| t.task == "review_live"));
+    assert!(!act.iter().any(|t| t.task == "review_live"));
+
+    // 4. Palette row is absent from Left Rail, while upgraded Ctrl-P palette includes mode/wake/tab items.
+    let screen = render_text(&app, 120, 32);
+    assert!(!screen.contains("Palette (Ctrl-P)"));
+    let items = app.palette_items("");
+    assert!(items.iter().any(|i| i.id == "act:mode"));
+    assert!(items.iter().any(|i| i.id == "act:wake"));
+    assert!(items.iter().any(|i| i.id == "act:tab_live"));
 
     unsafe {
         if let Some(v) = prev_home {

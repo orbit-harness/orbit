@@ -227,7 +227,8 @@ fn top_bar_task_and_mode_clicks_plus_rail_and_doc_tab_clicks() {
     assert_eq!(state.selected_task.as_deref(), Some("alpha_task"));
     assert_eq!(state.focus, FocusPane::Rail);
 
-    // Rail toggles and palette row clicks.
+    // Rail toggles click cleanly (and Palette row is no longer cluttering the top of the Rail;
+    // Ctrl-P remains available as a keyboard power-user shortcut).
     let rows = state.build_rail_rows();
     let closed_row = rows
         .iter()
@@ -237,10 +238,6 @@ fn top_bar_task_and_mode_clicks_plus_rail_and_doc_tab_clicks() {
         .iter()
         .position(|r| matches!(r, orbit_tui::app::RailRow::ClaimsToggle))
         .expect("claims toggle");
-    let search_row = rows
-        .iter()
-        .position(|r| matches!(r, orbit_tui::app::RailRow::SearchBar))
-        .expect("search bar");
     click(
         &mut state,
         rail_inner.x + 1,
@@ -253,11 +250,10 @@ fn top_bar_task_and_mode_clicks_plus_rail_and_doc_tab_clicks() {
         rail_inner.y + claims_row as u16,
     );
     assert!(state.show_claims);
-    click(
-        &mut state,
-        rail_inner.x + 1,
-        rail_inner.y + search_row as u16,
-    );
+    state.reduce(AppEvent::Key(KeyEvent::new(
+        KeyCode::Char('p'),
+        KeyModifiers::CONTROL,
+    )));
     assert!(matches!(
         state.modal,
         Some(ModalState::CommandPalette { .. })
@@ -521,10 +517,15 @@ fn modal_close_click_outside_and_confirm_button_clicks() {
         KeyCode::Char('p'),
         KeyModifiers::CONTROL,
     )));
+    let handoff_idx = state
+        .palette_items("")
+        .iter()
+        .position(|i| i.id == "act:handoff")
+        .expect("handoff palette item") as u16;
     let ui = ui_for(&state);
     let popup = ui.modal_popup.expect("palette popup");
     let list = modal_list_area(popup);
-    assert!(click(&mut state, list.x + 2, list.y).is_empty());
+    assert!(click(&mut state, list.x + 2, list.y + handoff_idx).is_empty());
     assert!(matches!(state.modal, Some(ModalState::Handoff { .. })));
     state.modal = None;
 
