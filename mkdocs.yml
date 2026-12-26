@@ -8,6 +8,17 @@ edit_uri: edit/main/docs/
 docs_dir: docs
 exclude_docs: |
   rfcs/
+  requirements.txt
+
+validation:
+  nav:
+    omitted_files: warn
+    not_found: warn
+    absolute_links: warn
+  links:
+    not_found: warn
+    anchors: warn
+    unrecognized_links: warn
 
 theme:
   name: material
@@ -68,7 +79,7 @@ plugins:
             Use Cases & Recipes: 典型用例
             Terminal Cockpit (orbit tui): 终端驾驶舱（orbit tui）
             ACP Always-On Wake-Ups: ACP Always-On 自动唤醒
-            Skills Kit (7 Skills): 技能集（7 个技能）
+            Skills Kit: 技能集
             Reference: 参考手册
             CLI Reference: CLI 命令参考
             Configuration Files: 配置文件说明
@@ -100,7 +111,7 @@ nav:
       - Use Cases & Recipes: guides/use-cases.md
       - Terminal Cockpit (orbit tui): guides/tui.md
       - ACP Always-On Wake-Ups: guides/acp-always-on.md
-      - Skills Kit (7 Skills): guides/skills.md
+      - Skills Kit: guides/skills.md
   - Reference:
       - CLI Reference: reference/cli.md
       - Configuration Files: reference/configuration.md

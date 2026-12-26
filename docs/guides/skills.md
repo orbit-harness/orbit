@@ -1,6 +1,6 @@
-# Skills Kit (7 Skills)
+# Skills Kit
 
-Orbit ships **7 opt-in, explicit-invocation skills** (`disable-model-invocation: true`, `allow_implicit_invocation: false`). Models never trigger them behind your back — you invoke them deliberately when needed.
+Orbit ships **8 opt-in, explicit-invocation skills** (`disable-model-invocation: true`, `allow_implicit_invocation: false`). Models never trigger them behind your back — you invoke them deliberately when needed.
 
 Every skill accepts **zero arguments, partial arguments, or natural language (EN/ZH)** — it inspects live context read-only first, infers defaults (harness, `cwd`, ACP), and confirms once before mutating.
 
@@ -17,6 +17,7 @@ Every skill accepts **zero arguments, partial arguments, or natural language (EN
 | **`learn-from-target`** | `standalone` | No | Proposal-first, necessity-gated synthesis of external repos/skills |
 | **`dream-reflect`** | `orbit-enhanced` | Optional | Evidence-based reflection over task `[correction]`s & optional PR reviews |
 | **`report-issue`** | `standalone` | No | Log structured bugs/optimizations locally with optional GitHub issue filing |
+| **`pre-pr-review`** | `standalone` | No | Read-only 6-gate self-review (DCO, scope, tests, docs, adversarial diff, PR draft) before pushing |
 
 *(Need to upgrade Orbit? Run `orbit update` directly in your terminal — no LLM tokens needed.)*
 
@@ -73,7 +74,13 @@ Every skill accepts **zero arguments, partial arguments, or natural language (EN
 
 - **When to use:** Logging a bug, UX friction point, or optimization idea with reproducible evidence without derailing your current slice.
 - **Flexible usage:** `/report-issue <description>` or `/report-issue`.
-- **What it does:** Appends a structured finding locally (`.orbit/tasks/<id>/README.md` or `.orbit/shared/findings.md`), checks for duplicates via `gh issue list`, and optionally files a GitHub issue **only after explicit approval**.
+- **What it does:** Appends a structured finding locally (task `records.md` or `.orbit/shared/findings.md`, falling back to `~/.config/orbit/findings.md` outside Orbit repos), redacts private paths/secrets, defaults GitHub targeting to `orbit-harness/orbit`, checks duplicates via `gh issue list`, and optionally files a GitHub issue **only after explicit approval**.
+
+### 8. `pre-pr-review` — Read-only 6-gate self-review before PR
+
+- **When to use:** Right before pushing a branch or opening a pull request, to catch hygiene, scope, test, docs, and security issues early.
+- **Flexible usage:** `/pre-pr-review` or `/pre-pr-review origin/main auth`.
+- **What it does:** Runs read-only gates for DCO/commit hygiene (`check_commit_msg.py`), diff scope, build/lint/test evidence, docs & asset parity (`check_docs_site.py`), adversarial diff/security review, and returns a **PASS / WARN / BLOCK** scorecard plus a copy-ready PR draft. Never pushes or creates PRs without explicit approval.
 
 ---
 
@@ -82,6 +89,6 @@ Every skill accepts **zero arguments, partial arguments, or natural language (EN
 - **Guided interactive picker:** Run `orbit install --global`, choose `Custom`, and toggle individual skills with descriptions.
 - **CLI flag:**
   ```bash
-  orbit install --global --yes --skills create-task,bind-task,fork-task,task-cleaner,learn-from-target,report-issue
+  orbit install --global --yes --skills create-task,bind-task,fork-task,task-cleaner,learn-from-target,report-issue,pre-pr-review
   ```
 - **Authoring your own skill:** See [skills/README.md](https://github.com/orbit-harness/orbit/blob/main/skills/README.md) and `skills/templates/SKILL.template.md`.

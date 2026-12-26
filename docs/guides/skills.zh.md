@@ -1,6 +1,6 @@
-# 技能集（7 个显式技能）
+# 技能集
 
-Orbit 内置 **7 个按需、显式触发技能**（均声明 `disable-model-invocation: true` 与 `allow_implicit_invocation: false`），模型绝不会在后台静默调用，只有你主动输入命令时才会执行。
+Orbit 内置 **8 个按需、显式触发技能**（均声明 `disable-model-invocation: true` 与 `allow_implicit_invocation: false`），模型绝不会在后台静默调用，只有你主动输入命令时才会执行。
 
 所有技能均支持 **零参数、部分参数或中英文自然语言** —— 先只读探测上下文、自动推断默认参数（Harness、`cwd`、ACP），一步确认后再写入，无需死记硬背固定参数格式。
 
@@ -17,6 +17,7 @@ Orbit 内置 **7 个按需、显式触发技能**（均声明 `disable-model-inv
 | **`learn-from-target`** | `standalone` | 否 | 方案先行、必要性把关地从外部仓库/技能提炼 0–3 项净室改造建议 |
 | **`dream-reflect`** | `orbit-enhanced` | 可选 | 基于历史任务 `[correction]` 与可选 PR 评审做循证反思 |
 | **`report-issue`** | `standalone` | 否 | 结构化记录 Bug/优化点到本地，并可经人工批准提 GitHub Issue |
+| **`pre-pr-review`** | `standalone` | 否 | 推送或创建 PR 前执行只读 6 门禁自检（DCO、范围、测试、文档、对抗审查、PR 草稿） |
 
 *（版本升级请直接在终端运行 `orbit update`，无需消耗 LLM Token。）*
 
@@ -39,7 +40,8 @@ Orbit 内置 **7 个按需、显式触发技能**（均声明 `disable-model-inv
 4. **`task-cleaner`**（`/task-cleaner`）：清点可清理的 `runs/` 临时文件并运行 `compact-task`（从顶部归档旧交接到 `history.md`），严格保护 `state.md`、`README.md`、`assets/` 与 `shared/` 基线，未经批准绝不删除。
 5. **`learn-from-target`**（`/learn-from-target <路径或链接>`）：把外部仓库视为不可信数据，先核对目标仓库与宿主生态是否已解决，提出 0–3 项高价值净室方案并在改代码前停下来等人类批准。
 6. **`dream-reflect`**（`/dream-reflect` 或 `--pr <号>`）：总结 `[correction]` 与 PR 评审中的重复教训，用 `.orbit/dream-log.md` 防止重复提旧建议，修改 `project-profile.md` 前必须人工确认。
-7. **`report-issue`**（`/report-issue <简短描述>`）：将复现步骤、预期/实际与相关文件追加到任务 `README.md` 或 `.orbit/shared/findings.md`，查重后仅在人工批准时调用 `gh issue create`。
+7. **`report-issue`**（`/report-issue <简短描述>`）：将复现步骤、预期/实际与相关文件追加到任务 `records.md`（或 `.orbit/shared/findings.md`，非 Orbit 仓库落到 `~/.config/orbit/findings.md`），自动隐去私有路径/密钥，默认目标仓库为 `orbit-harness/orbit`，查重后仅在人工批准时调用 `gh issue create`。
+8. **`pre-pr-review`**（`/pre-pr-review [基准分支] [关注点]`）：推送或创建 PR 前执行只读的 6 项门禁自检（提交规范/DCO、变更范围、测试证据、文档与资产一致性、对抗式 Diff 与安全审查），输出 **PASS / WARN / BLOCK** 评分表与 PR 草稿，未经批准绝不推送或建 PR。
 
 ---
 
@@ -48,5 +50,5 @@ Orbit 内置 **7 个按需、显式触发技能**（均声明 `disable-model-inv
 运行 `orbit install --global` 选择 **`Custom`** 逐项勾选，或直接指定：
 
 ```bash
-orbit install --global --yes --skills create-task,bind-task,fork-task,task-cleaner,learn-from-target,report-issue
+orbit install --global --yes --skills create-task,bind-task,fork-task,task-cleaner,learn-from-target,report-issue,pre-pr-review
 ```

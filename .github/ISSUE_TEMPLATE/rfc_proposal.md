@@ -17,7 +17,7 @@ labels: rfc
 ## Traceability and affected surfaces
 
 - Related or new RFC under `docs/rfcs/` (link the document or state whether a new one is needed):
-- Affected modules (`orbit/`, `skills/`, `ui/`, `experiments/`, `tests/`, `docs/rfcs/`):
+- Affected modules (`crates/`, `skills/`, `docs/`, `.github/`, `experiments/`, `tests/`, `docs/rfcs/`):
 
 ## Acceptance checks and negative cases
 

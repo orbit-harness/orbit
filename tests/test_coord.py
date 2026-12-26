@@ -1988,7 +1988,7 @@ class CoordinationTests(unittest.TestCase):
             self.assertEqual(by_path[".agents/skills/fork-task/SKILL.md"]["status"], "unchanged")
             # Uninstalled optional skills are listed in available_skills, never missing_local.
             avail = {s["name"] for s in diff["available_skills"]}
-            self.assertEqual(avail, {"create-task", "bind-task", "task-cleaner", "learn-from-target", "dream-reflect", "report-issue"})
+            self.assertEqual(avail, {"create-task", "bind-task", "task-cleaner", "learn-from-target", "dream-reflect", "report-issue", "pre-pr-review"})
 
             # --write-manifest upgrades cleanly to schema_version 2 with canonical paths.
             wm = old_store.install_diff(str(ROOT), write_manifest=True)

@@ -85,5 +85,5 @@ Orbit organizes all work around a **`task`** (`.orbit/tasks/<id>/`). One task is
 | Multi-agent Planner + Executor workflow | [Cowork (Multi-Agent)](getting-started/cowork.md) |
 | 4-tab terminal cockpit (`Board`, `Live`, `Files`, `Diff`) | [Terminal Cockpit (`orbit tui`)](guides/tui.md) |
 | Optional automatic ACP wake-ups (`orbitd`) | [ACP Always-On](guides/acp-always-on.md) |
-| All 7 explicit skills | [Skills Kit](guides/skills.md) |
+| All explicit skills | [Skills Kit](guides/skills.md) |
 | Config files & CLI reference | [Configuration Files](reference/configuration.md) · [CLI Reference](reference/cli.md) |

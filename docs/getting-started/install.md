@@ -59,7 +59,7 @@ On an interactive terminal, Orbit first **scans for an existing installation**:
 
 1. **Language *(single-choice)*:** `English` or `中文 (Chinese)` — sets the language for the rest of the wizard and persists `language` in `~/.config/orbit/settings.json` so `orbit tui` displays English or Chinese UI chrome (while keeping machine-parsed `state.md` keys English for cross-language compatibility).
 2. **Profile *(single-choice)*:**
-   - **`Full`** *(recommended)* — CLI + native `orbit tui` + all 7 skills.
+   - **`Full`** *(recommended)* — CLI + native `orbit tui` + all skills.
    - **`Core`** — CLI + 4 core-lifecycle skills (`create-task`, `bind-task`, `fork-task`, `task-cleaner`).
    - **`Minimal`** — CLI + router only.
    - **`Custom`** — opens a **multi-choice skill picker** showing a concise description of every skill.
@@ -77,7 +77,7 @@ orbit install --global --yes --profile full --lang en
 orbit install --global --yes --profile core --lang zh --harnesses antigravity,pi
 
 # Exact custom skill list + dry-run preview:
-orbit install --global --dry-run --skills create-task,bind-task,fork-task,task-cleaner,report-issue
+orbit install --global --dry-run --skills create-task,bind-task,fork-task,task-cleaner,report-issue,pre-pr-review
 ```
 
 ### What `orbit install --global` writes
