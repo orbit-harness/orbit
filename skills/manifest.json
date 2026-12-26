@@ -9,7 +9,7 @@
       "openai_yaml": "skills/create-task/agents/openai.yaml",
       "optional_files": [],
       "harnesses": ["pi", "antigravity", "codex", "claude-code"],
-      "summary": "Create a new Orbit task from natural language, partial args, or zero args and optionally bind this session."
+      "summary": "Fast guided flow (1-screen picker / 1-reply message) to create an Orbit task and optionally bind this session."
     },
     {
       "name": "bind-task",
@@ -19,7 +19,7 @@
       "openai_yaml": "skills/bind-task/agents/openai.yaml",
       "optional_files": [".orbit/sessions.json"],
       "harnesses": ["pi", "antigravity", "codex", "claude-code"],
-      "summary": "Bind this human-controlled agent session to an existing Orbit task and role (ACP-first, selective loading)."
+      "summary": "Fast guided flow to bind this session to an Orbit task, role, and transport (tmux_pane, acp, external_card) with selective loading."
     },
     {
       "name": "fork-task",

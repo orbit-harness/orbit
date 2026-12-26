@@ -9,7 +9,7 @@ disable-model-invocation: true
 Use only when explicitly invoked to analyze an external **Target A** (skill, repository,
 tool, or design doc) and determine whether combining its strengths with **Target B**'s
 native features yields genuinely necessary improvements. Accepts zero args, paths/URLs, or
-natural language (EN/ZH) — ask once if Target A is omitted rather than failing on flags.
+natural language (EN/ZH) — ask once (one picker call / one message) if Target A is omitted.
 
 ## Procedure
 
@@ -28,14 +28,14 @@ natural language (EN/ZH) — ask once if Target A is omitted rather than failing
 
 3. **Check Target B + Host & apply Necessity / Low-Sensitivity Guardrails:**
    - Inspect **both** `targetB` **and** its owning host ecosystem selectively
-     (`.orbit/project-profile.md`, `ORBIT.md`, core tools/rules like `coord.py`/`WORKFLOW.md`,
+     (`.orbit/project-profile.md`, `ORBIT.md`, core tools/rules like `orbit` CLI / `WORKFLOW.md`,
      and relevant sibling skills/modules; never bulk-read unrelated `.orbit/tasks/` boards).
    - **Already-solved check:** Verify each idea is not already handled by `targetB`, its
      host, or a sibling skill—or intentionally excluded as a non-goal.
    - **Low-sensitivity & necessity bar:** Synthesize **`Target A × (Target B + Host)`**:
      propose **0–3 necessary**, high-leverage points combining Target A's strength with
      both `targetB` and host native primitives/sibling skills (e.g., blog skill × Orbit
-     task evidence → `task-to-blog`; external skill × Orbit skill + `coord.py` state).
+     task evidence → `task-to-blog`; external skill × Orbit skill + `orbit` board state).
      Ignore buzzwords; never duplicate host features inside `targetB`.
    - **No-op is valid:** If nothing clears the bar, report **0 changes recommended**.
 
@@ -47,4 +47,5 @@ natural language (EN/ZH) — ask once if Target A is omitted rather than failing
      3. *Considered & Rejected (Not Necessary / Already in Host / Incompatible)* (1-line reasons)
      4. *Clean-room provenance* (cite Target A; never verbatim-copy licensed code/prose)
    - **Stop before mutating:** Never edit `targetB` or host files, scaffold skills/RFCs,
-     or create tasks (`coord.py init-task` / `fork-task`) until explicitly approved.
+     or create tasks (`orbit init-task` / `/fork-task`) until explicitly approved (offer
+     next action in one picker/message: apply selected points / create task / stop).

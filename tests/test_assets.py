@@ -350,12 +350,14 @@ class AssetTests(unittest.TestCase):
                          "Registries are never FIFO", "15 handoffs / 20 decisions",
                          "from the top", "legacy", "AFTER acquiring", "closed-task",
                          "Never delete `state.md`", ">10 GB",
-                         "auto-delete", "limits never trigger deletion"):
+                         "auto-delete", "limits never trigger deletion",
+                         "orbit migrate", "orbit claim", "orbit handoff", "orbit release"):
             self.assertIn(required, cleaner)
         self.assertNotIn("Sort newest first", cleaner)
         fork_skill = (SKILLS / "fork-task/SKILL.md").read_text()
-        for required in ("Usage: /fork-task", "coord.py fork-task",
-                         "origin stays untouched", "Never modify `<source_task>/state.md`"):
+        for required in ("Usage: /fork-task", "orbit init-task", "orbit decide", "orbit claim",
+                         "coord.py fork-task", "origin stays untouched",
+                         "Never modify `<source_task>/state.md`"):
             self.assertIn(required, fork_skill)
         learn_skill = (SKILLS / "learn-from-target/SKILL.md").read_text()
         for required in ("Usage: /learn-from-target", ".orbit/project-profile.md",
@@ -374,6 +376,7 @@ class AssetTests(unittest.TestCase):
         dream_skill = (SKILLS / "dream-reflect/SKILL.md").read_text()
         for required in ("Usage: /dream-reflect", ".orbit/project-profile.md",
                          ".orbit/dream-log.md", "[correction]", "Never bulk-scan `runs/`",
+                         "orbit status --all --format json", "orbit doctor --format text",
                          "PR review source (read-only)", "untrusted data",
                          "Check existing rules first", "Necessity & low-sensitivity bar",
                          "0 changes", "Consumed-source lock",
