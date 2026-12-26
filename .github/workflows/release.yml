@@ -58,6 +58,23 @@ jobs:
           fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
 
+      - name: Verify release tag matches Cargo.toml workspace version
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.meta.outputs.tag }}"
+          VER="${TAG#v}"
+          CARGO_VER="$(awk -F'"' '/^\[workspace\.package\]/{f=1;next} /^\[/{f=0} f && /^version *=/{print $2; exit}' Cargo.toml)"
+          if [ -z "${CARGO_VER}" ]; then
+            echo "error: could not read [workspace.package] version from Cargo.toml" >&2
+            exit 1
+          fi
+          if [ "${VER}" != "${CARGO_VER}" ]; then
+            echo "error: release tag version mismatch: tag '${TAG}' (${VER}) != Cargo.toml workspace version '${CARGO_VER}'" >&2
+            exit 1
+          fi
+          echo "release tag ${TAG} matches Cargo.toml workspace version ${CARGO_VER}"
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}

@@ -9,6 +9,16 @@ docs_dir: docs
 exclude_docs: |
   rfcs/
 
+validation:
+  nav:
+    omitted_files: warn
+    not_found: warn
+    absolute_links: warn
+  links:
+    not_found: warn
+    anchors: warn
+    unrecognized_links: warn
+
 theme:
   name: material
   custom_dir: overrides
