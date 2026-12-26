@@ -37,9 +37,10 @@ Rex runs a persistent background server over a per-user Unix socket (on macOS: `
 | Working Directory | `process.foreground.cwd` (fallback `child.cwd`) | `cwd` |
 
 ### Key Identity Rules (Empirically Verified)
-- **`$REX_BLOCK`** identifies the current terminal pane inside a Rex terminal and can also be passed to `-s "$REX_BLOCK"` for session-scoped commands because Rex resolves a block's owning session from its ID.
-- **`rex block inspect <BLOCK> --json`** takes `<BLOCK>` as a **positional argument** (NOT `-b`).
-- **`rex block call`**, **`rex capture`**, **`rex send`**, and **`rex send-key`** take **`-b <BLOCK>`** (and optional `-s <SESSION>`).
+- **`$REX_BLOCK`** identifies the current terminal pane inside a Rex terminal and can also be passed to **`-s <block_id>`** for session-scoped commands because Rex resolves a block's owning session from its full block ID.
+- **Session Scoping is Mandatory for Multi-Session / Daemon Calls:** Real Rex `1.0.1` rejects bare `-b <block_id>` or positional `block inspect <block_id>` when `REX_BLOCK` is unset or points to a different session (`Error: block target "<block>" not found`). Orbit MUST pass **`-s <block_id>`** (or `-s <session_id>`) on every block-targeted command (`block inspect`, `block call`, `capture`, `send`, `send-key`, `focus`).
+- **`rex block inspect -s <BLOCK> <BLOCK> --json`** takes `<BLOCK>` as a **positional argument** (NOT `-b`).
+- **`rex block call`**, **`rex capture`**, **`rex send`**, and **`rex send-key`** take **`-s <BLOCK> -b <BLOCK>`**.
 - Always use **full IDs** (`block:01a2...`, `session:01a2...`); short IDs and labels can collide across sessions.
 
 ---
@@ -54,11 +55,12 @@ Rex runs a persistent background server over a per-user Unix socket (on macOS: `
 
 ### 3.2 `discover_seats(&self, cfg)` — Zero-Flag `orbit bind` Discovery
 - **Current pane fast-path:** If `$REX_BLOCK` is set, inspect it with:
-  1. `rex --autostart=false block inspect "$REX_BLOCK" --json` (confirms `creator_name == "com.superlogical.terminal"` and retrieves `window_id` / `label`),
-  2. `rex --autostart=false block call -b "$REX_BLOCK" process` (extracts `foreground.pid`, `foreground.cwd`, `foreground.name`).
+  1. `rex --autostart=false block inspect -s "$REX_BLOCK" "$REX_BLOCK" --json` (confirms `creator_name == "com.superlogical.terminal"` and retrieves `session_id` / `window_id` / `label`),
+  2. `rex --autostart=false block call -s "$REX_BLOCK" -b "$REX_BLOCK" process` (extracts `foreground.pid`, `foreground.cwd`, `foreground.name`).
 - **All-session discovery:**
-  - `rex --autostart=false ls --json` → `sessions[]`
-  - `rex --autostart=false block ls -A --json --short=false` → `blocks[]` filtered to `creator_name == "com.superlogical.terminal"` and `placement != "closed"`.
+  - `rex --autostart=false ls --json` → `sessions[].{session_id, label}`
+  - For each session: `rex --autostart=false block ls -s <session_id> --json --short=false` → `blocks[]` filtered to `creator_name == "com.superlogical.terminal"` and `placement != "closed"`.
+  - *(Verified quirk: `rex block ls -A --json` is rejected by Rex `1.0.1` with `Error: rex block ls --json requires one session. Pass -s SESSION`.)*
 
 ### 3.3 `check_readiness(&self, ctx)` — Multi-Layer Safety Gate
 
@@ -142,8 +144,9 @@ Rex exposes significantly richer structured state than `tmux`. Readiness MUST ev
 Rex has two complementary watch actions depending on whether a desktop Rex client app is connected:
 
 1. **Connected GUI App (`rex --autostart=false client ls --json` finds `info.kind == "app"` & `connection_state == "connected"`):**
-   - Resolve `session_id` and `window_id` from `rex block inspect <block_id> --json`.
-   - First focus the block on the server (`rex focus -s <session_id> <block_id>`), or return:
+   - Note: each client entry exposes **`client_id`** (not `id`), e.g. `client:01a2ab61-...`.
+   - Resolve `session_id` and `window_id` from `rex --autostart=false block inspect -s <block_id> <block_id> --json`.
+   - Return:
      ```rust
      WatchTarget::ExternalCommand {
          cmd: rex_bin,
@@ -156,7 +159,7 @@ Rex has two complementary watch actions depending on whether a desktop Rex clien
      }
      ```
 2. **Fallback (no GUI client connected, or headless CLI focus):**
-   - Return `WatchTarget::ExternalCommand` invoking `rex focus -s <session_id> <block_id>` (with label noting the session/window ID for opening in Rex).
+   - Return `WatchTarget::ExternalCommand` invoking `rex focus -s <session_id> <block_id>` (or `rex focus -s <block_id> <block_id>` if `session_id` was not queried).
 
 ---
 
@@ -171,7 +174,11 @@ Rex has two complementary watch actions depending on whether a desktop Rex clien
 | **Leading `-` in `rex send`** | `rex send` parses flags before positional `TEXT`. | Always pass `rex send -b <block_id> -- "<text>"` (or write to `stdin` with `TEXT` omitted). |
 | **Unknown fields & events** | Rex explicitly documents forward-compatible addition of fields/events. | Use `#[serde(default)]` and never `deny_unknown_fields` on Rex JSON response structs. |
 | **Remote Rex servers** | Supports `-S <host>` (SSH / Tailscale). | Preserve optional `@<server>` target in seat handle and enforce Orbit's fail-closed remote boundary (never silently downgrade `-S <host>` to local server). |
-| **Events streaming (`rex events`)** | `rex events -s <session> --json` streams `terminal.program_status_changed`, `terminal.process_changed`, `terminal.child_exited`, `block_closed`. | Optional Phase 2 optimization for `orbitd` to eliminate polling latency on Rex seats. |
+| **Session scoping on block commands** | Without `-s` or matching `REX_BLOCK`, Rex `1.0.1` returns `block target "<id>" not found` for blocks outside the ambient session. | Always pass `-s <block_id>` on every block-targeted call (`block inspect`, `block call`, `capture`, `send`, `send-key`, `focus`). |
+| **`block ls -A --json` unsupported** | Rex `1.0.1` rejects `block ls -A --json` (`requires one session. Pass -s SESSION`). | Enumerate sessions with `rex ls --json` and query `rex block ls -s <sid> --json --short=false` per session. |
+| **`client ls --json` ID field** | Real Rex `1.0.1` emits `clients[].client_id` (not `id`). | Deserialize `client_id` with `#[serde(default, alias = "id")]`. |
+| **Events streaming (`rex do --all` / `rex events`)** | A single long-lived Lua adapter (`rex do --all -e ...`) can subscribe to `terminal.program_status_changed`, `terminal.process_changed`, `terminal.child_exited`, `block_closed` over one connection without polling (pattern proven in `rexume`). | Optional Phase 2 optimization for `orbitd` to eliminate polling latency on Rex seats. |
+| **Atomic paste + key input (`block call input`)** | `rex block call -s <id> -b <id> input -` accepts `{"parts":[{"paste":"..."},{"key":"enter"}]}` (or `alt+enter` to queue in Pi while busy). | Keep `send -- <text>` + `send-key enter` + verify-once as default; evaluate atomic `input` + runtime queue paths in Phase 2. |
 
 ---
 
@@ -181,4 +188,4 @@ Update this table whenever Rex ships a new CLI/server `api_revision` or changes 
 
 | Date | Rex CLI / Server | API Rev | Verified Methods / Findings |
 |---|---|---|---|
-| `2026-12-26` | `rex 1.0.1` / `Rex Mac 1.0.2` | `31` | Initial empirical verification: `whoami`, `ls`, `block ls -A --short=false`, `block inspect <id>`, `block call process / modes / input_mode / program_status`, `capture --trim --unwrap`, `send`, `send-key enter`, `client ls`, `client.perform` (`session.select`). Confirmed OSC 7501 rev 0.4 (`working`, `blocked:permission`, `done`, hierarchical `clear`), streaming diff detection, and `--autostart=false` requirement. |
+| `2026-12-26` | `rex 1.0.1` / `Rex Mac 1.0.2` | `31` | Initial empirical verification: `whoami`, `ls`, `block ls -s <sid> --json --short=false`, `block inspect -s <bid> <bid> --json`, `block call -s <bid> -b <bid> process / modes / input_mode / program_status`, `capture -s <bid> -b <bid> --trim --unwrap`, `send -s <bid> -b <bid> --`, `send-key -s <bid> -b <bid> enter`, `client ls` (`clients[].client_id`), `client.perform` (`session.select`). Confirmed OSC 7501 rev 0.4 (`working`, `blocked:permission`, `done`, hierarchical `clear`), streaming diff detection, `-s <block_id>` cross-session scoping, and `--autostart=false` requirement. |

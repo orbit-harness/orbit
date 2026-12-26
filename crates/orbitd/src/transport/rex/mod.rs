@@ -285,6 +285,20 @@ struct RexBlockInspectEnvelope {
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
+struct RexSessionEntry {
+    #[serde(default, alias = "id")]
+    session_id: String,
+    #[serde(default)]
+    label: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+struct RexSessionListEnvelope {
+    #[serde(default)]
+    sessions: Vec<RexSessionEntry>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
 struct RexBlockListEnvelope {
     #[serde(default)]
     blocks: Vec<RexBlockInspectPayload>,
@@ -302,8 +316,8 @@ struct RexClientInfo {
 
 #[derive(Debug, Clone, Default, Deserialize)]
 struct RexClientEntry {
-    #[serde(default)]
-    id: String,
+    #[serde(default, alias = "id")]
+    client_id: String,
     #[serde(default)]
     connection_state: Option<String>,
     #[serde(default)]
@@ -466,11 +480,19 @@ pub fn query_rex_block_meta_sync(
         .unwrap_or_else(|| "rex".to_string());
     let timeout = Duration::from_secs(2);
 
-    // Note: `rex block inspect <BLOCK> --json` takes `<BLOCK>` positionally (NOT `-b`).
+    // Note: `rex block inspect -s <BLOCK> <BLOCK> --json` takes `<BLOCK>` positionally
+    // AND requires `-s <SESSION|BLOCK>` so it resolves blocks outside the ambient session.
     let mut meta = run_rex_sync(
         &rex_bin,
         target.server.as_deref(),
-        &["block", "inspect", &target.block_id, "--json"],
+        &[
+            "block",
+            "inspect",
+            "-s",
+            &target.block_id,
+            &target.block_id,
+            "--json",
+        ],
         timeout,
     )
     .filter(|o| o.status.success())
@@ -483,7 +505,15 @@ pub fn query_rex_block_meta_sync(
     if let Some(proc_out) = run_rex_sync(
         &rex_bin,
         target.server.as_deref(),
-        &["block", "call", "-b", &target.block_id, "process"],
+        &[
+            "block",
+            "call",
+            "-s",
+            &target.block_id,
+            "-b",
+            &target.block_id,
+            "process",
+        ],
         timeout,
     ) && proc_out.status.success()
         && let Ok(proc_info) = serde_json::from_slice::<RexProcessInfo>(&proc_out.stdout)
@@ -527,7 +557,7 @@ fn find_connected_rex_app_client_sync(
             .connection_state
             .as_deref()
             .is_some_and(|s| s.eq_ignore_ascii_case("connected"));
-        if is_app && connected && !client.id.trim().is_empty() {
+        if is_app && connected && !client.client_id.trim().is_empty() {
             let app_label = client
                 .info
                 .as_ref()
@@ -535,7 +565,7 @@ fn find_connected_rex_app_client_sync(
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or("Rex")
                 .to_string();
-            return Some((client.id, app_label));
+            return Some((client.client_id, app_label));
         }
     }
     None
@@ -667,72 +697,98 @@ impl WakeTransport for RexBlockTransport {
                 .map(|v| v.trim().to_string())
                 .filter(|v| !v.is_empty());
 
-            let Ok(out) = run_rex_with_timeout(
-                &rex_bin,
-                None,
-                &["block", "ls", "-A", "--json", "--short=false"],
-                timeout,
-            )
-            .await
+            // Real Rex 1.0.1 rejects `block ls -A --json` ("requires one session. Pass -s SESSION"),
+            // so enumerate sessions via `rex ls --json` and query `block ls -s <session> --json --short=false`.
+            let Ok(ls_out) = run_rex_with_timeout(&rex_bin, None, &["ls", "--json"], timeout).await
             else {
                 return Vec::new();
             };
-            if !out.status.success() {
+            if !ls_out.status.success() {
                 return Vec::new();
             }
-            let Ok(list) = serde_json::from_slice::<RexBlockListEnvelope>(&out.stdout) else {
+            let Ok(session_list) = serde_json::from_slice::<RexSessionListEnvelope>(&ls_out.stdout)
+            else {
                 return Vec::new();
             };
 
             let mut candidates = Vec::new();
-            for block in list.blocks {
-                let is_terminal = block
-                    .creator_name
-                    .as_deref()
-                    .is_some_and(|c| c == "com.superlogical.terminal");
-                let is_closed = block
-                    .placement
-                    .as_deref()
-                    .is_some_and(|p| p.eq_ignore_ascii_case("closed"));
-                if !is_terminal || is_closed {
+            for sess in session_list.sessions {
+                let sid = sess.session_id.trim();
+                if sid.is_empty() {
                     continue;
                 }
-                let Some(block_id) = block.id.or(block.block_id).filter(|s| !s.trim().is_empty())
-                else {
-                    continue;
-                };
-                let is_current = current_block.as_deref() == Some(block_id.as_str());
-                let (mut pid, mut cwd, mut fg_cmd) = (None, None, None);
-                if let Ok(proc_out) = run_rex_with_timeout(
+                let Ok(out) = run_rex_with_timeout(
                     &rex_bin,
                     None,
-                    &["block", "call", "-b", &block_id, "process"],
+                    &["block", "ls", "-s", sid, "--json", "--short=false"],
                     timeout,
                 )
                 .await
-                    && proc_out.status.success()
-                    && let Ok(proc_info) =
-                        serde_json::from_slice::<RexProcessInfo>(&proc_out.stdout)
-                {
-                    pid = proc_info.primary_pid();
-                    cwd = proc_info.primary_cwd();
-                    fg_cmd = proc_info.foreground_command().map(str::to_string);
+                else {
+                    continue;
+                };
+                if !out.status.success() {
+                    continue;
                 }
-
-                let block_label = block
+                let Ok(list) = serde_json::from_slice::<RexBlockListEnvelope>(&out.stdout) else {
+                    continue;
+                };
+                let sess_label = sess
                     .label
                     .as_deref()
                     .filter(|s| !s.trim().is_empty())
-                    .unwrap_or(&block_id);
-                let cmd_tag = fg_cmd.as_deref().unwrap_or("terminal");
-                candidates.push(SeatCandidate {
-                    transport: TransportKind::RexBlock,
-                    handle: format_rex_handle(&block_id, None),
-                    pid,
-                    cwd,
-                    label: format!("{block_label} ({block_id}, {cmd_tag})"),
-                    is_current,
-                });
+                    .unwrap_or(sid);
+
+                for block in list.blocks {
+                    let is_terminal = block
+                        .creator_name
+                        .as_deref()
+                        .is_some_and(|c| c == "com.superlogical.terminal");
+                    let is_closed = block
+                        .placement
+                        .as_deref()
+                        .is_some_and(|p| p.eq_ignore_ascii_case("closed"));
+                    if !is_terminal || is_closed {
+                        continue;
+                    }
+                    let Some(block_id) =
+                        block.id.or(block.block_id).filter(|s| !s.trim().is_empty())
+                    else {
+                        continue;
+                    };
+                    let is_current = current_block.as_deref() == Some(block_id.as_str());
+                    let (mut pid, mut cwd, mut fg_cmd) = (None, None, None);
+                    if let Ok(proc_out) = run_rex_with_timeout(
+                        &rex_bin,
+                        None,
+                        &["block", "call", "-s", sid, "-b", &block_id, "process"],
+                        timeout,
+                    )
+                    .await
+                        && proc_out.status.success()
+                        && let Ok(proc_info) =
+                            serde_json::from_slice::<RexProcessInfo>(&proc_out.stdout)
+                    {
+                        pid = proc_info.primary_pid();
+                        cwd = proc_info.primary_cwd();
+                        fg_cmd = proc_info.foreground_command().map(str::to_string);
+                    }
+
+                    let block_label = block
+                        .label
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or(&block_id);
+                    let cmd_tag = fg_cmd.as_deref().unwrap_or("terminal");
+                    candidates.push(SeatCandidate {
+                        transport: TransportKind::RexBlock,
+                        handle: format_rex_handle(&block_id, None),
+                        pid,
+                        cwd,
+                        label: format!("{sess_label} / {block_label} ({block_id}, {cmd_tag})"),
+                        is_current,
+                    });
+                }
             }
             candidates
         })
@@ -771,10 +827,11 @@ impl WakeTransport for RexBlockTransport {
             let block_id = target.block_id.as_str();
 
             // Layer 1: Process liveness & bare-shell fail-closed guard
+            // Passing `-s <block_id>` resolves the owning session even when REX_BLOCK is unset or differs.
             let proc_out = match run_rex_with_timeout(
                 &rex_bin,
                 server,
-                &["block", "call", "-b", block_id, "process"],
+                &["block", "call", "-s", block_id, "-b", block_id, "process"],
                 rex_timeout,
             )
             .await
@@ -863,7 +920,15 @@ impl WakeTransport for RexBlockTransport {
             if let Ok(im_out) = run_rex_with_timeout(
                 &rex_bin,
                 server,
-                &["block", "call", "-b", block_id, "input_mode"],
+                &[
+                    "block",
+                    "call",
+                    "-s",
+                    block_id,
+                    "-b",
+                    block_id,
+                    "input_mode",
+                ],
                 rex_timeout,
             )
             .await
@@ -893,7 +958,15 @@ impl WakeTransport for RexBlockTransport {
             if let Ok(ps_out) = run_rex_with_timeout(
                 &rex_bin,
                 server,
-                &["block", "call", "-b", block_id, "program_status"],
+                &[
+                    "block",
+                    "call",
+                    "-s",
+                    block_id,
+                    "-b",
+                    block_id,
+                    "program_status",
+                ],
                 rex_timeout,
             )
             .await
@@ -936,7 +1009,9 @@ impl WakeTransport for RexBlockTransport {
             let capture_raw = match run_rex_with_timeout(
                 &rex_bin,
                 server,
-                &["capture", "-b", block_id, "--trim", "--unwrap"],
+                &[
+                    "capture", "-s", block_id, "-b", block_id, "--trim", "--unwrap",
+                ],
                 rex_timeout,
             )
             .await
@@ -995,7 +1070,9 @@ impl WakeTransport for RexBlockTransport {
                 if let Ok(out2) = run_rex_with_timeout(
                     &rex_bin,
                     server,
-                    &["capture", "-b", block_id, "--trim", "--unwrap"],
+                    &[
+                        "capture", "-s", block_id, "-b", block_id, "--trim", "--unwrap",
+                    ],
                     rex_timeout,
                 )
                 .await
@@ -1095,11 +1172,12 @@ impl WakeTransport for RexBlockTransport {
             let block_id = target.block_id.as_str();
 
             let safe_prompt = truncate_single_line(&ctx.prompt_text, 280);
-            // Pass `--` before the literal text so a leading `-` is never parsed as a flag.
+            // Pass `-s <block_id>` for session scoping and `--` before the literal text
+            // so a leading `-` is never parsed as a flag.
             let send_literal = run_rex_with_timeout(
                 &rex_bin,
                 server,
-                &["send", "-b", block_id, "--", &safe_prompt],
+                &["send", "-s", block_id, "-b", block_id, "--", &safe_prompt],
                 rex_timeout,
             )
             .await;
@@ -1112,7 +1190,7 @@ impl WakeTransport for RexBlockTransport {
                     run_rex_with_timeout(
                         &rex_bin,
                         server,
-                        &["send-key", "-b", block_id, "enter"],
+                        &["send-key", "-s", block_id, "-b", block_id, "enter"],
                         rex_timeout,
                     )
                     .await
@@ -1169,7 +1247,9 @@ impl WakeTransport for RexBlockTransport {
                 if let Ok(after) = run_rex_with_timeout(
                     &rex_bin,
                     server,
-                    &["capture", "-b", block_id, "--trim", "--unwrap"],
+                    &[
+                        "capture", "-s", block_id, "-b", block_id, "--trim", "--unwrap",
+                    ],
                     rex_timeout,
                 )
                 .await
@@ -1181,7 +1261,7 @@ impl WakeTransport for RexBlockTransport {
                         let _ = run_rex_with_timeout(
                             &rex_bin,
                             server,
-                            &["send-key", "-b", block_id, "enter"],
+                            &["send-key", "-s", block_id, "-b", block_id, "enter"],
                             rex_timeout,
                         )
                         .await;
@@ -1272,7 +1352,12 @@ impl WakeTransport for RexBlockTransport {
         }
 
         let mut args = prefix_args;
-        args.extend(["focus".to_string(), target.block_id.clone()]);
+        args.extend([
+            "focus".to_string(),
+            "-s".to_string(),
+            target.block_id.clone(),
+            target.block_id.clone(),
+        ]);
         WatchTarget::ExternalCommand {
             cmd: rex_bin,
             args,
@@ -1364,5 +1449,39 @@ mod tests {
             ..RexProgramStatusRecord::default()
         };
         assert!(find_busy_program_status(&[stale_busy], Some(&proc_info)).is_none());
+    }
+
+    #[test]
+    fn deserializes_real_rex_client_and_session_envelopes() {
+        let clients: RexClientListEnvelope = serde_json::from_value(json!({
+            "clients": [
+                {
+                    "client_id": "client:01a2ab61-0b7d-7831-9831-ee1d1649919b",
+                    "connection_state": "connected",
+                    "info": { "kind": "app", "name": "Rex" }
+                }
+            ]
+        }))
+        .unwrap();
+        assert_eq!(clients.clients.len(), 1);
+        assert_eq!(
+            clients.clients[0].client_id,
+            "client:01a2ab61-0b7d-7831-9831-ee1d1649919b"
+        );
+
+        let sessions: RexSessionListEnvelope = serde_json::from_value(json!({
+            "sessions": [
+                {
+                    "session_id": "session:01a244ae-8412-7274-b409-10b4979e6dbd",
+                    "label": "orbit-tui"
+                }
+            ]
+        }))
+        .unwrap();
+        assert_eq!(sessions.sessions.len(), 1);
+        assert_eq!(
+            sessions.sessions[0].session_id,
+            "session:01a244ae-8412-7274-b409-10b4979e6dbd"
+        );
     }
 }
