@@ -8,6 +8,10 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand, ValueEnum};
+use orbit_actions::{
+    AnswerCardAction, ClaimAction, DecideAction, HandoffAction, ModeAction, ReleaseAction,
+    WakeOutcome, WakeTriggerPolicy,
+};
 use orbit_core::bundle::{EMBEDDED_SKILLS, SUPPORTED_HARNESSES, skills_for_profile};
 use orbit_core::install::{
     InitRepoReport, InitRepoRequest, InstallGlobalReport, InstallGlobalRequest, OrbitGlobalPaths,
@@ -19,8 +23,7 @@ use orbit_core::install::{
     uninstall_global, uninstall_repo, update_global, verify_sha256sums,
 };
 use orbit_core::storage::{
-    AcquireClaimRequest, AnswerCardRequest, CreateTaskRequest, DecisionV5Request, HandoffV5Request,
-    JsonlDirStorage, OpenCardRequest, OpenMode, ReleaseClaimRequest, SetStateV5Request, Storage,
+    CreateTaskRequest, JsonlDirStorage, OpenCardRequest, OpenMode, SetStateV5Request, Storage,
     UpsertSliceRequest,
 };
 use orbit_core::v4::{
@@ -36,18 +39,13 @@ use orbit_core::v5::acp_events::{
     coalesce_acp_events, discover_role_runs, read_acp_events_incremental,
 };
 use orbit_core::v5::migrate::{MigrationOptions, migrate_v4_to_v5};
-use orbit_core::v5::now_board_timestamp;
-use orbit_core::v5::policy::{
-    WakeDecision, evaluate_wake_policy, is_root_trusted, load_trust_registry, trust_root,
-    untrust_root,
-};
+use orbit_core::v5::policy::{is_root_trusted, load_trust_registry, trust_root, untrust_root};
 use orbit_core::v5::schema::{
     AcpPermissionPolicy, CardOption, CardStatus, DecisionCardKind, DepEdge, DepKind, ExecutionMode,
-    InboxMessage, SliceOutcome, TaskMode, WorkState,
+    SliceOutcome, TaskMode, WorkState,
 };
 use orbit_core::v5::sessions::{
-    BindRoleRequest, TransportKind, UnbindRoleRequest, bind_role, increment_task_hop_count,
-    list_sessions, set_task_acp_permission_policy, set_task_execution_policy, unbind_role,
+    BindRoleRequest, TransportKind, UnbindRoleRequest, bind_role, list_sessions, unbind_role,
 };
 use orbit_core::{OrbitError, guide, resolve_root};
 use serde_json::{Value, json};
@@ -1867,144 +1865,75 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
             let root = resolve_root(cli.root.as_deref(), None)?;
             let text = read_text_flag(msg, msg_file, "--msg")?;
             if is_v5_task(&root, &task) {
-                let mut rw = JsonlDirStorage::open(&root, OpenMode::ReadWrite)?
-                    .with_lock_timeout(lock_timeout);
                 let parsed_state = match state {
                     Some(s) => Some(WorkState::parse_str(&s)?),
                     None => None,
                 };
-                let (updated, event) = rw.apply_handoff(HandoffV5Request {
-                    task_id: task.clone(),
-                    actor: by.clone(),
-                    msg: text.clone(),
-                    expected_revision: expected,
-                    state: parsed_state,
-                    stage,
-                    next: next.clone(),
-                    blocked_by: blocker,
-                    evidence: Vec::new(),
-                    op_id: op_id.clone(),
-                    inbox_target_role: inbox_role,
-                })?;
-                let mut cur = updated;
-                for d in decisions {
-                    let (st, _) = rw.apply_decision(DecisionV5Request {
+                let wake_policy = if no_wake {
+                    WakeTriggerPolicy::NoWake
+                } else if wake {
+                    WakeTriggerPolicy::ForceWake
+                } else {
+                    WakeTriggerPolicy::AutoAlwaysOn
+                };
+                let outcome = orbit_actions::handoff(
+                    &root,
+                    HandoffAction {
                         task_id: task.clone(),
                         actor: by.clone(),
-                        msg: d,
-                        expected_revision: Some(cur.board_revision.clone()),
-                        kind: Some("decision".to_string()),
-                        evidence: Vec::new(),
-                        op_id: None,
-                    })?;
-                    cur = st;
-                }
-
+                        msg: text.clone(),
+                        expected_revision: expected,
+                        state: parsed_state,
+                        stage,
+                        next: next.clone(),
+                        blocked_by: blocker,
+                        decisions,
+                        op_id,
+                        inbox_target_role: inbox_role,
+                        wake_policy,
+                        next_role,
+                        trust_file: None,
+                    },
+                    lock_timeout,
+                )?;
+                let cur = outcome.state;
                 let mut payload = json!({
                     "task": cur.task_id,
                     "kind": "handoff",
-                    "event_id": event.id,
+                    "event_id": outcome.event.id,
                     "revision": cur.board_revision,
                     "state": cur.state.as_str(),
                     "stage": cur.stage,
                     "next": cur.next,
                 });
 
-                let inferred_role = next_role
-                    .clone()
-                    .or_else(|| infer_role_from_next(&cur.next));
-                let caller_role = infer_role_from_next(&by);
-                let auto_wake_target = if !wake
-                    && !no_wake
-                    && cur.execution_mode == ExecutionMode::AlwaysOn
-                    && matches!(cur.state, WorkState::Ready | WorkState::Review)
-                {
-                    inferred_role
-                        .clone()
-                        .filter(|target| caller_role.as_deref() != Some(target.as_str()))
-                } else {
-                    None
-                };
-
-                if no_wake {
-                    payload["wake_status"] = json!("skipped_no_wake");
-                } else if wake || auto_wake_target.is_some() {
-                    let target_role = if wake {
-                        inferred_role.ok_or_else(|| {
-                            OrbitError::invalid(
-                                "cannot infer target role for --wake; pass --next-role",
-                            )
-                        })?
-                    } else {
-                        auto_wake_target.expect("checked is_some")
-                    };
-                    let trusted = is_root_trusted(&root, None)?;
-                    match evaluate_wake_policy(&cur, &target_role, trusted) {
-                        WakeDecision::SkipManual => {
-                            payload["wake_status"] = json!("skipped_manual");
-                        }
-                        WakeDecision::Enqueue { target_role, seat } => {
-                            let wake_msg = InboxMessage {
-                                id: format!("wake_{}", event.id),
-                                ts: now_board_timestamp(),
-                                task_id: cur.task_id.clone(),
-                                slice_id: None,
-                                from_actor: by.clone(),
-                                target_role: target_role.clone(),
-                                kind: "wake".to_string(),
-                                summary: text,
-                                board_revision: cur.board_revision.clone(),
-                                op_id,
-                            };
-                            rw.append_inbox(&target_role, wake_msg)?;
-                            cur = increment_task_hop_count(&root, &cur.task_id, lock_timeout)?;
-                            payload["revision"] = json!(cur.board_revision);
-                            payload["hop_count"] = json!(cur.hop_count);
-                            payload["wake_status"] = json!("enqueued");
-                            payload["wake_target_role"] = json!(target_role);
-                            payload["wake_session"] = json!(seat.session_id);
-                        }
-                        WakeDecision::HumanGateCard {
-                            reason_code,
-                            title,
-                            prompt,
-                            block_task,
-                        } => {
-                            if block_task {
-                                let (blocked_state, _) = rw.set_state(SetStateV5Request {
-                                    task_id: cur.task_id.clone(),
-                                    actor: by.clone(),
-                                    state: WorkState::Blocked,
-                                    expected_revision: Some(cur.board_revision.clone()),
-                                    next: Some(format!("human — resolve {reason_code}")),
-                                    blocked_by: Some(format!("wake:{reason_code}: {title}")),
-                                    msg: Some(format!("wake paused: {reason_code}")),
-                                    op_id: None,
-                                })?;
-                                cur = blocked_state;
-                            }
-                            let (card_state, card) = rw.open_card(OpenCardRequest {
-                                task_id: cur.task_id.clone(),
-                                actor: by,
-                                slice_id: None,
-                                title,
-                                prompt,
-                                context_refs: vec![format!("wake:{reason_code}")],
-                                kind: DecisionCardKind::Confirm {
-                                    default: Some(false),
-                                    confirm_label: Some("Approve".to_string()),
-                                    cancel_label: Some("Keep paused".to_string()),
-                                },
-                                timeout_at: None,
-                                op_id: None,
-                            })?;
-                            cur = card_state;
-                            payload["revision"] = json!(cur.board_revision);
-                            payload["state"] = json!(cur.state.as_str());
-                            payload["wake_status"] = json!("human_gate_card");
-                            payload["wake_reason"] = json!(reason_code);
-                            payload["card_id"] = json!(card.id);
-                        }
+                match outcome.wake {
+                    WakeOutcome::NotEvaluated => {}
+                    WakeOutcome::SkippedNoWake => {
+                        payload["wake_status"] = json!("skipped_no_wake");
+                    }
+                    WakeOutcome::SkippedManual => {
+                        payload["wake_status"] = json!("skipped_manual");
+                    }
+                    WakeOutcome::Enqueued {
+                        target_role,
+                        session_id,
+                        hop_count,
+                        ..
+                    } => {
+                        payload["hop_count"] = json!(hop_count);
+                        payload["wake_status"] = json!("enqueued");
+                        payload["wake_target_role"] = json!(target_role);
+                        payload["wake_session"] = json!(session_id);
+                    }
+                    WakeOutcome::HumanGateCard {
+                        reason_code,
+                        card_id,
+                        ..
+                    } => {
+                        payload["wake_status"] = json!("human_gate_card");
+                        payload["wake_reason"] = json!(reason_code);
+                        payload["card_id"] = json!(card_id);
                     }
                 }
 
@@ -2040,22 +1969,23 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
             let root = resolve_root(cli.root.as_deref(), None)?;
             let text = read_text_flag(msg, msg_file, "--msg")?;
             if is_v5_task(&root, &task) {
-                let mut rw = JsonlDirStorage::open(&root, OpenMode::ReadWrite)?
-                    .with_lock_timeout(lock_timeout);
-                let (updated, event) = rw.apply_decision(DecisionV5Request {
-                    task_id: task,
-                    actor: by,
-                    msg: text,
-                    expected_revision: expected,
-                    kind,
-                    evidence: Vec::new(),
-                    op_id,
-                })?;
+                let outcome = orbit_actions::decide(
+                    &root,
+                    DecideAction {
+                        task_id: task,
+                        actor: by,
+                        msg: text,
+                        expected_revision: expected,
+                        kind,
+                        op_id,
+                    },
+                    lock_timeout,
+                )?;
                 print_json(&json!({
-                    "task": updated.task_id,
+                    "task": outcome.state.task_id,
                     "kind": "decision",
-                    "event_id": event.id,
-                    "revision": updated.board_revision,
+                    "event_id": outcome.event.id,
+                    "revision": outcome.state.board_revision,
                 }))?;
             } else {
                 let bridge = CoordBridge::new(root, lock_timeout);
@@ -2115,18 +2045,20 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
             ttl,
         } => {
             let root = resolve_root(cli.root.as_deref(), None)?;
-            let mut rw =
-                JsonlDirStorage::open(&root, OpenMode::ReadWrite)?.with_lock_timeout(lock_timeout);
-            let record = rw.acquire_claim(AcquireClaimRequest {
-                task_id: task,
-                slice_id: slice,
-                session,
-                resources,
-                job,
-                pid,
-                host,
-                ttl_seconds: ttl,
-            })?;
+            let record = orbit_actions::claim(
+                &root,
+                ClaimAction {
+                    task_id: task,
+                    slice_id: slice,
+                    session,
+                    resources,
+                    job,
+                    pid,
+                    host,
+                    ttl_seconds: ttl,
+                },
+                lock_timeout,
+            )?;
             print_json(&record)?;
             Ok(0)
         }
@@ -2138,13 +2070,15 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
         } => {
             let root = resolve_root(cli.root.as_deref(), None)?;
             if is_v5_repo(&root) {
-                let mut rw = JsonlDirStorage::open(&root, OpenMode::ReadWrite)?
-                    .with_lock_timeout(lock_timeout);
-                let released = rw.release_claim(ReleaseClaimRequest {
-                    claim_id: claim,
-                    session,
-                    force,
-                })?;
+                let released = orbit_actions::release(
+                    &root,
+                    ReleaseAction {
+                        claim_id: claim,
+                        session,
+                        force,
+                    },
+                    lock_timeout,
+                )?;
                 print_json(&released)?;
             } else {
                 let bridge = CoordBridge::new(root, lock_timeout);
@@ -2419,18 +2353,20 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                         Ok(v) => v,
                         Err(_) => Value::String(value),
                     };
-                    let mut rw = JsonlDirStorage::open(&root, OpenMode::ReadWrite)?
-                        .with_lock_timeout(lock_timeout);
-                    let (_st, answered) = rw.answer_card(AnswerCardRequest {
-                        task_id: task,
-                        card_id: card,
-                        actor: by,
-                        status: parsed_status,
-                        value: parsed_val,
-                        note,
-                        op_id,
-                    })?;
-                    print_json(&answered)?;
+                    let outcome = orbit_actions::answer_card(
+                        &root,
+                        AnswerCardAction {
+                            task_id: task,
+                            card_id: card,
+                            actor: by,
+                            status: parsed_status,
+                            value: parsed_val,
+                            note,
+                            op_id,
+                        },
+                        lock_timeout,
+                    )?;
+                    print_json(&outcome.card)?;
                 }
             }
             Ok(0)
@@ -2577,7 +2513,7 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
             } else {
                 harness
             };
-            let record = bind_role(
+            let record = orbit_actions::bind_seat(
                 &root,
                 BindRoleRequest {
                     task_id: task,
@@ -2611,7 +2547,7 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
             force,
         } => {
             let root = resolve_root(cli.root.as_deref(), None)?;
-            let removed = unbind_role(
+            let removed = orbit_actions::unbind_seat(
                 &root,
                 UnbindRoleRequest {
                     task_id: task,
@@ -2660,41 +2596,29 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
             format,
         } => {
             let root = resolve_root(cli.root.as_deref(), None)?;
-            if execution.is_none() && acp_permissions.is_none() {
-                return Err(OrbitError::invalid(
-                    "orbit mode requires --execution and/or --acp-permissions",
-                ));
-            }
-            let mut updated_opt = None;
-            if let Some(exec_raw) = execution {
-                let mode = ExecutionMode::parse_str(&exec_raw)?;
-                updated_opt = Some(set_task_execution_policy(
-                    &root,
-                    &task,
-                    &by,
-                    mode,
+            let execution_mode = match execution {
+                Some(raw) => Some(ExecutionMode::parse_str(&raw)?),
+                None => None,
+            };
+            let acp_permission_policy = match acp_permissions {
+                Some(raw) => Some(AcpPermissionPolicy::parse_str(&raw)?),
+                None => None,
+            };
+            let updated = orbit_actions::toggle_mode(
+                &root,
+                ModeAction {
+                    task_id: task.clone(),
+                    actor: by,
+                    execution_mode,
+                    acp_permission_policy,
                     max_hops,
                     restart_limit,
                     confirm_wake,
                     reset_hops,
-                    None,
-                    lock_timeout,
-                )?);
-            }
-            if let Some(policy_raw) = acp_permissions {
-                let policy = AcpPermissionPolicy::parse_str(&policy_raw)?;
-                updated_opt = Some(set_task_acp_permission_policy(
-                    &root,
-                    &task,
-                    &by,
-                    policy,
-                    lock_timeout,
-                )?);
-            }
-            let updated = match updated_opt {
-                Some(u) => u,
-                None => JsonlDirStorage::open(&root, OpenMode::ReadOnly)?.get_task(&task)?,
-            };
+                    trust_file: None,
+                },
+                lock_timeout,
+            )?;
             let mut warnings: Vec<String> = Vec::new();
             if updated.execution_mode == ExecutionMode::AlwaysOn {
                 #[cfg(feature = "daemon")]
@@ -5082,19 +5006,6 @@ fn handle_index_command(_root: &std::path::Path, _action: IndexCommands) -> Resu
     Err(OrbitError::invalid(
         "orbit-cli was compiled without the `index` feature; rebuild with `--features index`",
     ))
-}
-
-fn infer_role_from_next(next: &str) -> Option<String> {
-    let first = next.split_whitespace().next()?.to_ascii_lowercase();
-    let prefix = first
-        .split(['/', ':', '—'])
-        .next()
-        .unwrap_or(&first)
-        .trim_matches(|c: char| !c.is_ascii_alphanumeric());
-    match prefix {
-        "planner" | "executor" | "reviewer" | "solo" => Some(prefix.to_string()),
-        _ => None,
-    }
 }
 
 fn main() -> ExitCode {

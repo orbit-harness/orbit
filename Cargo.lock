@@ -962,11 +962,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
+name = "orbit-actions"
+version = "0.3.3"
+dependencies = [
+ "orbit-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "orbit-cli"
 version = "0.3.3"
 dependencies = [
  "chrono",
  "clap",
+ "orbit-actions",
  "orbit-core",
  "orbit-index",
  "orbit-tui",
@@ -1006,6 +1016,7 @@ dependencies = [
  "base64 0.22.1",
  "ignore",
  "nucleo-matcher",
+ "orbit-actions",
  "orbit-core",
  "pulldown-cmark",
  "ratatui",
@@ -1020,6 +1031,7 @@ dependencies = [
 name = "orbitd"
 version = "0.3.3"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
  "orbit-core",
  "portable-pty",

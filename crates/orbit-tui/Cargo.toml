@@ -11,6 +11,7 @@ repository.workspace = true
 base64.workspace = true
 ignore.workspace = true
 nucleo-matcher.workspace = true
+orbit-actions = { path = "../orbit-actions" }
 orbit-core = { path = "../orbit-core" }
 pulldown-cmark.workspace = true
 ratatui.workspace = true

@@ -34,6 +34,7 @@ pkg-fmt = "zip"
 [dependencies]
 chrono.workspace = true
 clap.workspace = true
+orbit-actions = { path = "../orbit-actions" }
 orbit-core = { path = "../orbit-core" }
 orbit-index = { path = "../orbit-index", optional = true }
 orbit-tui = { path = "../orbit-tui", optional = true }

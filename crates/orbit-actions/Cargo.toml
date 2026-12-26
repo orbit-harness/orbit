@@ -1,0 +1,13 @@
+[package]
+name = "orbit-actions"
+description = "Shared synchronous Orbit task mutations and always-on wake policy evaluation for CLI, TUI, and desktop clients"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+orbit-core = { path = "../orbit-core" }
+serde.workspace = true
+serde_json.workspace = true

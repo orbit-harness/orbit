@@ -13,27 +13,25 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use orbit_actions::{
+    AnswerCardAction as SharedAnswerCardAction, DecideAction, HandoffAction, ModeAction,
+    ReleaseAction, WakeRoleAction as SharedWakeRoleAction, WakeRoleOutcome, WakeTriggerPolicy,
+};
 use orbit_core::OrbitError;
 use orbit_core::model::GlobalStatus;
 use orbit_core::root::STATE_DIR;
-use orbit_core::storage::{
-    AnswerCardRequest, DecisionV5Request, HandoffV5Request, JsonlDirStorage, OpenCardRequest,
-    OpenMode, ReleaseClaimRequest, Storage,
-};
+use orbit_core::storage::{JsonlDirStorage, OpenMode, Storage};
 use orbit_core::v4::reader::{is_valid_session, is_valid_task_id, sha256_hex};
 use orbit_core::v4::{
     CoordBridge, DecideRequest, HandoffRequest, ReleaseRequest, read_global_status,
 };
+use orbit_core::v5::evaluate_pid_liveness;
 use orbit_core::v5::policy::is_root_trusted;
 use orbit_core::v5::schema::{
-    CardStatus, DecisionCardKind, ExecutionMode, InboxMessage, LivenessState, TaskStateV5,
-    V5_CLAIMS_REL, V5_SESSIONS_REL, V5_STATE_FILE, WorkState,
+    CardStatus, ExecutionMode, InboxMessage, LivenessState, TaskStateV5, V5_CLAIMS_REL,
+    V5_SESSIONS_REL, V5_STATE_FILE, WorkState,
 };
-use orbit_core::v5::sessions::{
-    SessionRecord, UnbindRoleRequest, increment_task_hop_count, list_sessions,
-    set_task_execution_policy, unbind_role,
-};
-use orbit_core::v5::{evaluate_pid_liveness, now_board_timestamp};
+use orbit_core::v5::sessions::{SessionRecord, UnbindRoleRequest, list_sessions};
 use serde_json::Value;
 
 use crate::app::MutationOutcome;
@@ -888,37 +886,32 @@ fn normalize_v5_actor(by: &str) -> String {
 pub fn execute_handoff(root: &Path, req: &HandoffRequest) -> MutationOutcome {
     if is_v5_task(root, &req.task) {
         let res = (|| -> Result<(), OrbitError> {
-            let mut rw = JsonlDirStorage::open(root, OpenMode::ReadWrite)?.with_lock_timeout(2.0);
             let parsed_state = match req.state.as_deref() {
                 Some(s) => Some(WorkState::parse_str(s)?),
                 None => None,
             };
             let actor = normalize_v5_actor(&req.by);
-            let (mut cur, _) = rw.apply_handoff(HandoffV5Request {
-                task_id: req.task.clone(),
-                actor: actor.clone(),
-                msg: req.msg.clone(),
-                expected_revision: req.expected.clone(),
-                state: parsed_state,
-                stage: req.stage.clone(),
-                next: req.next.clone(),
-                blocked_by: req.blocker.clone(),
-                evidence: Vec::new(),
-                op_id: req.op_id.clone(),
-                inbox_target_role: None,
-            })?;
-            for dec in &req.decisions {
-                let (next_state, _) = rw.apply_decision(DecisionV5Request {
+            let _ = orbit_actions::handoff(
+                root,
+                HandoffAction {
                     task_id: req.task.clone(),
-                    actor: actor.clone(),
-                    msg: dec.clone(),
-                    expected_revision: Some(cur.board_revision.clone()),
-                    kind: Some("decision".to_string()),
-                    evidence: Vec::new(),
-                    op_id: None,
-                })?;
-                cur = next_state;
-            }
+                    actor,
+                    msg: req.msg.clone(),
+                    expected_revision: req.expected.clone(),
+                    state: parsed_state,
+                    stage: req.stage.clone(),
+                    next: req.next.clone(),
+                    blocked_by: req.blocker.clone(),
+                    decisions: req.decisions.clone(),
+                    op_id: req.op_id.clone(),
+                    inbox_target_role: None,
+                    // RFC 0003 guarantee: TUI Save records the handoff only (no unintended wake).
+                    wake_policy: WakeTriggerPolicy::NoWake,
+                    next_role: None,
+                    trust_file: None,
+                },
+                2.0,
+            )?;
             Ok(())
         })();
         return match res {
@@ -956,22 +949,20 @@ pub fn execute_handoff(root: &Path, req: &HandoffRequest) -> MutationOutcome {
 
 pub fn execute_decide(root: &Path, req: &DecideRequest) -> MutationOutcome {
     if is_v5_task(root, &req.task) {
-        let res = (|| -> Result<(), OrbitError> {
-            let mut rw = JsonlDirStorage::open(root, OpenMode::ReadWrite)?.with_lock_timeout(2.0);
-            let actor = normalize_v5_actor(&req.by);
-            let _ = rw.apply_decision(DecisionV5Request {
+        let actor = normalize_v5_actor(&req.by);
+        return match orbit_actions::decide(
+            root,
+            DecideAction {
                 task_id: req.task.clone(),
                 actor,
                 msg: req.msg.clone(),
                 expected_revision: req.expected.clone(),
                 kind: req.kind.clone(),
-                evidence: Vec::new(),
                 op_id: req.op_id.clone(),
-            })?;
-            Ok(())
-        })();
-        return match res {
-            Ok(()) => MutationOutcome {
+            },
+            2.0,
+        ) {
+            Ok(_) => MutationOutcome {
                 ok: true,
                 exit_code: 0,
                 label: "decide".into(),
@@ -1005,17 +996,16 @@ pub fn execute_decide(root: &Path, req: &DecideRequest) -> MutationOutcome {
 
 pub fn execute_release(root: &Path, req: &ReleaseRequest) -> MutationOutcome {
     if is_v5_repo(root) {
-        let res = (|| -> Result<(), OrbitError> {
-            let mut rw = JsonlDirStorage::open(root, OpenMode::ReadWrite)?.with_lock_timeout(2.0);
-            let _ = rw.release_claim(ReleaseClaimRequest {
+        return match orbit_actions::release(
+            root,
+            ReleaseAction {
                 claim_id: req.claim.clone(),
                 session: req.session.clone(),
                 force: false,
-            })?;
-            Ok(())
-        })();
-        return match res {
-            Ok(()) => MutationOutcome {
+            },
+            2.0,
+        ) {
+            Ok(_) => MutationOutcome {
                 ok: true,
                 exit_code: 0,
                 label: "release".into(),
@@ -1048,10 +1038,10 @@ pub fn execute_release(root: &Path, req: &ReleaseRequest) -> MutationOutcome {
 }
 
 pub fn execute_answer_card(root: &Path, req: &CardAnswerAction) -> MutationOutcome {
-    let res = (|| -> Result<(), OrbitError> {
-        let mut rw = JsonlDirStorage::open(root, OpenMode::ReadWrite)?.with_lock_timeout(2.0);
-        let actor = normalize_v5_actor(&req.actor);
-        let _ = rw.answer_card(AnswerCardRequest {
+    let actor = normalize_v5_actor(&req.actor);
+    match orbit_actions::answer_card(
+        root,
+        SharedAnswerCardAction {
             task_id: req.task_id.clone(),
             card_id: req.card_id.clone(),
             actor,
@@ -1059,11 +1049,10 @@ pub fn execute_answer_card(root: &Path, req: &CardAnswerAction) -> MutationOutco
             value: req.value.clone(),
             note: req.note.clone(),
             op_id: None,
-        })?;
-        Ok(())
-    })();
-    match res {
-        Ok(()) => MutationOutcome {
+        },
+        2.0,
+    ) {
+        Ok(_) => MutationOutcome {
             ok: true,
             exit_code: 0,
             label: "card".into(),
@@ -1079,16 +1068,19 @@ pub fn execute_answer_card(root: &Path, req: &CardAnswerAction) -> MutationOutco
 }
 
 pub fn execute_toggle_mode(root: &Path, req: &ToggleModeAction) -> MutationOutcome {
-    match set_task_execution_policy(
+    match orbit_actions::toggle_mode(
         root,
-        &req.task_id,
-        "solo/orbit-tui",
-        req.target_mode,
-        None,
-        None,
-        None,
-        false,
-        None,
+        ModeAction {
+            task_id: req.task_id.clone(),
+            actor: "solo/orbit-tui".to_string(),
+            execution_mode: Some(req.target_mode),
+            acp_permission_policy: None,
+            max_hops: None,
+            restart_limit: None,
+            confirm_wake: None,
+            reset_hops: false,
+            trust_file: None,
+        },
         2.0,
     ) {
         Ok(state) => MutationOutcome {
@@ -1111,117 +1103,41 @@ pub fn execute_toggle_mode(root: &Path, req: &ToggleModeAction) -> MutationOutco
 }
 
 pub fn execute_wake_role(root: &Path, req: &WakeRoleAction) -> MutationOutcome {
-    let res = (|| -> Result<String, OrbitError> {
-        let ro = JsonlDirStorage::open(root, OpenMode::ReadOnly)?;
-        let task = ro.get_task(&req.task_id)?;
-        let sessions = list_sessions(root, Some(&req.task_id))?;
-        let seat = sessions.into_iter().find(|s| s.role == req.role);
-        let trusted = is_root_trusted(root, None).unwrap_or(false);
-
-        let fail_reason = if !trusted {
-            Some((
-                "untrusted_project",
-                "Project root is not trusted; run `orbit trust add` before waking roles"
-                    .to_string(),
-            ))
-        } else if task.execution_mode != ExecutionMode::AlwaysOn {
-            Some((
-                "manual_mode",
-                "Task is in manual mode; press M to enable always-on first".to_string(),
-            ))
-        } else if task.hop_count >= task.max_hops {
-            Some((
-                "max_hops_exceeded",
-                format!(
-                    "Task reached max_hops ({}/{}); reset hops before waking",
-                    task.hop_count, task.max_hops
-                ),
-            ))
-        } else {
-            match seat.as_ref() {
-                None => Some((
-                    "role_unbound",
-                    format!(
-                        "Role '{}' is unbound on task '{}'; run `/bind-task` (Orbit never spawns agents)",
-                        req.role, req.task_id
-                    ),
-                )),
-                Some(s) if s.liveness == LivenessState::Exited => Some((
-                    "seat_offline",
-                    format!(
-                        "Seat '{}' for role '{}' has exited; rebind via `/bind-task` or `orbit bind --replace`",
-                        s.session_id, req.role
-                    ),
-                )),
-                Some(s) if s.liveness == LivenessState::Unverifiable => Some((
-                    "seat_unverifiable",
-                    format!(
-                        "Seat '{}' for role '{}' has unverifiable liveness",
-                        s.session_id, req.role
-                    ),
-                )),
-                Some(_) => None,
-            }
-        };
-
-        let mut rw = JsonlDirStorage::open(root, OpenMode::ReadWrite)?.with_lock_timeout(2.0);
-        if let Some((reason, detail)) = fail_reason {
-            let (_st, card) = rw.open_card(OpenCardRequest {
-                task_id: req.task_id.clone(),
-                actor: "solo/orbit-tui".to_string(),
-                slice_id: None,
-                title: format!("Wake gate ({reason}) for role '{}'", req.role),
-                prompt: detail.clone(),
-                context_refs: vec![format!("wake:{reason}")],
-                kind: DecisionCardKind::Confirm {
-                    default: Some(false),
-                    confirm_label: Some("Acknowledge".to_string()),
-                    cancel_label: Some("Cancel".to_string()),
-                },
-                timeout_at: None,
-                op_id: None,
-            })?;
-            return Ok(format!(
-                "Wake blocked ({reason}) -> opened card {}: {detail}",
-                card.id
-            ));
-        }
-
-        let seat = seat.expect("live seat verified above");
-        let ts = now_board_timestamp();
-        let ticket_seed = format!(
-            "{}:{}:{}:{}",
-            req.task_id, req.role, task.board_revision, req.summary
-        );
-        let ticket_id = format!("wake_tui_{}", &sha256_hex(ticket_seed.as_bytes())[..12]);
-        rw.append_inbox(
-            &req.role,
-            InboxMessage {
-                id: ticket_id.clone(),
-                ts,
-                task_id: req.task_id.clone(),
-                slice_id: None,
-                from_actor: "solo/orbit-tui".to_string(),
-                target_role: req.role.clone(),
-                kind: "wake".to_string(),
-                summary: req.summary.clone(),
-                board_revision: task.board_revision,
-                op_id: None,
-            },
-        )?;
-        let updated = increment_task_hop_count(root, &req.task_id, 2.0)?;
-        Ok(format!(
-            "Enqueued wake {} for {} ({}) [hops={}/{}]",
-            ticket_id, seat.session_id, req.role, updated.hop_count, updated.max_hops
-        ))
-    })();
-
-    match res {
-        Ok(msg) => MutationOutcome {
+    match orbit_actions::wake_role(
+        root,
+        SharedWakeRoleAction {
+            task_id: req.task_id.clone(),
+            actor: "solo/orbit-tui".to_string(),
+            target_role: req.role.clone(),
+            summary: req.summary.clone(),
+            ticket_prefix: Some("wake_tui_".to_string()),
+            trust_file: None,
+        },
+        2.0,
+    ) {
+        Ok(WakeRoleOutcome::Enqueued {
+            ticket_id,
+            target_role,
+            session_id,
+            hop_count,
+            max_hops,
+        }) => MutationOutcome {
             ok: true,
             exit_code: 0,
             label: "wake".into(),
-            message: msg,
+            message: format!(
+                "Enqueued wake {ticket_id} for {session_id} ({target_role}) [hops={hop_count}/{max_hops}]"
+            ),
+        },
+        Ok(WakeRoleOutcome::HumanGateCard {
+            reason_code,
+            card_id,
+            detail,
+        }) => MutationOutcome {
+            ok: true,
+            exit_code: 0,
+            label: "wake".into(),
+            message: format!("Wake blocked ({reason_code}) -> opened card {card_id}: {detail}"),
         },
         Err(e) => MutationOutcome {
             ok: false,
@@ -1233,7 +1149,7 @@ pub fn execute_wake_role(root: &Path, req: &WakeRoleAction) -> MutationOutcome {
 }
 
 pub fn execute_unbind_seat(root: &Path, req: &UnbindSeatAction) -> MutationOutcome {
-    match unbind_role(
+    match orbit_actions::unbind_seat(
         root,
         UnbindRoleRequest {
             task_id: req.task_id.clone(),

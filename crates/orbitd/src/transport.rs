@@ -5,12 +5,16 @@
 //! - Tier 2B: `OrbitPtyTransport` + `PtySession` (`portable-pty` strictly in `orbitd`)
 //! - Tier 3:  `ColdResumeTransport` (bounded by `restart_limit`) & `ExternalCardTransport`
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+use base64::Engine as _;
+use base64::engine::general_purpose::{STANDARD as BASE64_STANDARD, STANDARD_NO_PAD};
 
 use orbit_core::OrbitError;
 use orbit_core::install::resolve_acp_profile;
@@ -40,6 +44,70 @@ use crate::acp_client::{
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
+pub const OSC_7501_MAX_SEQ_BYTES: usize = 4096;
+pub const OSC_7501_MAX_RECORDS: usize = 256;
+pub const OSC_7501_CAPABILITY_REPLY: &str =
+    "\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\x1b\\";
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Osc7501State {
+    Idle,
+    Working,
+    Done,
+    Blocked,
+    Error,
+    Clear,
+}
+
+impl Osc7501State {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "idle" => Some(Self::Idle),
+            "working" => Some(Self::Working),
+            "done" => Some(Self::Done),
+            "blocked" => Some(Self::Blocked),
+            "error" => Some(Self::Error),
+            "clear" => Some(Self::Clear),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Osc7501BlockedKind {
+    Permission,
+    Question,
+    Auth,
+}
+
+impl Osc7501BlockedKind {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "permission" => Some(Self::Permission),
+            "question" => Some(Self::Question),
+            "auth" => Some(Self::Auth),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Osc7501Record {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<Osc7501State>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<Osc7501BlockedKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub msg: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct OscPromptState {
     pub ready: bool,
@@ -47,13 +115,211 @@ pub struct OscPromptState {
     pub draft_non_empty: bool,
     pub last_osc_code: Option<u16>,
     pub raw_markers: Vec<String>,
+    #[serde(default)]
+    pub capability_query_seen: bool,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub records: BTreeMap<String, Osc7501Record>,
 }
 
-/// Parse `OSC 7501` and `OSC 7577` terminal prompt/draft telemetry markers from a byte/text stream.
+impl OscPromptState {
+    /// Returns true if any active OSC 7501 rev 0.4 record reports `working` or `blocked`,
+    /// or a legacy/OSC 7577 signal explicitly marked the prompt busy.
+    pub fn is_busy_or_blocked(&self) -> bool {
+        let rev04_busy = self.records.values().any(|rec| {
+            matches!(
+                rec.state,
+                Some(Osc7501State::Working | Osc7501State::Blocked)
+            )
+        });
+        rev04_busy || (self.saw_ready_signal && !self.ready)
+    }
+
+    /// Return the highest-priority active OSC 7501 rev 0.4 record (`blocked > working > error > done > idle`).
+    pub fn primary_status(&self) -> Option<&Osc7501Record> {
+        let rank = |s: Option<Osc7501State>| match s {
+            Some(Osc7501State::Blocked) => 5,
+            Some(Osc7501State::Working) => 4,
+            Some(Osc7501State::Error) => 3,
+            Some(Osc7501State::Done) => 2,
+            Some(Osc7501State::Idle) => 1,
+            _ => 0,
+        };
+        self.records
+            .values()
+            .max_by_key(|rec| (rank(rec.state), rec.id.as_str()))
+    }
+
+    /// Mandatory OSC 7501 rev 0.4 capability query response to write back to PTY stdin
+    /// whenever a harness (e.g. Pi 1.1+ or Claude Code 2.1.295+) probes `OSC 7501 ; ? ST`.
+    pub fn capability_reply() -> &'static str {
+        OSC_7501_CAPABILITY_REPLY
+    }
+
+    fn sync_ready_from_records(&mut self) {
+        if self.records.is_empty() {
+            return;
+        }
+        let any_busy = self
+            .records
+            .values()
+            .any(|r| matches!(r.state, Some(Osc7501State::Working | Osc7501State::Blocked)));
+        let any_settled = self.records.values().any(|r| {
+            matches!(
+                r.state,
+                Some(Osc7501State::Idle | Osc7501State::Done | Osc7501State::Error)
+            )
+        });
+        if any_busy {
+            self.saw_ready_signal = true;
+            self.ready = false;
+        } else if any_settled {
+            self.saw_ready_signal = true;
+            self.ready = true;
+        }
+    }
+}
+
+fn decode_osc7501_base64(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > OSC_7501_MAX_SEQ_BYTES {
+        return None;
+    }
+    let bytes = BASE64_STANDARD
+        .decode(trimmed)
+        .or_else(|_| STANDARD_NO_PAD.decode(trimmed))
+        .ok()?;
+    String::from_utf8(bytes).ok()
+}
+
+fn is_osc7501_rev04_payload(rest: &str) -> bool {
+    let trimmed = rest.trim();
+    if trimmed == "?" {
+        return true;
+    }
+    trimmed.split(':').any(|pair| {
+        if let Some((k, _)) = pair.split_once('=') {
+            matches!(
+                k.trim().to_ascii_lowercase().as_str(),
+                "state" | "app" | "id" | "kind" | "msg" | "title"
+            )
+        } else {
+            false
+        }
+    })
+}
+
+fn apply_osc7501_rev04(state: &mut OscPromptState, rest: &str) {
+    let trimmed = rest.trim();
+    if trimmed == "?" {
+        state.capability_query_seen = true;
+        return;
+    }
+
+    let mut parsed_state: Option<Osc7501State> = None;
+    let mut app: Option<String> = None;
+    let mut id: Option<String> = None;
+    let mut kind: Option<Osc7501BlockedKind> = None;
+    let mut msg: Option<String> = None;
+    let mut title: Option<String> = None;
+
+    for part in trimmed.split(':') {
+        let Some((raw_k, raw_v)) = part.split_once('=') else {
+            continue;
+        };
+        let key = raw_k.trim().to_ascii_lowercase();
+        let val = raw_v.trim();
+        match key.as_str() {
+            "state" => {
+                parsed_state = Osc7501State::parse(val);
+            }
+            "app" if !val.is_empty() => {
+                app = Some(val.to_string());
+            }
+            "id" if !val.is_empty() => {
+                id = Some(val.to_string());
+            }
+            "kind" => {
+                kind = Osc7501BlockedKind::parse(val);
+            }
+            "msg" => {
+                msg = decode_osc7501_base64(val);
+            }
+            "title" => {
+                title = decode_osc7501_base64(val);
+            }
+            _ => {}
+        }
+    }
+
+    let Some(st) = parsed_state else {
+        return;
+    };
+
+    if st == Osc7501State::Clear {
+        match (id.as_deref(), app.as_deref()) {
+            (Some(k), _) => {
+                state.records.remove(k);
+            }
+            (None, Some(a)) => {
+                state.records.remove(a);
+                state.records.retain(|_, r| r.app.as_deref() != Some(a));
+            }
+            (None, None) => {
+                state.records.clear();
+            }
+        }
+        if state.records.is_empty() {
+            state.saw_ready_signal = false;
+            state.ready = false;
+        } else {
+            state.sync_ready_from_records();
+        }
+        return;
+    }
+
+    let rec_key = id
+        .clone()
+        .or_else(|| app.clone())
+        .unwrap_or_else(|| "default".to_string());
+
+    if !state.records.contains_key(&rec_key) && state.records.len() >= OSC_7501_MAX_RECORDS {
+        return;
+    }
+
+    let entry = state
+        .records
+        .entry(rec_key.clone())
+        .or_insert_with(|| Osc7501Record {
+            id: rec_key,
+            ..Osc7501Record::default()
+        });
+    entry.state = Some(st);
+    if let Some(a) = app {
+        entry.app = Some(a);
+    }
+    entry.kind = if st == Osc7501State::Blocked {
+        kind
+    } else {
+        None
+    };
+    if msg.is_some() {
+        entry.msg = msg;
+    }
+    if title.is_some() {
+        entry.title = title;
+    }
+    state.sync_ready_from_records();
+}
+
+/// Parse **OSC 7501 Program Status Protocol rev 0.4**, legacy `v0.3.3` OSC 7501 tokens,
+/// `OSC 7577` prompt/draft telemetry markers, and `OSC 133;A` shell-prompt resets from a stream.
 ///
-/// Recognized OSC payloads (terminated by BEL `\x07` or ST `\x1b\\`):
-/// - `\x1b]7501;idle\x07`, `\x1b]7501;ready;draft=0\x07`, `\x1b]7501;busy\x07`
-/// - `\x1b]7577;prompt;draft=1\x07`, `\x1b]7577;draft=hello\x07`, `\x1b]7577;draft=0\x07`
+/// Supported OSC payloads (terminated by BEL `\x07` or ST `\x1b\\`, dropped if `> 4096` bytes):
+/// - Capability query: `\x1b]7501;?\x1b\\`
+/// - OSC 7501 rev 0.4: `\x1b]7501;state=working:app=pi:id=task/sub:msg=<base64>\x1b\\`
+/// - Legacy OSC 7501: `\x1b]7501;idle\x07`, `\x1b]7501;ready;draft=0\x07`, `\x1b]7501;busy\x07`
+/// - OSC 7577: `\x1b]7577;prompt;draft=1\x07`, `\x1b]7577;draft=hello\x07`, `\x1b]7577;draft=0\x07`
+/// - OSC 133;A: clears transient `working`/`blocked`/`idle` records (retaining `done`/`error`).
 pub fn parse_osc_prompt_state(stream: &str) -> OscPromptState {
     let mut state = OscPromptState::default();
     let bytes = stream.as_bytes();
@@ -63,52 +329,60 @@ pub fn parse_osc_prompt_state(stream: &str) -> OscPromptState {
             let start = i + 2;
             let mut end = start;
             let mut next_i = bytes.len();
+            let mut terminated = false;
             while end < bytes.len() {
                 if bytes[end] == 0x07 {
                     next_i = end + 1;
+                    terminated = true;
                     break;
                 }
                 if bytes[end] == 0x1b && end + 1 < bytes.len() && bytes[end + 1] == b'\\' {
                     next_i = end + 2;
+                    terminated = true;
                     break;
                 }
                 end += 1;
             }
-            if next_i <= bytes.len() && end > start {
+            if terminated && end > start && (end - start) <= OSC_7501_MAX_SEQ_BYTES {
                 let body = &stream[start..end];
                 if let Some((code_str, rest)) = body.split_once(';')
                     && let Ok(code) = code_str.parse::<u16>()
-                    && (code == 7501 || code == 7577)
                 {
-                    state.last_osc_code = Some(code);
-                    state.raw_markers.push(format!("{code};{rest}"));
-                    for token in rest.split([';', ',', ' ']) {
-                        let tok = token.trim();
-                        if tok.is_empty() {
-                            continue;
+                    match code {
+                        7501 => {
+                            state.last_osc_code = Some(7501);
+                            state.raw_markers.push(format!("7501;{rest}"));
+                            if is_osc7501_rev04_payload(rest) {
+                                apply_osc7501_rev04(&mut state, rest);
+                            } else {
+                                parse_legacy_osc_tokens(&mut state, rest);
+                            }
                         }
-                        let lower = tok.to_ascii_lowercase();
-                        match lower.as_str() {
-                            "idle" | "ready" | "prompt" | "settled" => {
-                                state.ready = true;
-                                state.saw_ready_signal = true;
-                            }
-                            "busy" | "running" | "streaming" => {
-                                state.ready = false;
-                                state.saw_ready_signal = true;
-                            }
-                            "draft=0" | "draft=false" | "draft=empty" | "draft=" => {
-                                state.draft_non_empty = false;
-                            }
-                            "draft=1" | "draft=true" | "draft=dirty" => {
-                                state.draft_non_empty = true;
-                            }
-                            _ if lower.starts_with("draft=") => {
-                                let val = &tok[6..];
-                                state.draft_non_empty = !val.trim().is_empty();
-                            }
-                            _ => {}
+                        7577 => {
+                            state.last_osc_code = Some(7577);
+                            state.raw_markers.push(format!("7577;{rest}"));
+                            parse_legacy_osc_tokens(&mut state, rest);
                         }
+                        133 => {
+                            // Shell prompt start (OSC 133;A): clear transient working/blocked/idle
+                            // records while keeping done/error visible until human keypress.
+                            let trimmed = rest.trim();
+                            if trimmed == "A" || trimmed.starts_with("A;") {
+                                state.records.retain(|_, r| {
+                                    matches!(
+                                        r.state,
+                                        Some(Osc7501State::Done | Osc7501State::Error)
+                                    )
+                                });
+                                if state.records.is_empty() {
+                                    state.saw_ready_signal = true;
+                                    state.ready = true;
+                                } else {
+                                    state.sync_ready_from_records();
+                                }
+                            }
+                        }
+                        _ => {}
                     }
                 }
             }
@@ -118,6 +392,37 @@ pub fn parse_osc_prompt_state(stream: &str) -> OscPromptState {
         i += 1;
     }
     state
+}
+
+fn parse_legacy_osc_tokens(state: &mut OscPromptState, rest: &str) {
+    for token in rest.split([';', ',', ' ']) {
+        let tok = token.trim();
+        if tok.is_empty() {
+            continue;
+        }
+        let lower = tok.to_ascii_lowercase();
+        match lower.as_str() {
+            "idle" | "ready" | "prompt" | "settled" => {
+                state.ready = true;
+                state.saw_ready_signal = true;
+            }
+            "busy" | "running" | "streaming" => {
+                state.ready = false;
+                state.saw_ready_signal = true;
+            }
+            "draft=0" | "draft=false" | "draft=empty" | "draft=" => {
+                state.draft_non_empty = false;
+            }
+            "draft=1" | "draft=true" | "draft=dirty" => {
+                state.draft_non_empty = true;
+            }
+            _ if lower.starts_with("draft=") => {
+                let val = &tok[6..];
+                state.draft_non_empty = !val.trim().is_empty();
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Strip ANSI CSI/OSC escape sequences and check whether the visible prompt line
@@ -1824,8 +2129,7 @@ impl WakeTransport for TmuxPaneTransport {
 
             let osc = parse_osc_prompt_state(&capture);
             let draft_detected = osc.draft_non_empty || has_unsent_draft(&capture);
-            let busy_detected =
-                (osc.saw_ready_signal && !osc.ready) || has_tui_busy_footer(&capture);
+            let busy_detected = osc.is_busy_or_blocked() || has_tui_busy_footer(&capture);
             if draft_detected || busy_detected {
                 return DeliveryReceipt {
                     transport: TransportKind::TmuxPane,
@@ -2009,7 +2313,7 @@ impl PtySession {
     pub fn try_inject_wake(&mut self, prompt_text: &str) -> Result<bool, OrbitError> {
         let text = self.transcript();
         let osc = parse_osc_prompt_state(&text);
-        if osc.draft_non_empty || (osc.saw_ready_signal && !osc.ready) || has_unsent_draft(&text) {
+        if osc.draft_non_empty || osc.is_busy_or_blocked() || has_unsent_draft(&text) {
             return Ok(false);
         }
         let line = format!("{prompt_text}\r");
@@ -2365,5 +2669,67 @@ mod tests {
         assert!(!prompt.contains('\n'));
         assert!(prompt.chars().count() <= 240);
         assert!(prompt.contains("Read .orbit/tasks/orbit_opt/state.md (rev de94020b)"));
+    }
+
+    #[test]
+    fn osc_7501_rev04_conformance_records_base64_bounds_and_query() {
+        let msg_b64 = BASE64_STANDARD.encode("运行 cargo test 中 (CJK)");
+        let title_b64 = BASE64_STANDARD.encode("Pi Agent");
+        let stream = format!(
+            "\x1b]7501;?\x1b\\\
+             \x1b]7501;state=working:app=pi:id=task/sub:title={title_b64}:msg={msg_b64}\x1b\\\
+             \x1b]7501;state=blocked:app=claude:id=perm1:kind=permission:msg={}\x07",
+            BASE64_STANDARD.encode("Approve git push?")
+        );
+        let st = parse_osc_prompt_state(&stream);
+        assert!(st.capability_query_seen);
+        assert!(OscPromptState::capability_reply().starts_with("\x1b]7501;?:"));
+        assert!(st.is_busy_or_blocked());
+        assert!(!st.ready);
+        assert_eq!(st.records.len(), 2);
+
+        let pi_rec = st.records.get("task/sub").expect("pi record");
+        assert_eq!(pi_rec.state, Some(Osc7501State::Working));
+        assert_eq!(pi_rec.app.as_deref(), Some("pi"));
+        assert_eq!(pi_rec.title.as_deref(), Some("Pi Agent"));
+        assert_eq!(pi_rec.msg.as_deref(), Some("运行 cargo test 中 (CJK)"));
+
+        let claude_rec = st.records.get("perm1").expect("claude record");
+        assert_eq!(claude_rec.state, Some(Osc7501State::Blocked));
+        assert_eq!(claude_rec.kind, Some(Osc7501BlockedKind::Permission));
+        assert_eq!(claude_rec.msg.as_deref(), Some("Approve git push?"));
+        assert_eq!(st.primary_status().map(|r| r.id.as_str()), Some("perm1"));
+
+        // Clear perm1 and finish task/sub -> no longer busy.
+        let cleared = format!(
+            "{stream}\x1b]7501;state=clear:id=perm1\x1b\\\x1b]7501;state=done:app=pi:id=task/sub\x1b\\"
+        );
+        let st2 = parse_osc_prompt_state(&cleared);
+        assert_eq!(st2.records.len(), 1);
+        assert!(!st2.is_busy_or_blocked());
+        assert!(st2.ready);
+
+        // OSC 133;A clears transient working/blocked/idle but retains done/error.
+        let with_prompt = "\x1b]7501;state=working:app=pi:id=w1\x1b\\\
+             \x1b]7501;state=done:app=pi:id=d1\x1b\\\
+             \x1b]133;A\x1b\\";
+        let st3 = parse_osc_prompt_state(with_prompt);
+        assert!(!st3.records.contains_key("w1"));
+        assert!(st3.records.contains_key("d1"));
+        assert!(!st3.is_busy_or_blocked());
+
+        // Sequences exceeding 4096 bytes must be dropped safely.
+        let huge = format!("\x1b]7501;state=working:id={}\x1b\\", "a".repeat(4100));
+        let st_huge = parse_osc_prompt_state(&huge);
+        assert!(st_huge.records.is_empty());
+        assert!(!st_huge.is_busy_or_blocked());
+
+        // Record table caps strictly at 256 active IDs.
+        let mut many = String::new();
+        for idx in 0..270 {
+            many.push_str(&format!("\x1b]7501;state=idle:id=rec_{idx}\x1b\\"));
+        }
+        let st_many = parse_osc_prompt_state(&many);
+        assert_eq!(st_many.records.len(), OSC_7501_MAX_RECORDS);
     }
 }

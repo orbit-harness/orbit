@@ -49,8 +49,10 @@ pub use remote::{
 };
 pub use transport::{
     AcpTransport, BoxFuture, ColdResumeTransport, DeliveryReceipt, DeliveryStatus,
-    ExternalCardTransport, OrbitPtyTransport, OscPromptState, PiRpcTransport, PtySession,
-    TmuxPaneTransport, WakeContext, WakeTransport, has_unsent_draft, parse_osc_prompt_state,
+    ExternalCardTransport, OSC_7501_CAPABILITY_REPLY, OSC_7501_MAX_RECORDS, OSC_7501_MAX_SEQ_BYTES,
+    OrbitPtyTransport, Osc7501BlockedKind, Osc7501Record, Osc7501State, OscPromptState,
+    PiRpcTransport, PtySession, TmuxPaneTransport, WakeContext, WakeTransport, has_unsent_draft,
+    parse_osc_prompt_state,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
