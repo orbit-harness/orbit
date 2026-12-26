@@ -2,6 +2,9 @@
 
 `orbit tui` 是内置在 `orbit` 二进制中的纯 Rust **Ratatui** 终端驾驶舱——无需 Neovim 或任何外部插件，天然兼容 SSH 与 `tmux`，所有写操作均经由 CAS 安全校验。
 
+!!! info "与你的 Agent CLI 配合协作，而非替代它们"
+    `orbit tui` 是共享任务驾驶舱，**不是**新的 AI 对话客户端。请继续在你常用的编码 Agent CLI（如 **Antigravity (`agy`)**、**Pi (`pi`)**、**Codex CLI** 或 **Claude Code**）中正常对话和写代码，同时在旁边的终端窗格打开 `orbit tui` 实时观察任务板、Live 执行流、文件与 Diff。
+
 ---
 
 ## 启动命令与常用参数

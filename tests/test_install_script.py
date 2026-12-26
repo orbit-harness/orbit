@@ -314,6 +314,76 @@ class InstallScriptTests(unittest.TestCase):
             self.assertEqual(existing_binary.read_bytes(), existing_bytes)
             self.assertEqual(list(tmp.glob("orbit-install.*")), [])
 
+    @unittest.skipUnless(os.name == "posix", "POSIX install.sh existing-install scan")
+    def test_install_sh_skips_reinstall_when_same_version_installed_unless_force(self):
+        with tempfile.TemporaryDirectory() as tmp_raw:
+            tmp = Path(tmp_raw)
+            staging = tmp / "staging"
+            staging.mkdir()
+            prefix = tmp / "prefix"
+            cfg = tmp / "config"
+            prefix.mkdir()
+            cfg.mkdir()
+            existing_bin = prefix / "orbit"
+            existing_bytes = b"#!/bin/sh\necho 'orbit 0.3.2'\n"
+            existing_bin.write_bytes(existing_bytes)
+            existing_bin.chmod(0o755)
+            (cfg / "settings.json").write_text('{"orbit_version":"0.3.2"}\n', encoding="utf-8")
+
+            new_payload = b"#!/bin/sh\necho 'orbit 0.3.2 forced'\n"
+            asset = f"orbit-v0.3.2-{TARGET}.tar.gz"
+            archive_sha = _make_tarball_archive(staging, asset, new_payload)
+            _write_sums(staging, [f"{archive_sha}  {asset}"])
+
+            env = os.environ.copy()
+            env["TMPDIR"] = str(tmp)
+            env["ORBIT_CONFIG_DIR"] = str(cfg)
+            skipped = subprocess.run(
+                [
+                    "sh",
+                    str(INSTALL_SH),
+                    "--version",
+                    "v0.3.2",
+                    "--target",
+                    TARGET,
+                    "--source-dir",
+                    str(staging),
+                    "--prefix",
+                    str(prefix),
+                ],
+                cwd=str(ROOT),
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(skipped.returncode, 0, skipped.stderr)
+            self.assertIn("already installed", skipped.stdout)
+            self.assertIn("Global setup already exists", skipped.stdout)
+            self.assertEqual(existing_bin.read_bytes(), existing_bytes)
+
+            forced = subprocess.run(
+                [
+                    "sh",
+                    str(INSTALL_SH),
+                    "--version",
+                    "v0.3.2",
+                    "--target",
+                    TARGET,
+                    "--source-dir",
+                    str(staging),
+                    "--prefix",
+                    str(prefix),
+                    "--no-setup",
+                    "--force",
+                ],
+                cwd=str(ROOT),
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(forced.returncode, 0, forced.stderr)
+            self.assertEqual(existing_bin.read_bytes(), new_payload)
+
     @unittest.skipUnless(os.name == "posix", "POSIX update.sh & uninstall.sh E2E")
     def test_update_and_uninstall_sh_syntax_help_and_safe_fallback(self):
         for script in (UPDATE_SH, UNINSTALL_SH):

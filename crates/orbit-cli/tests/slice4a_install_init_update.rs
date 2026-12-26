@@ -1472,8 +1472,13 @@ fn scenario_06_bare_orbit_and_human_readable_install_init_guides() {
     );
     assert_exit(&inst_en, 0);
     let inst_en_out = String::from_utf8_lossy(&inst_en.stdout);
+    assert!(inst_en_out.contains("SUCCESS:"), "{inst_en_out}");
     assert!(
         inst_en_out.contains("Orbit global install complete"),
+        "{inst_en_out}"
+    );
+    assert!(
+        inst_en_out.contains("works ALONGSIDE your coding agent CLI"),
         "{inst_en_out}"
     );
     assert!(inst_en_out.contains("Quick start:"), "{inst_en_out}");
@@ -1497,8 +1502,25 @@ fn scenario_06_bare_orbit_and_human_readable_install_init_guides() {
     );
     assert_exit(&inst_zh, 0);
     let inst_zh_out = String::from_utf8_lossy(&inst_zh.stdout);
+    assert!(inst_zh_out.contains("安装成功"), "{inst_zh_out}");
     assert!(inst_zh_out.contains("Orbit 全局安装完成"), "{inst_zh_out}");
+    assert!(
+        inst_zh_out.contains("配合使用的任务驾驶舱，而不是替代它们"),
+        "{inst_zh_out}"
+    );
     assert!(inst_zh_out.contains("快速上手指南："), "{inst_zh_out}");
+
+    // 2b. `--refresh` reuses saved ZH language & Full skills without prompting.
+    let refreshed = success_json(&orbit_in(
+        &area,
+        &area.home,
+        &["install", "--global", "--refresh", "--format", "json"],
+    ));
+    assert_eq!(refreshed["language"], "zh");
+    assert_eq!(
+        refreshed["skills"].as_array().unwrap().len(),
+        EMBEDDED_SKILLS.len()
+    );
 
     // 3. `orbit init --format text` prints readable summary + Next steps (respecting saved ZH language).
     let repo = area.base.join("demo_repo");

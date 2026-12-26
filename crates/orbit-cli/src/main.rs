@@ -12,8 +12,8 @@ use orbit_core::bundle::{EMBEDDED_SKILLS, SUPPORTED_HARNESSES, skills_for_profil
 use orbit_core::install::{
     InitRepoReport, InitRepoRequest, InstallGlobalReport, InstallGlobalRequest, OrbitGlobalPaths,
     UninstallGlobalReport, UninstallGlobalRequest, UninstallRepoReport, UninstallRepoRequest,
-    UpdateGlobalRequest, detect_harnesses, init_repo, install_global, normalize_harnesses,
-    normalize_skills, resolve_acp_profile, resolve_all_acp_profiles,
+    UpdateGlobalRequest, detect_harnesses, init_repo, install_global, load_global_settings,
+    normalize_harnesses, normalize_skills, resolve_acp_profile, resolve_all_acp_profiles,
     resolve_configured_acp_harnesses, resolve_live_display_config, resolve_ui_language,
     save_acp_harnesses, save_acp_profile, save_live_display_config, uninstall_global,
     uninstall_repo, update_global, verify_sha256sums,
@@ -442,6 +442,9 @@ enum Commands {
         /// Accept detected defaults without prompting
         #[arg(long, conflicts_with = "interactive")]
         yes: bool,
+        /// Reuse existing ~/.config/orbit/settings.json and refresh binary/skills without prompting
+        #[arg(long, conflicts_with = "interactive")]
+        refresh: bool,
         /// Skill preset profile: core | full | minimal
         #[arg(long, default_value = "core")]
         profile: String,
@@ -1087,7 +1090,7 @@ fn print_bare_orbit_overview(explicit_root: Option<&Path>) {
         println!("  orbit install --global          交互式引导安装（语言、技能、Harness、TUI）");
         println!("  orbit init                      在当前代码仓库 1 秒初始化 Orbit");
         println!(
-            "  orbit tui                       打开 4 标签终端驾驶舱（看板 / 实时 / 文件 / 差异）"
+            "  orbit tui                       打开 4 标签终端驾驶舱（与 agy/pi/codex/claude 配合使用，而非替代它们）"
         );
         println!("  orbit acp doctor --format text  探测本地 ACP v1 Agent 适配器");
         println!("  orbit --help                    查看全部子命令");
@@ -1115,7 +1118,7 @@ fn print_bare_orbit_overview(explicit_root: Option<&Path>) {
             "  orbit init                      Initialize Orbit in the current repository (~1s)"
         );
         println!(
-            "  orbit tui                       Open the 4-tab terminal cockpit (Board / Live / Files / Diff)"
+            "  orbit tui                       Open the 4-tab cockpit (works alongside agy/pi/codex/claude — does not replace them)"
         );
         println!(
             "  orbit acp doctor --format text  Probe configured ACP v1 adapters (zero LLM spend)"
@@ -1131,13 +1134,41 @@ fn print_install_text_report(report: &InstallGlobalReport) {
     let bin_parent = Path::new(&report.binary_path).parent();
     let in_path = bin_parent.map(path_env_contains_dir).unwrap_or(true);
     let settings_path = Path::new(&report.config_dir).join("settings.json");
+    let use_color = io::stdout().is_terminal()
+        && std::env::var_os("NO_COLOR").is_none()
+        && std::env::var("TERM").ok().as_deref() != Some("dumb");
+    let (badge_ok, bold_green, bold_cyan, bold_yellow, reset) = if use_color {
+        (
+            "\x1b[1;30;42m",
+            "\x1b[1;32m",
+            "\x1b[1;36m",
+            "\x1b[1;33m",
+            "\x1b[0m",
+        )
+    } else {
+        ("", "", "", "", "")
+    };
 
     if is_zh {
-        println!(
-            "✓ Orbit 全局安装{}（v{}）",
-            if report.dry_run { "预演" } else { "完成" },
-            env!("CARGO_PKG_VERSION")
-        );
+        if report.dry_run {
+            println!(
+                "{bold_cyan}ℹ Orbit 全局安装预演（v{}）{reset}",
+                env!("CARGO_PKG_VERSION")
+            );
+        } else {
+            println!();
+            if use_color {
+                println!(
+                    "{badge_ok} 安装成功 {reset} {bold_green}✓ Orbit 全局安装完成（v{}）！{reset}",
+                    env!("CARGO_PKG_VERSION")
+                );
+            } else {
+                println!(
+                    "安装成功：✓ Orbit 全局安装完成（v{}）",
+                    env!("CARGO_PKG_VERSION")
+                );
+            }
+        }
         println!("  二进制：  {}", report.binary_path);
         println!("  配置文件：{}", settings_path.display());
         println!("  目标工具：{}", report.harnesses.join(", "));
@@ -1151,29 +1182,52 @@ fn print_install_text_report(report: &InstallGlobalReport) {
         }
         if !in_path && let Some(dir) = bin_parent {
             println!();
-            println!("提示：{} 暂不在 PATH 中，可执行：", dir.display());
+            println!(
+                "{bold_yellow}提示：{reset}{} 暂不在 PATH 中，可执行：",
+                dir.display()
+            );
             println!("  export PATH=\"{}:$PATH\"", dir.display());
         }
         println!();
-        println!("快速上手指南：");
+        println!("{bold_cyan}重要说明（协同方式）：{reset}");
+        println!(
+            "  orbit tui 是与你的编码 Agent CLI（如 agy / pi / codex / claude）配合使用的任务驾驶舱，而不是替代它们。"
+        );
+        println!(
+            "  请继续在你常用的 Agent CLI 中对话与写代码，同时在旁边终端打开 orbit tui 实时查看任务进度、Live 流、文件与 Diff。"
+        );
+        println!();
+        println!("{bold_cyan}快速上手指南：{reset}");
         println!("  1. 进入你的代码仓库并初始化：   cd <your-repo> && orbit init");
-        println!("  2. 打开 4 标签终端驾驶舱：      orbit tui");
-        println!("  3. 在 Agent 中重载技能并开新会话（Antigravity: /skills reload · Pi: /reload）");
+        println!(
+            "  2. 在 Agent CLI 中重载技能并开新会话（Antigravity: /skills reload · Pi: /reload）"
+        );
+        println!("  3. 在旁边终端打开驾驶舱协同：   orbit tui");
         println!(
             "  4. 如需 ACP 自动唤醒：          orbit acp doctor --format text && orbit trust add --root ."
         );
         println!();
-        println!("文档与配置说明：https://orbit-harness.github.io/orbit/");
+        println!("文档与配置说明：https://orbit-harness.github.io/orbit/zh/");
     } else {
-        println!(
-            "✓ Orbit global install {} (v{})",
-            if report.dry_run {
-                "preview"
+        if report.dry_run {
+            println!(
+                "{bold_cyan}i Orbit global install preview (v{}){reset}",
+                env!("CARGO_PKG_VERSION")
+            );
+        } else {
+            println!();
+            if use_color {
+                println!(
+                    "{badge_ok} SUCCESS {reset} {bold_green}✓ Orbit global install complete (v{})!{reset}",
+                    env!("CARGO_PKG_VERSION")
+                );
             } else {
-                "complete"
-            },
-            env!("CARGO_PKG_VERSION")
-        );
+                println!(
+                    "SUCCESS: ✓ Orbit global install complete (v{})",
+                    env!("CARGO_PKG_VERSION")
+                );
+            }
+        }
         println!("  Binary:    {}", report.binary_path);
         println!("  Config:    {}", settings_path.display());
         println!("  Harnesses: {}", report.harnesses.join(", "));
@@ -1188,18 +1242,26 @@ fn print_install_text_report(report: &InstallGlobalReport) {
         if !in_path && let Some(dir) = bin_parent {
             println!();
             println!(
-                "Note: {} is not on your PATH yet. Add it with:",
+                "{bold_yellow}Note:{reset} {} is not on your PATH yet. Add it with:",
                 dir.display()
             );
             println!("  export PATH=\"{}:$PATH\"", dir.display());
         }
         println!();
-        println!("Quick start:");
-        println!("  1. Initialize a repository (~1s):   cd <your-repo> && orbit init");
-        println!("  2. Launch the 4-tab TUI cockpit:    orbit tui");
+        println!("{bold_cyan}How Orbit works with your Agent CLI:{reset}");
         println!(
-            "  3. Reload skills & open a fresh agent chat (Antigravity: /skills reload · Pi: /reload)"
+            "  orbit tui works ALONGSIDE your coding agent CLI (Antigravity / Pi / Codex / Claude Code) — it does NOT replace them."
         );
+        println!(
+            "  Keep chatting and coding in your agent CLI as usual, and run orbit tui in a side pane to monitor tasks, live ACP streams, files, and diffs."
+        );
+        println!();
+        println!("{bold_cyan}Quick start:{reset}");
+        println!("  1. Initialize a repository (~1s):   cd <your-repo> && orbit init");
+        println!(
+            "  2. Reload skills & open a fresh agent CLI chat (Antigravity: /skills reload · Pi: /reload)"
+        );
+        println!("  3. Open orbit tui in a side pane:   orbit tui");
         println!(
             "  4. Optional ACP always-on wake:     orbit acp doctor --format text && orbit trust add --root ."
         );
@@ -2854,6 +2916,7 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
             global,
             interactive,
             yes,
+            refresh,
             profile,
             harnesses,
             skills,
@@ -2871,25 +2934,63 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                 ));
             }
             let paths = OrbitGlobalPaths::resolve(bin_dir.as_deref());
+            let existing_settings = load_global_settings();
             let detected_harnesses = detect_harnesses(&paths.home_dir);
-            let mut chosen_harnesses = if harnesses.is_empty() {
-                detected_harnesses.clone()
-            } else {
+            let mut chosen_harnesses = if !harnesses.is_empty() {
                 normalize_harnesses(&harnesses)?
-            };
-            let mut chosen_skills = if skills.is_empty() {
-                skills_for_profile(&profile)
+            } else if refresh
+                && let Some(ref ex) = existing_settings
+                && !ex.harnesses.is_empty()
+            {
+                ex.harnesses.clone()
             } else {
-                normalize_skills(&skills)?
+                detected_harnesses.clone()
             };
-            let mut chosen_global_router = global_router;
-            let mut chosen_tui_popup = tui_popup;
-            let mut chosen_local_index = !no_local_index;
+            let mut chosen_skills = if !skills.is_empty() {
+                normalize_skills(&skills)?
+            } else if refresh && let Some(ref ex) = existing_settings {
+                ex.skills.clone()
+            } else {
+                skills_for_profile(&profile)
+            };
+            let mut chosen_global_router = if refresh && !global_router {
+                existing_settings
+                    .as_ref()
+                    .map(|ex| ex.enable_global_router)
+                    .unwrap_or(global_router)
+            } else {
+                global_router
+            };
+            let mut chosen_tui_popup = if refresh && !tui_popup {
+                existing_settings
+                    .as_ref()
+                    .map(|ex| ex.enable_tui_popup)
+                    .unwrap_or(tui_popup)
+            } else {
+                tui_popup
+            };
+            let mut chosen_local_index = if refresh && !no_local_index {
+                existing_settings
+                    .as_ref()
+                    .map(|ex| ex.enable_local_index)
+                    .unwrap_or(!no_local_index)
+            } else {
+                !no_local_index
+            };
             let mut chosen_save_acp_harnesses = false;
-            let mut chosen_lang = lang;
+            let mut chosen_lang = lang.or_else(|| {
+                if refresh {
+                    existing_settings
+                        .as_ref()
+                        .and_then(|ex| ex.language.clone())
+                } else {
+                    None
+                }
+            });
             let mut effective_dry_run = dry_run;
 
             let auto_interactive = !yes
+                && !refresh
                 && harnesses.is_empty()
                 && skills.is_empty()
                 && io::stdin().is_terminal()
@@ -2903,6 +3004,22 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                         .as_deref()
                         .map(orbit_tui::i18n::UiLang::from_code)
                         .unwrap_or_else(|| orbit_tui::i18n::UiLang::resolve(None));
+                    let existing_snapshot = existing_settings.as_ref().map(|ex| {
+                        orbit_tui::wizard::ExistingInstallSnapshot {
+                            version: ex.orbit_version.clone(),
+                            config_path: paths.settings_file.display().to_string(),
+                            language: ex
+                                .language
+                                .as_deref()
+                                .map(orbit_tui::i18n::UiLang::from_code)
+                                .unwrap_or(initial_lang),
+                            harnesses: ex.harnesses.clone(),
+                            skills: ex.skills.clone(),
+                            enable_tui_popup: ex.enable_tui_popup,
+                            enable_global_router: ex.enable_global_router,
+                            enable_local_index: ex.enable_local_index,
+                        }
+                    });
                     let outcome = orbit_tui::wizard::run_guided_install_wizard(
                         &orbit_tui::wizard::GuidedInstallDefaults {
                             detected_harnesses: detected_harnesses.clone(),
@@ -2911,6 +3028,7 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                             default_local_index: chosen_local_index,
                             initial_lang,
                             ascii: false,
+                            existing: existing_snapshot,
                         },
                     )?;
                     chosen_lang = Some(outcome.language.as_code().to_string());

@@ -206,6 +206,18 @@ pub struct GuidedInstallOutcome {
 }
 
 #[derive(Debug, Clone)]
+pub struct ExistingInstallSnapshot {
+    pub version: String,
+    pub config_path: String,
+    pub language: UiLang,
+    pub harnesses: Vec<String>,
+    pub skills: Vec<String>,
+    pub enable_tui_popup: bool,
+    pub enable_global_router: bool,
+    pub enable_local_index: bool,
+}
+
+#[derive(Debug, Clone)]
 pub struct GuidedInstallDefaults {
     pub detected_harnesses: Vec<String>,
     pub default_harnesses: Vec<String>,
@@ -213,6 +225,64 @@ pub struct GuidedInstallDefaults {
     pub default_local_index: bool,
     pub initial_lang: UiLang,
     pub ascii: bool,
+    pub existing: Option<ExistingInstallSnapshot>,
+}
+
+pub fn build_existing_install_picker(lang: UiLang) -> SingleSelectState {
+    match lang {
+        UiLang::En => SingleSelectState::new(
+            "Existing Orbit setup detected — choose an action",
+            vec![
+                ChoiceItem {
+                    id: "refresh".into(),
+                    label: "Keep existing config & refresh binary/skills".into(),
+                    badge: Some("Recommended".into()),
+                    description: Some(
+                        "Fast — skips the 5-step wizard and preserves your current choices".into(),
+                    ),
+                },
+                ChoiceItem {
+                    id: "reconfigure".into(),
+                    label: "Reconfigure (run full 5-step wizard)".into(),
+                    badge: None,
+                    description: Some(
+                        "Change language, skill profile, harnesses, or TUI options".into(),
+                    ),
+                },
+                ChoiceItem {
+                    id: "cancel".into(),
+                    label: "Cancel".into(),
+                    badge: None,
+                    description: Some("Leave everything untouched".into()),
+                },
+            ],
+            0,
+        ),
+        UiLang::Zh => SingleSelectState::new(
+            "检测到本机已安装 Orbit 配置 —— 请选择操作",
+            vec![
+                ChoiceItem {
+                    id: "refresh".into(),
+                    label: "保留现有配置并快速刷新二进制与技能".into(),
+                    badge: Some("推荐".into()),
+                    description: Some("跳过 5 步向导，直接沿用当前语言、工具与技能配置".into()),
+                },
+                ChoiceItem {
+                    id: "reconfigure".into(),
+                    label: "重新配置（进入完整 5 步向导）".into(),
+                    badge: None,
+                    description: Some("修改语言、技能档位、目标工具或 TUI 选项".into()),
+                },
+                ChoiceItem {
+                    id: "cancel".into(),
+                    label: "取消退出".into(),
+                    badge: None,
+                    description: Some("不做任何更改".into()),
+                },
+            ],
+            0,
+        ),
+    }
 }
 
 /// Localized 1-line description for each embedded Orbit skill.
@@ -541,6 +611,58 @@ pub fn run_guided_install_wizard(
 ) -> Result<GuidedInstallOutcome, OrbitError> {
     let ascii = detect_ascii_mode(defaults.ascii);
     let mut err = io::stderr();
+
+    if let Some(ex) = defaults.existing.as_ref() {
+        writeln!(err)?;
+        if ascii {
+            writeln!(
+                err,
+                "* Existing Orbit installation detected (v{})",
+                ex.version
+            )?;
+        } else {
+            let _ = execute!(
+                err,
+                SetForegroundColor(Color::Cyan),
+                SetAttribute(Attribute::Bold),
+                Print(format!(
+                    "◉ Existing Orbit installation detected (v{}) / 检测到已安装 Orbit\n",
+                    ex.version
+                )),
+                ResetColor
+            );
+        }
+        writeln!(err, "  Config:    {}", ex.config_path)?;
+        writeln!(err, "  Harnesses: {}", ex.harnesses.join(", "))?;
+        writeln!(
+            err,
+            "  Skills:    {} ({})",
+            ex.skills.len(),
+            ex.skills.join(", ")
+        )?;
+        writeln!(err)?;
+        let mut existing_picker = build_existing_install_picker(ex.language);
+        if !run_single_select_tty(&mut existing_picker, ex.language, ascii)? {
+            return Err(OrbitError::invalid(cancel_msg(ex.language)));
+        }
+        match existing_picker.selected_id().unwrap_or("refresh") {
+            "refresh" => {
+                return Ok(GuidedInstallOutcome {
+                    language: ex.language,
+                    profile: "existing".to_string(),
+                    harnesses: ex.harnesses.clone(),
+                    skills: ex.skills.clone(),
+                    enable_tui_popup: ex.enable_tui_popup,
+                    enable_global_router: ex.enable_global_router,
+                    enable_local_index: ex.enable_local_index,
+                    save_acp_harnesses: false,
+                    dry_run: false,
+                });
+            }
+            "reconfigure" => {}
+            _ => return Err(OrbitError::invalid(cancel_msg(ex.language))),
+        }
+    }
 
     loop {
         writeln!(err)?;
@@ -1143,6 +1265,17 @@ mod tests {
                     item.id
                 );
             }
+        }
+    }
+
+    #[test]
+    fn existing_install_picker_defaults_to_refresh_in_en_and_zh() {
+        for lang in [UiLang::En, UiLang::Zh] {
+            let mut p = build_existing_install_picker(lang);
+            assert_eq!(p.selected_id(), Some("refresh"));
+            assert_eq!(p.handle_key(press(KeyCode::Down)), PickerAction::Continue);
+            assert_eq!(p.selected_id(), Some("reconfigure"));
+            assert_eq!(p.handle_key(press(KeyCode::Enter)), PickerAction::Confirm);
         }
     }
 }

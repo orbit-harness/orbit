@@ -2,6 +2,9 @@
 
 `orbit tui` is Orbit's bundled, pure-Rust **Ratatui** terminal cockpit. It requires zero Neovim or external plugins, works cleanly over SSH and inside `tmux`, and operates directly against your canonical `.orbit/` store with full CAS safety.
 
+!!! info "Works alongside your Agent CLI — does not replace it"
+    `orbit tui` is a shared mission-control cockpit, **not** an LLM chat client. Keep chatting and coding in your agent CLI (**Antigravity (`agy`)**, **Pi (`pi`)**, **Codex CLI**, or **Claude Code**) as usual, and run `orbit tui` in a side terminal pane to monitor tasks, live ACP streams, files, and diffs.
+
 ---
 
 ## Launching `orbit tui`

@@ -52,7 +52,10 @@ orbit --version
 orbit install --global
 ```
 
-On an interactive terminal, Orbit launches a **single-choice / multi-choice TTY wizard** (supports `--ascii` and piped non-TTY fallback):
+On an interactive terminal, Orbit first **scans for an existing installation**:
+
+- If `~/.config/orbit/settings.json` already exists, you get a 1-step prompt to **Keep existing config & refresh** (fast, 1 keypress) or **Reconfigure** via the full 5-step wizard. Likewise, `install.sh` automatically skips redundant re-downloads if the exact release version is already installed (pass `--force` to reinstall, or `orbit install --global --refresh` to refresh skills non-interactively).
+- On a fresh machine, Orbit launches the **single-choice / multi-choice TTY wizard** (supports `--ascii` and piped non-TTY fallback):
 
 1. **Language *(single-choice)*:** `English` or `中文 (Chinese)` — sets the language for the rest of the wizard and persists `language` in `~/.config/orbit/settings.json` so `orbit tui` displays English or Chinese UI chrome (while keeping machine-parsed `state.md` keys English for cross-language compatibility).
 2. **Profile *(single-choice)*:**

@@ -2,17 +2,19 @@
 # One-command Orbit CLI installer with fail-closed SHA256SUMS verification.
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh
-#   sh scripts/install.sh [--version v0.3.2] [--prefix ~/.local/bin] [--source-dir DIR] [--dry-run] [--no-setup] [--yes]
+#   sh scripts/install.sh [--version v0.3.2] [--prefix ~/.local/bin] [--source-dir DIR] [--dry-run] [--no-setup] [--yes] [--force]
 set -eu
 
 REPO="${ORBIT_RELEASE_REPO:-orbit-harness/orbit}"
 VERSION="${ORBIT_VERSION:-latest}"
 PREFIX="${ORBIT_PREFIX:-${HOME}/.local/bin}"
+CONFIG_DIR="${ORBIT_CONFIG_DIR:-${HOME}/.config/orbit}"
 SOURCE_DIR=""
 TARGET_OVERRIDE=""
 DRY_RUN=0
 NO_SETUP=0
 AUTO_YES=0
+FORCE=0
 
 IS_TTY=0
 if [ -t 1 ]; then
@@ -28,11 +30,13 @@ if [ "$USE_COLOR" -eq 1 ]; then
   C_ACCENT="$(printf '\033[1;36m')"
   C_DIM="$(printf '\033[2m')"
   C_OK="$(printf '\033[1;32m')"
+  C_BADGE="$(printf '\033[1;30;42m')"
   C_RESET="$(printf '\033[0m')"
 else
   C_ACCENT=""
   C_DIM=""
   C_OK=""
+  C_BADGE=""
   C_RESET=""
 fi
 
@@ -62,6 +66,7 @@ Options:
   --dry-run             Print resolved artifact and destination without writing files
   --no-setup            Only install the binary; skip interactive 'orbit install --global'
   --yes                 Run non-interactive 'orbit install --global --yes' after installing binary
+  --force               Re-download binary and re-run setup even if this version is already installed
   -h, --help            Show this help message
 EOF
 }
@@ -98,6 +103,10 @@ while [ "$#" -gt 0 ]; do
       ;;
     --yes)
       AUTO_YES=1
+      shift
+      ;;
+    --force)
+      FORCE=1
       shift
       ;;
     -h|--help)
@@ -165,6 +174,20 @@ lookup_expected_sha256() {
   ' "$sums_file"
 }
 
+detect_installed_version() {
+  bin_path="$1"
+  if [ -x "$bin_path" ]; then
+    ver_line="$("$bin_path" --version 2>/dev/null | head -n 1 || true)"
+    case "$ver_line" in
+      orbit\ *)
+        printf '%s\n' "${ver_line#orbit }" | awk '{print $1}'
+        return
+        ;;
+    esac
+  fi
+  printf '\n'
+}
+
 TARGET="$(detect_target)"
 
 if [ -n "$SOURCE_DIR" ]; then
@@ -175,6 +198,8 @@ if [ -n "$SOURCE_DIR" ]; then
       exit 2
     fi
     ASSET="$(basename "$ASSET_PATH")"
+    VERSION="${ASSET#orbit-}"
+    VERSION="${VERSION%-${TARGET}.tar.gz}"
   else
     ASSET="orbit-${VERSION}-${TARGET}.tar.gz"
     ASSET_PATH="${SOURCE_DIR}/${ASSET}"
@@ -211,6 +236,13 @@ else
 fi
 
 DEST_BIN="${PREFIX}/orbit"
+SETTINGS_FILE="${CONFIG_DIR}/settings.json"
+HAS_CONFIG=0
+if [ -f "$SETTINGS_FILE" ]; then
+  HAS_CONFIG=1
+fi
+TARGET_VER_NO_V="${VERSION#v}"
+INSTALLED_VER="$(detect_installed_version "$DEST_BIN")"
 
 if [ "$DRY_RUN" -eq 1 ]; then
   echo "Orbit installer (dry-run)"
@@ -218,11 +250,46 @@ if [ "$DRY_RUN" -eq 1 ]; then
   echo "  archive:  ${ARCHIVE_URL}"
   echo "  sums:     ${SUMS_URL}"
   echo "  dest:     ${DEST_BIN}"
+  if [ -n "$INSTALLED_VER" ]; then
+    echo "  existing: orbit ${INSTALLED_VER} (configured=$([ "$HAS_CONFIG" -eq 1 ] && echo yes || echo no))"
+  fi
+  exit 0
+fi
+
+# Smart existing-install scan: skip redundant re-download & wizard when the exact version is already installed.
+if [ "$FORCE" -eq 0 ] && [ -n "$INSTALLED_VER" ] && [ "$INSTALLED_VER" = "$TARGET_VER_NO_V" ]; then
+  if [ "$IS_TTY" -eq 1 ]; then
+    printf '%s UP TO DATE %s %s%s Orbit v%s is already installed%s -> %s\n' \
+      "$C_BADGE" "$C_RESET" "$C_OK" "$SYM_OK" "$INSTALLED_VER" "$C_RESET" "$DEST_BIN"
+  else
+    echo "Orbit v${INSTALLED_VER} is already installed -> ${DEST_BIN}"
+  fi
+  if [ "$NO_SETUP" -eq 0 ]; then
+    if [ "$HAS_CONFIG" -eq 1 ]; then
+      echo "Global setup already exists (${SETTINGS_FILE})."
+      echo "  - Reconfigure language/skills/harnesses:  orbit install --global"
+      echo "  - Upgrade when a newer release ships:     orbit update"
+      echo "  - Force clean reinstall:                  re-run installer with --force"
+    elif [ "$AUTO_YES" -eq 1 ]; then
+      "$DEST_BIN" install --global --yes --format text
+    elif [ "$IS_TTY" -eq 1 ] && [ -r /dev/tty ] && [ -w /dev/tty ]; then
+      printf '\n'
+      "$DEST_BIN" install --global --format text </dev/tty
+    else
+      echo "Next step: run '${DEST_BIN} install --global' to choose language, harnesses, skills, and TUI options."
+    fi
+  fi
   exit 0
 fi
 
 if [ "$IS_TTY" -eq 1 ]; then
-  printf '%s%s Orbit Installer%s %s(%s · %s)%s\n' "$C_ACCENT" "$SYM_ORB" "$C_RESET" "$C_DIM" "$VERSION" "$TARGET" "$C_RESET"
+  if [ -n "$INSTALLED_VER" ]; then
+    printf '%s%s Orbit Installer%s %s(upgrading v%s -> %s · %s)%s\n' \
+      "$C_ACCENT" "$SYM_ORB" "$C_RESET" "$C_DIM" "$INSTALLED_VER" "$VERSION" "$TARGET" "$C_RESET"
+  else
+    printf '%s%s Orbit Installer%s %s(%s · %s)%s\n' \
+      "$C_ACCENT" "$SYM_ORB" "$C_RESET" "$C_DIM" "$VERSION" "$TARGET" "$C_RESET"
+  fi
 fi
 
 TMP_WORK="$(mktemp -d "${TMPDIR:-/tmp}/orbit-install.XXXXXX")"
@@ -293,6 +360,9 @@ esac
 if [ "$NO_SETUP" -eq 0 ]; then
   if [ "$AUTO_YES" -eq 1 ]; then
     "$DEST_BIN" install --global --yes --format text
+  elif [ "$HAS_CONFIG" -eq 1 ] && [ "$FORCE" -eq 0 ]; then
+    # Existing configuration found during upgrade: refresh skills & templates without forcing the 5-step wizard again.
+    "$DEST_BIN" install --global --refresh --format text
   elif [ "$IS_TTY" -eq 1 ] && [ -r /dev/tty ] && [ -w /dev/tty ]; then
     printf '\n'
     "$DEST_BIN" install --global --format text </dev/tty

@@ -1,7 +1,7 @@
 # One-command Orbit CLI installer for Windows (PowerShell) with fail-closed SHA256SUMS verification.
 # Usage:
 #   irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
-#   .\scripts\install.ps1 [-Version v0.3.2] [-Prefix "$env:LOCALAPPDATA\orbit\bin"] [-SourceDir DIR] [-DryRun] [-NoSetup] [-Yes]
+#   .\scripts\install.ps1 [-Version v0.3.2] [-Prefix "$env:LOCALAPPDATA\orbit\bin"] [-SourceDir DIR] [-DryRun] [-NoSetup] [-Yes] [-Force]
 
 [CmdletBinding()]
 param(
@@ -11,7 +11,8 @@ param(
     [string]$Repo = "orbit-harness/orbit",
     [switch]$DryRun,
     [switch]$NoSetup,
-    [switch]$Yes
+    [switch]$Yes,
+    [switch]$Force
 )
 
 $ErrorActionPreference = "Stop"
@@ -25,6 +26,7 @@ if ($SourceDir -ne "") {
         }
         $Asset = $Candidate.Name
         $ArchivePath = $Candidate.FullName
+        $Version = $Asset.Substring("orbit-".Length, $Asset.Length - "orbit-".Length - "-$Target.zip".Length)
     } else {
         $Asset = "orbit-$Version-$Target.zip"
         $ArchivePath = Join-Path $SourceDir $Asset
@@ -60,6 +62,17 @@ if ($SourceDir -ne "") {
 }
 
 $DestBin = Join-Path $Prefix "orbit.exe"
+$ConfigDir = if ($env:ORBIT_CONFIG_DIR) { $env:ORBIT_CONFIG_DIR } else { Join-Path $env:USERPROFILE ".config\orbit" }
+$SettingsFile = Join-Path $ConfigDir "settings.json"
+$HasConfig = Test-Path $SettingsFile
+$TargetVerNoV = $Version.TrimStart("v")
+$InstalledVer = ""
+if (Test-Path $DestBin) {
+    try {
+        $VerOut = (& $DestBin --version 2>$null | Select-Object -First 1)
+        if ($VerOut -match '^orbit\s+(\S+)') { $InstalledVer = $Matches[1] }
+    } catch {}
+}
 
 if ($DryRun) {
     Write-Output "Orbit installer (dry-run)"
@@ -67,6 +80,21 @@ if ($DryRun) {
     Write-Output "  archive:  $ArchiveRef"
     Write-Output "  sums:     $SumsRef"
     Write-Output "  dest:     $DestBin"
+    exit 0
+}
+
+if (-not $Force -and $InstalledVer -ne "" -and $InstalledVer -eq $TargetVerNoV) {
+    Write-Host " UP TO DATE " -BackgroundColor Green -ForegroundColor Black -NoNewline
+    Write-Host " Orbit v$InstalledVer is already installed -> $DestBin" -ForegroundColor Green
+    if (-not $NoSetup) {
+        if ($HasConfig) {
+            Write-Output "Global setup already exists ($SettingsFile). Run 'orbit install --global' to reconfigure, 'orbit update' to upgrade, or pass -Force to reinstall."
+        } elseif ($Yes) {
+            & $DestBin install --global --yes --format text
+        } elseif ([Environment]::UserInteractive -and -not [Console]::IsOutputRedirected) {
+            & $DestBin install --global --format text
+        }
+    }
     exit 0
 }
 
@@ -125,6 +153,8 @@ try {
     if (-not $NoSetup) {
         if ($Yes) {
             & $DestBin install --global --yes --format text
+        } elseif ($HasConfig -and -not $Force) {
+            & $DestBin install --global --refresh --format text
         } elseif ([Environment]::UserInteractive -and -not [Console]::IsOutputRedirected) {
             & $DestBin install --global --format text
         } else {

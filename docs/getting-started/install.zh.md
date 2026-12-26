@@ -52,7 +52,10 @@ orbit --version
 orbit install --global
 ```
 
-在交互终端中会启动**单选 / 多选向导**（支持 `--ascii` 与非 TTY 管道降级）：
+在交互终端中，Orbit 会**优先检测本机是否已安装配置**：
+
+- 若 `~/.config/orbit/settings.json` 已存在，会先弹出 1 步选项：**保留现有配置并快速刷新**（推荐，按一次回车即可完成）或 **重新配置（进入完整 5 步向导）**。同理，`install.sh` 检测到同版本已安装且已配置时会自动跳过重复下载与向导（传 `--force` 可强制重装，或运行 `orbit install --global --refresh` 静默刷新）。
+- 若是首次安装，则直接进入**单选 / 多选向导**（支持 `--ascii` 与非 TTY 管道降级）：
 
 1. **语言（单选）：** `English` 或 `中文 (Chinese)` —— 后续提示与 `orbit tui` 界面 chrome 自动切换，并将 `language` 持久化至 `~/.config/orbit/settings.json`（`state.md` 协议键保持英文以兼容跨语言 Agent）。
 2. **安装档位（单选）：**
