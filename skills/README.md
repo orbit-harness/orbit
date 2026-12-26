@@ -10,8 +10,8 @@ Opt-in, explicit-invocation skills (`disable-model-invocation: true`) that plug 
 
 | Skill | Tier | Requires `orbit/`? | When to use |
 |---|---|---|---|
-| [create-task](create-task/SKILL.md) | `core-lifecycle` | Yes *(offers `orbit init`)* | Create a new `solo` or `cowork` task from natural language or zero args and optionally bind this session |
-| [bind-task](bind-task/SKILL.md) | `core-lifecycle` | Yes | Bind this human-controlled agent session to an existing task & role (`planner`, `executor`, `reviewer`, `solo`) with ACP-first auto-detection |
+| [create-task](create-task/SKILL.md) | `core-lifecycle` | Yes *(offers `orbit init`)* | Guided one-question-per-turn single-choice workflow to create a task and optionally bind this session (also accepts natural language) |
+| [bind-task](bind-task/SKILL.md) | `core-lifecycle` | Yes | Guided one-question-per-turn single-choice workflow to pick task, role, and transport (`acp` / `tmux_pane` / `external_card`) with selective loading |
 | [fork-task](fork-task/SKILL.md) | `core-lifecycle` | Yes | Branch a parallel track or risky detour from an existing task while leaving the origin board & claims byte-for-byte untouched |
 | [task-cleaner](task-cleaner/SKILL.md) | `core-lifecycle` | Yes | Clean disposable `runs/` scratch and run lossless `compact-task` compaction while protecting `README.md`, `assets/`, and `shared/` baselines |
 | [learn-from-target](learn-from-target/SKILL.md) | `standalone` | No *(reads `.orbit/project-profile.md` if present)* | Proposal-first, necessity-gated synthesis of 0–3 clean-room adaptations from an external repo or skill into your target project |

@@ -1,29 +1,34 @@
 ---
 name: create-task
-description: "Usage: /create-task [goal or task_id] [solo|cowork] — Create a new Orbit task from natural language, partial args, or zero args, and optionally bind this session to it. Invoke only when explicitly requested."
+description: "Usage: /create-task [goal or task_id] [solo|cowork] — Guided one-question-per-turn single-choice flow to create a new Orbit task and optionally bind this session. Accepts zero arguments, partial args, or natural language."
 disable-model-invocation: true
 ---
 
 # Create task
 
-Run only when explicitly invoked by the human to start a new Orbit task. Accepts **zero arguments**, **natural language** (English or Chinese, e.g. `/create-task fix cold start under 12s`), or **explicit parameters** — never fail just because arguments are missing or reordered.
+Run only when explicitly invoked. Bare `/create-task` is the **recommended** flow: ask **one question per turn** using single-choice options (host picker UI if available, else numbered list), with a short description and `(Recommended)` first. Accepts **zero arguments**, partial args, or **natural language** (EN/ZH) — skip answered steps and reply in the user's language (`~/.config/orbit/settings.json` `language` or prompt language).
 
-## Procedure
+## Pre-flight (read-only)
 
-1. **Ensure Orbit workspace is initialized:**
-   - Check whether `ORBIT.md` and `.orbit/` exist at the canonical root (run `orbit status --format text`, or fall back to `python3 .orbit/tools/coord.py status --format text` in vendored repos).
-   - If the directory is not initialized yet, **ask once** before running `orbit init` (never silently create or reset files).
-2. **Gather or infer task details (zero rigid flags required):**
-   - Extract any `goal`, `task_id`, or `mode` (`cowork` default, or `solo`) from the user's message.
-   - If `goal` is missing, ask one concise question for the objective and whether this is `solo` (one agent) or `cowork` (Planner + Executor).
-   - Derive a clean `snake_case` `task_id` (<=64 chars) if omitted, verify it does not collide with existing tasks from `orbit status`, and confirm `task_id`, `goal`, and `mode` in one step before writing.
-3. **Create the task atomically:**
-   - Run:
-     ```bash
-     orbit init-task --task <task_id> --goal "<goal>" --by <planner|solo> --mode <cowork|solo>
-     ```
-     *(Vendored fallback: `python3 .orbit/tools/coord.py init-task ...`.)*
-4. **Optionally bind this session:**
-   - Report the created `.orbit/tasks/<task_id>/state.md` path and ask whether to bind this session as `planner` (in `cowork`) or `solo`.
-   - If confirmed, bind cleanly via `orbit bind` (preferring `--transport acp --latest` with the detected harness and `cwd`, or conversation-only focus in `manual` mode) without asking the user to type low-level transport flags.
-   - Do not bulk-read sibling task boards or start implementation until the user confirms.
+1. Check `ORBIT.md`/`.orbit/` via `orbit status --format text` (fallback: `python3 .orbit/tools/coord.py status --format text`). If uninitialized, ask single-choice (`Initialize Orbit here (Recommended)` / `Cancel`) before running `orbit init`.
+2. Read `~/.config/orbit/settings.json` (`acp_harnesses`, `language`, any `transports`/`default_transport`) and `$TMUX_PANE`.
+
+## Guided flow (one question per turn; skip answered steps)
+
+1. **Goal & task name:** Ask for the goal and optional `snake_case` `task_id` (<=64 chars; auto-derive a non-colliding `snake_case` ID if omitted).
+2. **Work mode (single-choice):**
+   - `cowork (Recommended)` — Planner + Executor (optional Reviewer) share one board.
+   - `solo` — Single session owns end-to-end.
+3. **Bind this session (single-choice; skipped in `solo`, which defaults to `solo`):**
+   - `planner (Recommended)` — Scope, plans, core code & acceptance.
+   - `executor` — Delegated slices, builds & tests.
+   - `reviewer` — Independent diff/evidence audit.
+   - `Skip binding` — Create board only; bind later via `/bind-task`.
+4. **Transport (single-choice; only if binding):** Show **only** transports configured in `~/.config/orbit/settings.json` or available now, marking best match `(Recommended)` (`default_transport` > `tmux_pane` inside tmux > `acp` if configured > `external_card`):
+   - `tmux_pane` *(when `$TMUX_PANE` set)* — Live same-session wake in this tmux pane.
+   - `acp` *(when in `acp_harnesses`/ACP-capable)* — Background JSON-RPC wake + `orbit tui` Live stream.
+   - `external_card` *(always)* — Manual focus only; no daemon/auto-wake.
+
+## Execute
+
+Run `orbit init-task --task <task_id> --goal "<goal>" --by <planner|solo> --mode <cowork|solo>`. If binding, run `orbit bind` with detected harness, `cwd`, and chosen transport (`--transport acp --latest`, `--transport tmux_pane --handle "$TMUX_PANE" --pid $$`, or `--transport external_card`). Report `.orbit/tasks/<task_id>/state.md`, seat, and `orbit tui` tip; never bulk-read sibling boards or start coding unconfirmed.
