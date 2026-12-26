@@ -37,13 +37,13 @@ Every skill accepts **zero arguments, partial arguments, or natural language (EN
 ### 1. `create-task` — Create a new Orbit task *(guided step-by-step)*
 
 - **When to use:** Starting a brand-new `solo` or `cowork` task from inside your coding agent CLI.
-- **Recommended usage:** Run bare **`/create-task`** — walks you through one single-choice question per turn (goal/name → work mode → session role → transport protocol filtered by your global `settings.json` & live environment), with a 1-line description and `(Recommended)` tag on every choice. Also accepts partial/natural-language input (`/create-task fix cold start under 12s solo`) and skips answered steps.
+- **Recommended usage:** Run bare **`/create-task`** — walks you through goal/name → work mode → session role → transport protocol (filtered by your global `settings.json` & live environment), with a 1-line description and `(Recommended)` tag on every choice: **one picker per turn** on hosts with native `↑/↓` pickers (Antigravity / Claude Code), or **all remaining choices in one numbered message** on text-only chat hosts (Pi / Codex) for a single reply. Also accepts partial/natural-language input (`/create-task fix cold start under 12s solo`) and skips answered steps.
 - **What it does:** Checks workspace readiness (offering `orbit init` if needed), creates the task atomically via `orbit init-task`, and optionally binds your current session via `orbit bind`.
 
 ### 2. `bind-task` — Bind this session to an existing task *(guided step-by-step)*
 
 - **When to use:** Attaching a fresh or resumed agent session to an existing task (`planner`, `executor`, `reviewer`, or `solo`).
-- **Recommended usage:** Run bare **`/bind-task`** — walks you through one single-choice question per turn (active task → open role with live occupancy → available transport from `settings.json` & live env), with descriptions and `(Recommended)` defaults. Also accepts direct args (`/bind-task orbit_opt executor`).
+- **Recommended usage:** Run bare **`/bind-task`** — guides you through active task → open role with live occupancy → available transport from `settings.json` & live env, with descriptions and `(Recommended)` defaults (**one picker per turn** on picker-capable hosts, **one compact numbered message** on text-only hosts). Also accepts direct args (`/bind-task orbit_opt executor`).
 - **What it does:** Never guesses by recency, refuses to steal another live seat without `--replace`, runs `orbit bind`, and loads **only** that task's `state.md` and active stage.
 
 ### 3. `fork-task` — Branch a parallel track safely

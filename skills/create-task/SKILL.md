@@ -6,14 +6,14 @@ disable-model-invocation: true
 
 # Create task
 
-Run only when explicitly invoked. Bare `/create-task` is the **recommended** flow: ask **one question per turn** using single-choice options (host picker UI if available, else numbered list), with a short description and `(Recommended)` first. Accepts **zero arguments**, partial args, or **natural language** (EN/ZH) — skip answered steps and reply in the user's language (`~/.config/orbit/settings.json` `language` or prompt language).
+Run only when explicitly invoked. Bare `/create-task` is **recommended**. Adapt to host capability: with a native picker tool (`ask_question` / `AskUserQuestion`), ask **one question per turn**; in text-only chat (Pi/Codex), show all remaining choices in **one numbered message** for a single reply (e.g. `fix bug; 1 1 1` or `defaults`). Include short descriptions, put `(Recommended)` first, accept **zero arguments**, partial args, or **natural language** (EN/ZH), skip answered steps, and match user language (`settings.json` or prompt).
 
 ## Pre-flight (read-only)
 
 1. Check `ORBIT.md`/`.orbit/` via `orbit status --format text` (fallback: `python3 .orbit/tools/coord.py status --format text`). If uninitialized, ask single-choice (`Initialize Orbit here (Recommended)` / `Cancel`) before running `orbit init`.
 2. Read `~/.config/orbit/settings.json` (`acp_harnesses`, `language`, any `transports`/`default_transport`) and `$TMUX_PANE`.
 
-## Guided flow (one question per turn; skip answered steps)
+## Guided flow (skip answered steps)
 
 1. **Goal & task name:** Ask for the goal and optional `snake_case` `task_id` (<=64 chars; auto-derive a non-colliding `snake_case` ID if omitted).
 2. **Work mode (single-choice):**

@@ -6,14 +6,14 @@ disable-model-invocation: true
 
 # Bind task
 
-Run only when explicitly invoked. Bare `/bind-task` is the **recommended** flow: ask **one question per turn** using single-choice options (host picker UI if available, else numbered list), with a short description and `(Recommended)` first. Accepts **zero arguments**, partial args, or **natural language** (EN/ZH) — skip answered steps and reply in the user's language (`~/.config/orbit/settings.json` `language` or prompt language).
+Run only when explicitly invoked. Bare `/bind-task` is **recommended**. Adapt to host capability: with a native picker tool (`ask_question` / `AskUserQuestion`), ask **one question per turn**; in text-only chat (Pi/Codex), show all remaining choices in **one numbered message** for a single reply (e.g. `1 2 1` or `defaults`). Include short descriptions, put `(Recommended)` first, accept **zero arguments**, partial args, or **natural language** (EN/ZH), skip answered steps, and match user language (`settings.json` or prompt).
 
 ## Pre-flight (read-only)
 
 1. Run `orbit status --format text` (fallback: `coord.py status --format text`) and `orbit seats --format text`.
 2. Read `~/.config/orbit/settings.json` (`acp_harnesses`, `language`, any `transports`/`default_transport`) and `$TMUX_PANE`.
 
-## Guided flow (one question per turn; skip answered steps)
+## Guided flow (skip answered steps)
 
 1. **Select task (single-choice; never guess by recency):** List active tasks with `State` + short `Goal`/`Next`, plus `/create-task` if none exist or `Discussion only`.
 2. **Select role (single-choice):** Show descriptions, mark the best open role `(Recommended)`, and flag live occupied seats (require confirmation before `--replace`):

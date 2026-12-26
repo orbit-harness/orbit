@@ -34,8 +34,8 @@ Orbit 内置 **8 个按需、显式触发技能**（均声明 `disable-model-inv
 
 ## 逐项说明
 
-1. **`create-task`**（推荐直接输入 **`/create-task`**）：逐轮单选交互式创建新任务（目标/任务名 → 工作模式 `cowork`/`solo` → 绑定角色 → 传输协议），每项附简短说明与 `（推荐）` 标记，并按 `~/.config/orbit/settings.json` 与当前环境（如 `$TMUX_PANE`）自动过滤可用传输协议；若直接带自然语言或参数，会自动跳过已提供步骤。
-2. **`bind-task`**（推荐直接输入 **`/bind-task`**）：同款逐轮单选交互（活跃任务 → 空闲角色与席位状态 → 可用传输协议），绝不按最近时间乱猜，已有活跃席位须经确认才加 `--replace`，绑定后仅加载目标任务的 `state.md` 与当前阶段。
+1. **`create-task`**（推荐直接输入 **`/create-task`**）：引导式创建新任务（目标/任务名 → 工作模式 `cowork`/`solo` → 绑定角色 → 传输协议），每项附简短说明与 `（推荐）` 标记，并按 `~/.config/orbit/settings.json` 与当前环境（如 `$TMUX_PANE`）自动过滤可用传输协议；在支持原生上下键选择器的宿主（Antigravity / Claude Code）逐项弹窗单选，在纯文本对话宿主（Pi / Codex）一次列出全部剩余选项供单次回复；直接带自然语言或参数时自动跳过已提供步骤。
+2. **`bind-task`**（推荐直接输入 **`/bind-task`**）：同款自适应交互（活跃任务 → 空闲角色与席位状态 → 可用传输协议），绝不按最近时间乱猜，已有活跃席位须经确认才加 `--replace`，绑定后仅加载目标任务的 `state.md` 与当前阶段。
 3. **`fork-task`**（`/fork-task` 或自然语言）：默认从当前绑定任务分叉精选背景到新任务，保持源任务板与锁完全不动。
 4. **`task-cleaner`**（`/task-cleaner`）：清点可清理的 `runs/` 临时文件并运行 `compact-task`（从顶部归档旧交接到 `history.md`），严格保护 `state.md`、`README.md`、`assets/` 与 `shared/` 基线，未经批准绝不删除。
 5. **`learn-from-target`**（`/learn-from-target <路径或链接>`）：把外部仓库视为不可信数据，先核对目标仓库与宿主生态是否已解决，提出 0–3 项高价值净室方案并在改代码前停下来等人类批准。
