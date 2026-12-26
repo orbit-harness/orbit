@@ -47,6 +47,7 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                         ),
                     ]))
                 }
+                RailRow::Spacer => ListItem::new(Line::default()),
                 RailRow::SectionHeader(raw_title) => {
                     // Parse "ACTIVE (1)" -> left="ACTIVE", right="1" on subtle_bg band
                     let (title, count) = split_header_count(raw_title);
@@ -55,7 +56,15 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                     } else {
                         title.as_str()
                     };
-                    section_band_item(display_title, &count, inner_w, theme, false, state.ascii)
+                    section_band_item(
+                        display_title,
+                        &count,
+                        inner_w,
+                        theme,
+                        false,
+                        false,
+                        state.ascii,
+                    )
                 }
                 RailRow::Task {
                     task_id,
@@ -66,6 +75,14 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                     let state_str = t.map(|t| t.state.as_str()).unwrap_or("ready");
                     let icon = sym.state_icon(state_str);
                     let is_selected_task = state.selected_task.as_deref() == Some(task_id.as_str());
+                    let expanded = !*closed && state.expanded_tasks.contains(task_id);
+                    let fold_ic = if *closed {
+                        " "
+                    } else if expanded {
+                        sym.fold_open
+                    } else {
+                        sym.fold_closed
+                    };
                     let state_color = if *closed {
                         theme.muted
                     } else if *needs_attention {
@@ -73,14 +90,17 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                     } else {
                         theme.state_color(state_str)
                     };
-                    let lead = if is_cur {
-                        format!(" {}", sym.cursor)
+                    let fold_color = if is_cur || is_selected_task {
+                        theme.accent
                     } else {
-                        format!(" {icon}")
+                        theme.muted
                     };
+                    let fold_prefix = format!(" {fold_ic} ");
+                    let state_prefix = format!("{icon} ");
                     let sep = if state.ascii { " | " } else { " · " };
                     let state_suffix = format!("{sep}{state_str}");
-                    let lead_w = UnicodeWidthStr::width(lead.as_str()) + 1;
+                    let lead_w = UnicodeWidthStr::width(fold_prefix.as_str())
+                        + UnicodeWidthStr::width(state_prefix.as_str());
                     let suffix_w = UnicodeWidthStr::width(state_suffix.as_str());
                     let name_budget = inner_w.saturating_sub(lead_w + suffix_w);
                     let name = truncate_display(task_id, name_budget.max(4), state.ascii);
@@ -91,8 +111,8 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                         name_st = name_st.add_modifier(Modifier::BOLD);
                     }
                     ListItem::new(Line::from(vec![
-                        Span::styled(lead, Style::default().fg(state_color)),
-                        Span::raw(" "),
+                        Span::styled(fold_prefix, Style::default().fg(fold_color)),
+                        Span::styled(state_prefix, Style::default().fg(state_color)),
                         Span::styled(name, name_st),
                         Span::styled(sep, Style::default().fg(theme.muted)),
                         Span::styled(state_str.to_string(), Style::default().fg(state_color)),
@@ -106,7 +126,8 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                     let active = state.selected_task.as_deref() == Some(task_id.as_str())
                         && &state.active_doc == doc;
                     let mark = if active { sym.bullet } else { " " };
-                    let text = truncate_display(&format!("  {mark} {label}"), inner_w, state.ascii);
+                    let text =
+                        truncate_display(&format!("   {mark} {label}"), inner_w, state.ascii);
                     let st = if active {
                         Style::default()
                             .fg(theme.accent)
@@ -123,7 +144,7 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                     } else {
                         sym.fold_closed
                     };
-                    let left = format!("  {ic} stages/");
+                    let left = format!("   {ic} stages/");
                     let count_str = format!(" ({count})");
                     ListItem::new(Line::from(vec![
                         Span::styled(
@@ -145,7 +166,7 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                     } else {
                         sym.fold_closed
                     };
-                    let indent = "  ".repeat(depth + 1);
+                    let indent = format!("   {}", "  ".repeat(*depth));
                     let text =
                         truncate_display(&format!("{indent}{ic} {label}"), inner_w, state.ascii);
                     ListItem::new(Line::from(Span::styled(
@@ -190,7 +211,7 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                         && v5_for_task.is_some_and(|v5| {
                             stage_is_completed_with_progress(v5, &stage_stem, stage_prog.as_ref())
                         });
-                    let indent = "  ".repeat(depth + 1);
+                    let indent = format!("   {}", "  ".repeat(*depth));
                     let (mark, mark_color) = if *is_active_stage {
                         (
                             if stage_done { sym.done } else { sym.dot_on },
@@ -265,6 +286,7 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                         &count_str,
                         inner_w,
                         theme,
+                        true,
                         !state.show_closed,
                         state.ascii,
                     )
@@ -276,6 +298,7 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                         &count_str,
                         inner_w,
                         theme,
+                        true,
                         !state.show_claims,
                         state.ascii,
                     )
@@ -344,13 +367,19 @@ fn section_band_item(
     count: &str,
     width: usize,
     theme: &crate::theme::Theme,
+    collapsible: bool,
     collapsed: bool,
     ascii: bool,
 ) -> ListItem<'static> {
     let sym = SymbolSet::for_ascii(ascii);
     let bg = theme.subtle_bg;
-    let lead = if collapsed {
-        format!(" {} {title}", sym.fold_closed)
+    let lead = if collapsible {
+        let ic = if collapsed {
+            sym.fold_closed
+        } else {
+            sym.fold_open
+        };
+        format!(" {ic} {title}")
     } else {
         format!(" {title}")
     };

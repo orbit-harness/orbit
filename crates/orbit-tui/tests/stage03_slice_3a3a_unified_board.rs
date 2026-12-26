@@ -687,3 +687,90 @@ fn board_current_state_semantic_highlights_line_spacing_and_no_doc_tab_bar() {
         "expected breathing space between handoffs: newest={newest_y}, older={older_y}"
     );
 }
+
+#[test]
+fn board_rail_fold_icon_updates_live_and_spacing_skips_spacers() {
+    let tmp = TempRoot::new("rail_fold");
+    seed_v5_task(tmp.path(), "fold_task");
+
+    let mut state = new_state(tmp.path(), "fold_task", false, 140, 36);
+    state.focus = FocusPane::Rail;
+    let rows = state.build_rail_rows();
+    // Breathing spacer rows exist between Palette/sections/Closed/Claims.
+    assert!(
+        rows.iter().any(|r| matches!(r, RailRow::Spacer)),
+        "Board rail should include spacer rows for readable vertical spacing"
+    );
+
+    // Focus the expanded task row and verify its left fold chevron is `▾` (NOT stuck at `▸`).
+    let task_idx = rows
+        .iter()
+        .position(|r| matches!(r, RailRow::Task { task_id, .. } if task_id == "fold_task"))
+        .expect("fold_task row");
+    state.rail_cursor = task_idx;
+    assert!(state.expanded_tasks.contains("fold_task"));
+    let expanded_screen = buf_text(&render_buf(&state, 140, 36));
+    let task_line_open = expanded_screen
+        .lines()
+        .skip(3)
+        .find(|l| l.contains("fold_task"))
+        .expect("fold_task rendered rail line");
+    assert!(
+        task_line_open.contains("▾"),
+        "focused expanded task must show open chevron ▾, got: {task_line_open:?}"
+    );
+
+    // Toggle fold with Enter -> chevron must immediately flip to `▸`.
+    state.reduce(key(KeyCode::Enter));
+    assert!(!state.expanded_tasks.contains("fold_task"));
+    let collapsed_screen = buf_text(&render_buf(&state, 140, 36));
+    let task_line_closed = collapsed_screen
+        .lines()
+        .skip(3)
+        .find(|l| l.contains("fold_task"))
+        .expect("fold_task collapsed rail line");
+    assert!(
+        task_line_closed.contains("▸"),
+        "focused collapsed task must show closed chevron ▸, got: {task_line_closed:?}"
+    );
+    assert!(
+        !task_line_closed.contains("▾"),
+        "collapsed task must not keep open chevron ▾, got: {task_line_closed:?}"
+    );
+
+    // Collapsible sections (CLOSED) flip cleanly between ▸ and ▾ without losing chevron.
+    let closed_line_before = collapsed_screen
+        .lines()
+        .find(|l| l.contains("CLOSED"))
+        .expect("CLOSED header");
+    assert!(
+        closed_line_before.contains("▸ CLOSED"),
+        "collapsed CLOSED section should show ▸, got: {closed_line_before:?}"
+    );
+    let closed_idx = state
+        .build_rail_rows()
+        .iter()
+        .position(|r| matches!(r, RailRow::ClosedToggle))
+        .expect("closed toggle");
+    state.rail_cursor = closed_idx;
+    state.reduce(key(KeyCode::Enter));
+    assert!(state.show_closed);
+    let closed_open_screen = buf_text(&render_buf(&state, 140, 36));
+    let closed_line_after = closed_open_screen
+        .lines()
+        .find(|l| l.contains("CLOSED"))
+        .expect("CLOSED header expanded");
+    assert!(
+        closed_line_after.contains("▾ CLOSED"),
+        "expanded CLOSED section should show ▾, got: {closed_line_after:?}"
+    );
+
+    // Keyboard Up/Down skips RailRow::Spacer and RailRow::SectionHeader cleanly.
+    state.rail_cursor = 0; // SearchBar
+    state.reduce(key(KeyCode::Down));
+    let landed = state.build_rail_rows()[state.rail_cursor].clone();
+    assert!(
+        !matches!(landed, RailRow::Spacer | RailRow::SectionHeader(_)),
+        "Down from SearchBar must skip Spacer and SectionHeader, landed on: {landed:?}"
+    );
+}

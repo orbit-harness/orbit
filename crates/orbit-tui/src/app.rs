@@ -98,6 +98,7 @@ pub enum BoardDocKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RailRow {
     SearchBar,
+    Spacer,
     SectionHeader(String),
     Task {
         task_id: String,
@@ -990,14 +991,14 @@ impl AppState {
 
     pub fn build_rail_rows(&self) -> Vec<RailRow> {
         let (attention, active, closed) = self.classified_tasks();
-        let mut rows = vec![RailRow::SearchBar];
+        let mut rows = vec![RailRow::SearchBar, RailRow::Spacer];
 
         if !attention.is_empty() {
             rows.push(RailRow::SectionHeader(format!(
                 "NEEDS YOU ({})",
                 attention.len()
             )));
-            for t in &attention {
+            for (idx, t) in attention.iter().enumerate() {
                 rows.push(RailRow::Task {
                     task_id: t.task.clone(),
                     needs_attention: true,
@@ -1005,12 +1006,16 @@ impl AppState {
                 });
                 if self.expanded_tasks.contains(&t.task) {
                     self.push_task_doc_rows(&mut rows, t);
+                    if idx + 1 < attention.len() {
+                        rows.push(RailRow::Spacer);
+                    }
                 }
             }
+            rows.push(RailRow::Spacer);
         }
 
         rows.push(RailRow::SectionHeader(format!("ACTIVE ({})", active.len())));
-        for t in &active {
+        for (idx, t) in active.iter().enumerate() {
             rows.push(RailRow::Task {
                 task_id: t.task.clone(),
                 needs_attention: false,
@@ -1018,9 +1023,13 @@ impl AppState {
             });
             if self.expanded_tasks.contains(&t.task) {
                 self.push_task_doc_rows(&mut rows, t);
+                if idx + 1 < active.len() {
+                    rows.push(RailRow::Spacer);
+                }
             }
         }
 
+        rows.push(RailRow::Spacer);
         rows.push(RailRow::ClosedToggle);
         if self.show_closed {
             for t in &closed {
@@ -1032,6 +1041,7 @@ impl AppState {
             }
         }
 
+        rows.push(RailRow::Spacer);
         rows.push(RailRow::ClaimsToggle);
         if self.show_claims {
             for idx in 0..self.status.claims.len() {
@@ -1742,7 +1752,10 @@ impl AppState {
         let mut idx = self.rail_cursor.min(rows.len() - 1) as isize;
         for _ in 0..rows.len() {
             idx = (idx + delta).clamp(0, (rows.len() - 1) as isize);
-            if !matches!(rows[idx as usize], RailRow::SectionHeader(_)) {
+            if !matches!(
+                rows[idx as usize],
+                RailRow::SectionHeader(_) | RailRow::Spacer
+            ) {
                 self.rail_cursor = idx as usize;
                 return;
             }
@@ -2367,9 +2380,11 @@ impl AppState {
                 let idx = (row - inner.y) as usize;
                 let rows = self.build_rail_rows();
                 if idx < rows.len() {
-                    self.rail_cursor = idx;
                     self.focus = FocusPane::Rail;
-                    self.activate_rail_row();
+                    if !matches!(rows[idx], RailRow::Spacer | RailRow::SectionHeader(_)) {
+                        self.rail_cursor = idx;
+                        self.activate_rail_row();
+                    }
                 }
             } else {
                 self.focus = FocusPane::Rail;
@@ -4058,7 +4073,7 @@ impl AppState {
                     }
                 }
             }
-            RailRow::SectionHeader(_) => {}
+            RailRow::SectionHeader(_) | RailRow::Spacer => {}
         }
         Vec::new()
     }
