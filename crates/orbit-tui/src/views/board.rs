@@ -386,7 +386,11 @@ fn render_role_roster_strip(state: &AppState, v5: &TaskStateV5, frame: &mut Fram
         };
 
         let status_lbl = activity.label();
-        let icon = sym.state_icon(status_lbl);
+        let icon = if activity == RoleActivity::Working {
+            sym.working_spinner(state.anim_frame)
+        } else {
+            sym.state_icon(status_lbl)
+        };
         let color = theme.state_color(status_lbl);
 
         lines.push(Line::from(vec![
@@ -467,7 +471,11 @@ fn render_slices_strip(state: &AppState, v5: &TaskStateV5, frame: &mut Frame, ar
             .unwrap_or_default();
         let owner = s.owner.as_deref().unwrap_or("-");
         let st_str = s.state.as_str();
-        let icon = sym.state_icon(st_str);
+        let icon = if st_str == "running" {
+            sym.working_spinner(state.anim_frame)
+        } else {
+            sym.state_icon(st_str)
+        };
         let st_color = theme.state_color(st_str);
         lines.push(Line::from(vec![
             Span::styled(
@@ -527,7 +535,10 @@ fn render_document_body(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
                     .spans
                     .push(Span::styled("  ", Style::default().bg(theme.panel_bg)));
                 state_line.spans.push(Span::styled(
-                    format!("{} running ({roles_txt})", sym.running),
+                    format!(
+                        "{} running ({roles_txt})",
+                        sym.working_spinner(state.anim_frame)
+                    ),
                     Style::default()
                         .fg(theme.accent)
                         .bg(theme.panel_bg)

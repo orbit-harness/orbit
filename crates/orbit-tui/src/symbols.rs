@@ -161,6 +161,18 @@ impl SymbolSet {
             _ => self.dot_off,
         }
     }
+
+    /// Subtle 4-frame orbital working spinner (`◐ ◓ ◑ ◒` in Unicode, `| / - \` in ASCII).
+    pub fn working_spinner(&self, frame: u64) -> &'static str {
+        const UNICODE_FRAMES: [&str; 4] = ["◐", "◓", "◑", "◒"];
+        const ASCII_FRAMES: [&str; 4] = ["|", "/", "-", "\\"];
+        let idx = (frame % 4) as usize;
+        if self.ascii {
+            ASCII_FRAMES[idx]
+        } else {
+            UNICODE_FRAMES[idx]
+        }
+    }
 }
 
 /// Determine whether ASCII mode should be enabled from CLI `--ascii`, `ORBIT_ASCII=1`,
@@ -311,6 +323,9 @@ mod tests {
                 tok.is_ascii(),
                 "non-ASCII token in ASCII SymbolSet: {tok:?}"
             );
+        }
+        for frame in 0..4 {
+            assert!(s.working_spinner(frame).is_ascii());
         }
     }
 }

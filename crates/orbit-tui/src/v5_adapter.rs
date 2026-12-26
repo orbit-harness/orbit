@@ -238,11 +238,21 @@ pub fn load_live_runtime(
     }
 
     // Probe local harness session transcript files (Antigravity `transcript.jsonl`, Pi session
-    // `.jsonl`, Claude Code `.jsonl`) for bound live seats so interactive turns — even outside
-    // `orbitd` ACP wakes and on read-only/planning turns — immediately reflect real `working`
-    // vs `idle` activity on Board and Role Seat Roster!
+    // `.jsonl`, Claude Code `.jsonl`) for bound live seats — both ACP seats (by exact
+    // `acp_session_id`) and `tmux_pane` / `orbit_pty` seats (falling back to the newest
+    // unclaimed local transcript for that harness & cwd) so interactive turns immediately
+    // reflect real `working` vs `idle` activity on Board and Role Seat Roster!
+    let all_claimed_sids: HashSet<String> = load_all_sessions(root)
+        .into_iter()
+        .chain(sessions.iter().cloned())
+        .filter_map(|s| s.acp_session_id)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
     for seat in sessions {
-        if seat.liveness == LivenessState::Live && probe_harness_session_working(seat) {
+        if seat.liveness == LivenessState::Live
+            && probe_harness_session_working_with_claimed(seat, &all_claimed_sids, Some(root))
+        {
             in_flight_roles.insert(seat.role.clone());
         }
     }
@@ -628,14 +638,17 @@ pub fn load_repo_trusted(root: &Path) -> bool {
 /// to detect live interactive turns in real time (outside `orbitd` ACP wakes and without relying
 /// on agents manually toggling `state.md` on read-only/planning turns).
 pub fn probe_harness_session_working(seat: &SessionRecord) -> bool {
-    let Some(sid) = seat
-        .acp_session_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    else {
-        return false;
-    };
+    probe_harness_session_working_with_claimed(seat, &HashSet::new(), None)
+}
+
+/// Multi-task aware transcript probe: uses exact `acp_session_id` when present, and falls back
+/// for `tmux_pane` / `orbit_pty` seats (which lack `acp_session_id`) by scanning the newest
+/// unclaimed session transcript matching `seat.harness` + `seat.cwd`.
+pub fn probe_harness_session_working_with_claimed(
+    seat: &SessionRecord,
+    claimed_sids: &HashSet<String>,
+    fallback_root: Option<&Path>,
+) -> bool {
     let Some(home) = std::env::var_os("ORBIT_HOME")
         .filter(|v| !v.is_empty())
         .or_else(|| std::env::var_os("HOME").filter(|v| !v.is_empty()))
@@ -649,10 +662,32 @@ pub fn probe_harness_session_working(seat: &SessionRecord) -> bool {
         .unwrap_or("")
         .trim()
         .to_ascii_lowercase();
+    if let Some(sid) = seat
+        .acp_session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return match harness.as_str() {
+            "antigravity" | "agy" => probe_antigravity_transcript(&home, sid),
+            "pi" => probe_pi_session(&home, seat.cwd.as_deref(), sid),
+            "claude-code" | "claude" => probe_claude_session(&home, sid),
+            _ => false,
+        };
+    }
+    let effective_cwd: Option<String> = seat
+        .cwd
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| fallback_root.map(|r| r.to_string_lossy().to_string()));
     match harness.as_str() {
-        "antigravity" | "agy" => probe_antigravity_transcript(&home, sid),
-        "pi" => probe_pi_session(&home, seat.cwd.as_deref(), sid),
-        "claude-code" | "claude" => probe_claude_session(&home, sid),
+        "pi" => probe_latest_unclaimed_pi_session(&home, effective_cwd.as_deref(), claimed_sids),
+        "antigravity" | "agy" => probe_latest_unclaimed_antigravity_transcript(&home, claimed_sids),
+        "claude-code" | "claude" => {
+            probe_latest_unclaimed_claude_session(&home, effective_cwd.as_deref(), claimed_sids)
+        }
         _ => false,
     }
 }
@@ -698,19 +733,11 @@ fn read_tail_json_lines(path: &Path, max_bytes: u64) -> Vec<Value> {
     out
 }
 
-fn probe_antigravity_transcript(home: &Path, sid: &str) -> bool {
-    let path = home
-        .join(".gemini")
-        .join("antigravity-cli")
-        .join("brain")
-        .join(sid)
-        .join(".system_generated")
-        .join("logs")
-        .join("transcript.jsonl");
-    if !file_mtime_within(&path, Duration::from_secs(300)) {
+fn is_antigravity_transcript_working(path: &Path, max_age: Duration) -> bool {
+    if !file_mtime_within(path, max_age) {
         return false;
     }
-    let entries = read_tail_json_lines(&path, 32 * 1024);
+    let entries = read_tail_json_lines(path, 32 * 1024);
     let Some(last) = entries.last() else {
         return false;
     };
@@ -724,6 +751,59 @@ fn probe_antigravity_transcript(home: &Path, sid: &str) -> bool {
         return true;
     }
     matches!(ty, "USER_INPUT" | "GENERIC") || (ty == "PLANNER_RESPONSE" && has_tool_calls)
+}
+
+fn probe_antigravity_transcript(home: &Path, sid: &str) -> bool {
+    let path = home
+        .join(".gemini")
+        .join("antigravity-cli")
+        .join("brain")
+        .join(sid)
+        .join(".system_generated")
+        .join("logs")
+        .join("transcript.jsonl");
+    is_antigravity_transcript_working(&path, Duration::from_secs(300))
+}
+
+fn probe_latest_unclaimed_antigravity_transcript(
+    home: &Path,
+    claimed_sids: &HashSet<String>,
+) -> bool {
+    let brain_dir = home.join(".gemini").join("antigravity-cli").join("brain");
+    let Ok(entries) = fs::read_dir(&brain_dir) else {
+        return false;
+    };
+    let mut newest: Option<(SystemTime, PathBuf)> = None;
+    for ent in entries.flatten() {
+        let Some(sid) = ent.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        if claimed_sids.contains(&sid) {
+            continue;
+        }
+        let path = ent
+            .path()
+            .join(".system_generated")
+            .join("logs")
+            .join("transcript.jsonl");
+        let Ok(meta) = fs::metadata(&path) else {
+            continue;
+        };
+        let Ok(mtime) = meta.modified() else {
+            continue;
+        };
+        if SystemTime::now()
+            .duration_since(mtime)
+            .is_ok_and(|age| age > Duration::from_secs(180))
+        {
+            continue;
+        }
+        if newest.as_ref().is_none_or(|(best, _)| mtime > *best) {
+            newest = Some((mtime, path));
+        }
+    }
+    newest
+        .is_some_and(|(_, path)| is_antigravity_transcript_working(&path, Duration::from_secs(180)))
 }
 
 fn pi_cwd_slug(cwd: &str) -> String {
@@ -765,14 +845,11 @@ fn find_pi_session_file(home: &Path, cwd: Option<&str>, sid: &str) -> Option<Pat
     None
 }
 
-fn probe_pi_session(home: &Path, cwd: Option<&str>, sid: &str) -> bool {
-    let Some(path) = find_pi_session_file(home, cwd, sid) else {
-        return false;
-    };
-    if !file_mtime_within(&path, Duration::from_secs(300)) {
+fn is_pi_session_file_working(path: &Path, max_age: Duration) -> bool {
+    if !file_mtime_within(path, max_age) {
         return false;
     }
-    let entries = read_tail_json_lines(&path, 32 * 1024);
+    let entries = read_tail_json_lines(path, 32 * 1024);
     let Some(last_msg) = entries
         .iter()
         .rev()
@@ -792,6 +869,76 @@ fn probe_pi_session(home: &Path, cwd: Option<&str>, sid: &str) -> bool {
     }
 }
 
+fn probe_pi_session(home: &Path, cwd: Option<&str>, sid: &str) -> bool {
+    let Some(path) = find_pi_session_file(home, cwd, sid) else {
+        return false;
+    };
+    is_pi_session_file_working(&path, Duration::from_secs(300))
+}
+
+fn probe_latest_unclaimed_pi_session(
+    home: &Path,
+    cwd: Option<&str>,
+    claimed_sids: &HashSet<String>,
+) -> bool {
+    let Some(cwd_str) = cwd else {
+        return false;
+    };
+    let dir = home
+        .join(".pi")
+        .join("agent")
+        .join("sessions")
+        .join(pi_cwd_slug(cwd_str));
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return false;
+    };
+    let mut newest: Option<(SystemTime, PathBuf)> = None;
+    for ent in entries.flatten() {
+        let path = ent.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !name.ends_with(".jsonl") {
+            continue;
+        }
+        if claimed_sids.iter().any(|sid| name.contains(sid.as_str())) {
+            continue;
+        }
+        let Ok(meta) = fs::metadata(&path) else {
+            continue;
+        };
+        let Ok(mtime) = meta.modified() else {
+            continue;
+        };
+        if SystemTime::now()
+            .duration_since(mtime)
+            .is_ok_and(|age| age > Duration::from_secs(300))
+        {
+            continue;
+        }
+        if newest.as_ref().is_none_or(|(best, _)| mtime > *best) {
+            newest = Some((mtime, path));
+        }
+    }
+    newest.is_some_and(|(_, path)| is_pi_session_file_working(&path, Duration::from_secs(300)))
+}
+
+fn is_claude_session_file_working(path: &Path, max_age: Duration) -> bool {
+    if !file_mtime_within(path, max_age) {
+        return false;
+    }
+    let entries = read_tail_json_lines(path, 32 * 1024);
+    let Some(last) = entries.last() else {
+        return false;
+    };
+    let ty = last.get("type").and_then(Value::as_str).unwrap_or("");
+    let stop = last
+        .get("message")
+        .and_then(|m| m.get("stop_reason"))
+        .and_then(Value::as_str);
+    ty == "user" || stop == Some("tool_use")
+}
+
 fn probe_claude_session(home: &Path, sid: &str) -> bool {
     let base = home.join(".claude").join("projects");
     let target = format!("{sid}.jsonl");
@@ -801,22 +948,52 @@ fn probe_claude_session(home: &Path, sid: &str) -> bool {
     for ent in dirs.flatten() {
         let candidate = ent.path().join(&target);
         if candidate.is_file() {
-            if !file_mtime_within(&candidate, Duration::from_secs(120)) {
-                return false;
-            }
-            let entries = read_tail_json_lines(&candidate, 32 * 1024);
-            let Some(last) = entries.last() else {
-                return false;
-            };
-            let ty = last.get("type").and_then(Value::as_str).unwrap_or("");
-            let stop = last
-                .get("message")
-                .and_then(|m| m.get("stop_reason"))
-                .and_then(Value::as_str);
-            return ty == "user" || stop == Some("tool_use");
+            return is_claude_session_file_working(&candidate, Duration::from_secs(120));
         }
     }
     false
+}
+
+fn probe_latest_unclaimed_claude_session(
+    home: &Path,
+    cwd: Option<&str>,
+    claimed_sids: &HashSet<String>,
+) -> bool {
+    let Some(cwd_str) = cwd else {
+        return false;
+    };
+    let slug = format!("-{}", cwd_str.trim().trim_matches('/').replace('/', "-"));
+    let dir = home.join(".claude").join("projects").join(slug);
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return false;
+    };
+    let mut newest: Option<(SystemTime, PathBuf)> = None;
+    for ent in entries.flatten() {
+        let path = ent.path();
+        let Some(stem) = path.file_stem().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if path.extension().and_then(|e| e.to_str()) != Some("jsonl") || claimed_sids.contains(stem)
+        {
+            continue;
+        }
+        let Ok(meta) = fs::metadata(&path) else {
+            continue;
+        };
+        let Ok(mtime) = meta.modified() else {
+            continue;
+        };
+        if SystemTime::now()
+            .duration_since(mtime)
+            .is_ok_and(|age| age > Duration::from_secs(120))
+        {
+            continue;
+        }
+        if newest.as_ref().is_none_or(|(best, _)| mtime > *best) {
+            newest = Some((mtime, path));
+        }
+    }
+    newest.is_some_and(|(_, path)| is_claude_session_file_working(&path, Duration::from_secs(120)))
 }
 
 /// GPFS/NFS-safe mtime/size signature covering both v4 Markdown, v5 JSON SSOT, daemon & inbox files.

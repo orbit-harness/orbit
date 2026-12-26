@@ -488,6 +488,8 @@ pub struct AppState {
     pub mouse_capture: bool,
     pub dirty: bool,
     pub focused: bool,
+    /// Subtle 4-frame orbital spinner counter advanced on `TickLog` only while a role is working.
+    pub anim_frame: u64,
     pub terminal_size: (u16, u16),
     pub last_watch_sig: String,
     pub cas_badge: CasBadge,
@@ -560,6 +562,7 @@ impl AppState {
             mouse_capture: true,
             dirty: true,
             focused: true,
+            anim_frame: 0,
             terminal_size,
             last_watch_sig: String::new(),
             cas_badge,
@@ -575,6 +578,16 @@ impl AppState {
         app.reload_active_doc();
         app.sync_rail_cursor_to_selected();
         app
+    }
+
+    /// Whether any role on the active Board or Live view is currently working (drives subtle spinner).
+    pub fn has_working_role(&self) -> bool {
+        self.live_runtime
+            .role_activity
+            .values()
+            .any(|a| *a == crate::v5_adapter::RoleActivity::Working)
+            || !self.live_runtime.in_flight_roles.is_empty()
+            || self.live.has_running_role()
     }
 
     pub fn set_theme_kind(&mut self, kind: ThemeKind) {
@@ -1946,6 +1959,10 @@ impl AppState {
                     let prev_running = self.live.has_running_role();
                     self.refresh_live_state();
                     if self.live.has_running_role() != prev_running {
+                        self.dirty = true;
+                    }
+                    if self.has_working_role() {
+                        self.anim_frame = self.anim_frame.wrapping_add(1);
                         self.dirty = true;
                     }
                 }

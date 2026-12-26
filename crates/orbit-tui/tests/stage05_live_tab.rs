@@ -1702,8 +1702,11 @@ fn board_syncs_on_tick_log_shows_live_running_badge_and_suppresses_sender_double
     let board_screen = render_text(&app, 120, 36);
     assert!(board_screen.contains("wakes 3/10"), "{board_screen}");
     assert!(
-        board_screen.contains("● running (executor)"),
-        "Board State line must display live running role badge: {board_screen}"
+        board_screen.contains("◐ running (executor)")
+            || board_screen.contains("◓ running (executor)")
+            || board_screen.contains("◑ running (executor)")
+            || board_screen.contains("◒ running (executor)"),
+        "Board State line must display animated running role badge: {board_screen}"
     );
 
     // If orbitd stops (pid.json removed) while stale `in_flight` rows remain in effects.jsonl,
@@ -2055,4 +2058,153 @@ fn live_harness_transcript_probe_detects_interactive_agy_and_pi_working_vs_idle_
     assert!(zh_compact.contains("进行中"), "{zh_screen}");
     assert!(zh_compact.contains("已关闭"), "{zh_screen}");
     assert!(zh_compact.contains("资源占用"), "{zh_screen}");
+}
+
+#[test]
+fn tmux_pane_unclaimed_transcript_probe_and_board_working_spinner_animation() {
+    let repo = TempRepo::new("tmux_probe_spinner");
+    let fake_home = repo.dir.join("fake_home");
+    let cwd_str = repo.dir.to_string_lossy().to_string();
+    let slug = format!("--{}--", cwd_str.trim().trim_matches('/').replace('/', "-"));
+    let pi_dir = fake_home.join(".pi/agent/sessions").join(&slug);
+    fs::create_dir_all(&pi_dir).unwrap();
+
+    // Seed two tasks: `acp_task` claims `sid_claimed`, while `tmux_task` uses `tmux_pane` (no acp_session_id).
+    let mut rw = JsonlDirStorage::open(&repo.dir, OpenMode::ReadWrite).unwrap();
+    for tid in ["acp_task", "tmux_task"] {
+        let mut req = CreateTaskRequest::simple(tid, "Probe test", "planner/p1");
+        req.workspace = cwd_str.clone();
+        rw.create_task(req).unwrap();
+    }
+    drop(rw);
+
+    bind_role(
+        &repo.dir,
+        BindRoleRequest {
+            task_id: "acp_task".to_string(),
+            role: "executor".to_string(),
+            session_id: "executor/pi-acp".to_string(),
+            harness: Some("pi".to_string()),
+            transport: TransportKind::Acp,
+            handle: None,
+            acp_session_id: Some("sid_claimed".to_string()),
+            cwd: Some(cwd_str.clone()),
+            model: None,
+            thinking: None,
+            host: None,
+            pid: Some(std::process::id()),
+            replace: true,
+            liveness_override: None,
+        },
+        2.0,
+    )
+    .unwrap();
+    bind_role(
+        &repo.dir,
+        BindRoleRequest {
+            task_id: "tmux_task".to_string(),
+            role: "executor".to_string(),
+            session_id: "executor/pi-tmux".to_string(),
+            harness: Some("pi".to_string()),
+            transport: TransportKind::TmuxPane,
+            handle: Some("%14".to_string()),
+            acp_session_id: None,
+            cwd: Some(cwd_str.clone()),
+            model: None,
+            thinking: None,
+            host: None,
+            pid: Some(std::process::id()),
+            replace: true,
+            liveness_override: None,
+        },
+        2.0,
+    )
+    .unwrap();
+
+    let prev_home = std::env::var_os("ORBIT_HOME");
+    unsafe {
+        std::env::set_var("ORBIT_HOME", &fake_home);
+    }
+
+    // 1. Only the claimed ACP session is working -> `tmux_task` must NOT false-positive on `sid_claimed`.
+    let claimed_file = pi_dir.join("2026-12-26_sid_claimed.jsonl");
+    fs::write(
+        &claimed_file,
+        "{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":\"acp work\"}}\n",
+    )
+    .unwrap();
+    let status = read_global_status(&repo.dir, true, false).unwrap();
+    let mut app = AppState::new(
+        repo.dir.clone(),
+        status,
+        Some("tmux_task".into()),
+        false,
+        false,
+        (120, 32),
+    );
+    assert_eq!(
+        app.live_runtime.role_activity.get("executor").copied(),
+        Some(orbit_tui::v5_adapter::RoleActivity::Idle),
+        "tmux_pane seat must ignore transcripts claimed by another seat's acp_session_id"
+    );
+    let idle_frame = app.anim_frame;
+    app.reduce(AppEvent::TickLog);
+    assert_eq!(
+        app.anim_frame, idle_frame,
+        "anim_frame must stay frozen while all roles are idle"
+    );
+
+    // 2. An unclaimed local Pi session in the same cwd starts working -> `tmux_task` flips to Working
+    // and advances the subtle 4-frame orbital spinner on TickLog (`◐` -> `◓` -> `◑` -> `◒`).
+    let tmux_file = pi_dir.join("2026-12-26_sid_tmux_unclaimed.jsonl");
+    fs::write(
+        &tmux_file,
+        "{\"type\":\"message\",\"message\":{\"role\":\"assistant\",\"stopReason\":\"toolUse\"}}\n",
+    )
+    .unwrap();
+    app.reduce(AppEvent::TickLog);
+    assert_eq!(
+        app.live_runtime.role_activity.get("executor").copied(),
+        Some(orbit_tui::v5_adapter::RoleActivity::Working),
+        "tmux_pane seat must detect live working from unclaimed local Pi session"
+    );
+    let f1 = app.anim_frame;
+    let screen1 = render_text(&app, 120, 32);
+    assert!(
+        screen1.contains(&format!(
+            "{} working",
+            orbit_tui::symbols::SymbolSet::unicode().working_spinner(f1)
+        )),
+        "Role Seat Roster should display animated orbital spinner when working: {screen1}"
+    );
+    app.reduce(AppEvent::TickLog);
+    assert_eq!(app.anim_frame, f1 + 1);
+    let screen2 = render_text(&app, 120, 32);
+    assert!(
+        screen2.contains(&format!(
+            "{} working",
+            orbit_tui::symbols::SymbolSet::unicode().working_spinner(f1 + 1)
+        )),
+        "spinner frame should advance on TickLog: {screen2}"
+    );
+
+    // 3. When the unclaimed Pi session finishes (`stopReason: stop`), seat returns to Idle.
+    fs::write(
+        &tmux_file,
+        "{\"type\":\"message\",\"message\":{\"role\":\"assistant\",\"stopReason\":\"stop\"}}\n",
+    )
+    .unwrap();
+    app.reduce(AppEvent::TickLog);
+    assert_eq!(
+        app.live_runtime.role_activity.get("executor").copied(),
+        Some(orbit_tui::v5_adapter::RoleActivity::Idle)
+    );
+
+    unsafe {
+        if let Some(v) = prev_home {
+            std::env::set_var("ORBIT_HOME", v);
+        } else {
+            std::env::remove_var("ORBIT_HOME");
+        }
+    }
 }

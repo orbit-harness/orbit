@@ -76,8 +76,15 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                 } => {
                     let t = state.status.tasks.iter().find(|t| &t.task == task_id);
                     let state_str = t.map(|t| t.state.as_str()).unwrap_or("ready");
-                    let icon = sym.state_icon(state_str);
                     let is_selected_task = state.selected_task.as_deref() == Some(task_id.as_str());
+                    let task_working = !*closed
+                        && (state_str == "running"
+                            || (is_selected_task && state.has_working_role()));
+                    let icon = if task_working {
+                        sym.working_spinner(state.anim_frame)
+                    } else {
+                        sym.state_icon(state_str)
+                    };
                     let expanded = !*closed && state.expanded_tasks.contains(task_id);
                     let fold_ic = if *closed {
                         " "
@@ -88,6 +95,8 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                     };
                     let state_color = if *closed {
                         theme.muted
+                    } else if task_working {
+                        theme.accent
                     } else if *needs_attention {
                         theme.warning
                     } else {
