@@ -1516,11 +1516,21 @@ async fn herdr_live_isolated_server_smoke_if_available() {
             .args(["status", "--json"])
             .env("HOME", &home)
             .output()
-            && out.status.success()
-            && String::from_utf8_lossy(&out.stdout).contains("\"running\":true")
         {
-            ready = true;
-            break;
+            if out.status.success()
+                && String::from_utf8_lossy(&out.stdout).contains("\"running\":true")
+            {
+                ready = true;
+                break;
+            }
+            let status_stderr = String::from_utf8_lossy(&out.stderr);
+            if classify_sandbox_block(&status_stderr) {
+                eprintln!(
+                    "SKIP herdr_live_isolated_server_smoke_if_available: sandbox blocked herdr socket ({})",
+                    status_stderr.trim()
+                );
+                return;
+            }
         }
         if let Ok(Some(status)) = guard.child.try_wait() {
             let mut stderr = String::new();
