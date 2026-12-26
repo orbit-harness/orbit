@@ -159,16 +159,31 @@ pub struct LiveRuntimeState {
     pub settled_tickets: BTreeSet<String>,
 }
 
-/// Strictly read-only live runtime probe (`<1ms`): checks `.orbit/daemon/pid.json`,
-/// `.orbit/daemon/effects.jsonl`, `.orbit/inbox/<role>.jsonl`, and freshly evaluated OS PIDs
-/// in `sessions` + active task/slice state.
-pub fn load_live_runtime(
-    root: &Path,
-    task_id: Option<&str>,
-    v5: Option<&TaskStateV5>,
-    sessions: &[SessionRecord],
-) -> LiveRuntimeState {
-    let mut rt = LiveRuntimeState::default();
+impl LiveRuntimeState {
+    pub fn is_any_role_working(&self) -> bool {
+        self.role_activity
+            .values()
+            .any(|a| *a == RoleActivity::Working)
+            || !self.in_flight_roles.is_empty()
+    }
+}
+
+/// Repo-wide daemon + inbox snapshot read once per sync tick and shared across all tasks.
+#[derive(Debug, Clone, Default)]
+pub struct DaemonRuntimeSnapshot {
+    pub daemon_running: bool,
+    pub daemon_pid: Option<u32>,
+    /// `ticket_id -> (task_id, target_role, latest_status)`
+    pub ticket_latest_status: BTreeMap<String, (String, String, String)>,
+    pub settled_tickets: BTreeSet<String>,
+    /// `(task_id, role) -> pending_wake_count`
+    pub pending_by_task_role: BTreeMap<(String, String), usize>,
+}
+
+/// Read `.orbit/daemon/pid.json`, `.orbit/daemon/effects.jsonl`, and `.orbit/inbox/*.jsonl`
+/// once for the whole workspace (`O(1)` file reads regardless of task count).
+pub fn load_daemon_runtime_snapshot(root: &Path) -> DaemonRuntimeSnapshot {
+    let mut snap = DaemonRuntimeSnapshot::default();
 
     // 1. Live orbitd daemon liveness from `.orbit/daemon/pid.json`
     let pid_path = root.join(STATE_DIR).join("daemon").join("pid.json");
@@ -180,13 +195,12 @@ pub fn load_live_runtime(
             .and_then(Value::as_u64)
             .and_then(|n| u32::try_from(n).ok());
         let host = val.get("host").and_then(Value::as_str);
-        rt.daemon_pid = pid;
-        rt.daemon_running =
+        snap.daemon_pid = pid;
+        snap.daemon_running =
             pid.is_some() && evaluate_pid_liveness(pid, host) == LivenessState::Live;
     }
 
-    // 2. Scan `.orbit/daemon/effects.jsonl` to find currently `in_flight` tickets and settled tickets
-    let mut ticket_latest_status: BTreeMap<String, (String, String, String)> = BTreeMap::new();
+    // 2. Scan `.orbit/daemon/effects.jsonl` once for latest ticket statuses
     let effects_path = root.join(STATE_DIR).join("daemon").join("effects.jsonl");
     if let Ok(raw) = fs::read_to_string(&effects_path) {
         for line in raw.lines() {
@@ -202,7 +216,7 @@ pub fn load_live_runtime(
                     val.get("task_id").and_then(Value::as_str),
                 )
             {
-                ticket_latest_status.insert(
+                snap.ticket_latest_status.insert(
                     tid.to_string(),
                     (task.to_string(), role.to_string(), status.to_string()),
                 );
@@ -210,20 +224,63 @@ pub fn load_live_runtime(
         }
     }
 
-    let mut in_flight_roles: HashSet<String> = HashSet::new();
-    let mut settled_tickets: BTreeSet<String> = BTreeSet::new();
-    for (ticket_id, (etask, role, status)) in &ticket_latest_status {
-        if status == "in_flight" {
-            // Only treat `in_flight` effects as actively running when `orbitd` itself is live;
-            // if the daemon stopped or crashed, stale `in_flight` rows must not show ghost activity.
-            if rt.daemon_running && task_id.is_none_or(|t| t == etask) {
-                in_flight_roles.insert(role.clone());
-            }
-        } else {
-            settled_tickets.insert(ticket_id.clone());
+    for (ticket_id, (_, _, status)) in &snap.ticket_latest_status {
+        if status != "in_flight" {
+            snap.settled_tickets.insert(ticket_id.clone());
         }
     }
-    rt.settled_tickets = settled_tickets.clone();
+
+    // 3. Scan `.orbit/inbox/<role>.jsonl` once for un-settled wake messages across all tasks
+    for role in ["planner", "executor", "reviewer", "solo"] {
+        let inbox_path = root
+            .join(STATE_DIR)
+            .join("inbox")
+            .join(format!("{role}.jsonl"));
+        if let Ok(raw) = fs::read_to_string(&inbox_path) {
+            for line in raw.lines() {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                if let Ok(msg) = serde_json::from_str::<InboxMessage>(trimmed)
+                    && msg.kind == "wake"
+                    && !snap.settled_tickets.contains(&msg.id)
+                {
+                    *snap
+                        .pending_by_task_role
+                        .entry((msg.task_id, role.to_string()))
+                        .or_insert(0) += 1;
+                }
+            }
+        }
+    }
+
+    snap
+}
+
+/// Strictly read-only live runtime probe (`<1ms`) for a single task, reusing a pre-loaded
+/// [`DaemonRuntimeSnapshot`] and repo-wide `all_claimed_sids`.
+pub fn compute_task_live_runtime(
+    root: &Path,
+    task_id: Option<&str>,
+    v5: Option<&TaskStateV5>,
+    sessions: &[SessionRecord],
+    daemon: &DaemonRuntimeSnapshot,
+    all_claimed_sids: &HashSet<String>,
+) -> LiveRuntimeState {
+    let mut rt = LiveRuntimeState {
+        daemon_running: daemon.daemon_running,
+        daemon_pid: daemon.daemon_pid,
+        settled_tickets: daemon.settled_tickets.clone(),
+        ..LiveRuntimeState::default()
+    };
+
+    let mut in_flight_roles: HashSet<String> = HashSet::new();
+    for (etask, role, status) in daemon.ticket_latest_status.values() {
+        if status == "in_flight" && daemon.daemon_running && task_id.is_none_or(|t| t == etask) {
+            in_flight_roles.insert(role.clone());
+        }
+    }
 
     // Avoid double-`working` overlap from daemon wake handoffs: when a sender role calls
     // `orbit handoff` mid-turn before its own ACP turn finishes, `effects.jsonl` briefly has
@@ -240,18 +297,10 @@ pub fn load_live_runtime(
     // Probe local harness session transcript files (Antigravity `transcript.jsonl`, Pi session
     // `.jsonl`, Claude Code `.jsonl`) for bound live seats — both ACP seats (by exact
     // `acp_session_id`) and `tmux_pane` / `orbit_pty` seats (falling back to the newest
-    // unclaimed local transcript for that harness & cwd) so interactive turns immediately
-    // reflect real `working` vs `idle` activity on Board and Role Seat Roster!
-    let all_claimed_sids: HashSet<String> = load_all_sessions(root)
-        .into_iter()
-        .chain(sessions.iter().cloned())
-        .filter_map(|s| s.acp_session_id)
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .collect();
+    // unclaimed local transcript for that harness & cwd).
     for seat in sessions {
         if seat.liveness == LivenessState::Live
-            && probe_harness_session_working_with_claimed(seat, &all_claimed_sids, Some(root))
+            && probe_harness_session_working_with_claimed(seat, all_claimed_sids, Some(root))
         {
             in_flight_roles.insert(seat.role.clone());
         }
@@ -261,38 +310,27 @@ pub fn load_live_runtime(
     sorted_in_flight.sort();
     rt.in_flight_roles = sorted_in_flight;
 
-    // 3. Scan `.orbit/inbox/<role>.jsonl` for un-settled wake messages on this task
     for role in ["planner", "executor", "reviewer", "solo"] {
-        let inbox_path = root
-            .join(STATE_DIR)
-            .join("inbox")
-            .join(format!("{role}.jsonl"));
-        let mut pending = 0usize;
-        if let Ok(raw) = fs::read_to_string(&inbox_path) {
-            for line in raw.lines() {
-                let trimmed = line.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
-                if let Ok(msg) = serde_json::from_str::<InboxMessage>(trimmed) {
-                    if msg.kind != "wake" {
-                        continue;
-                    }
-                    if task_id.is_some_and(|t| t != msg.task_id) {
-                        continue;
-                    }
-                    if !settled_tickets.contains(&msg.id) {
-                        pending += 1;
-                    }
-                }
-            }
-        }
+        let pending = if let Some(tid) = task_id {
+            daemon
+                .pending_by_task_role
+                .get(&(tid.to_string(), role.to_string()))
+                .copied()
+                .unwrap_or(0)
+        } else {
+            daemon
+                .pending_by_task_role
+                .iter()
+                .filter(|((_, r), _)| r == role)
+                .map(|(_, c)| *c)
+                .sum()
+        };
         if pending > 0 {
             rt.pending_inbox.insert(role.to_string(), pending);
         }
     }
 
-    // 4. Derive live activity per role combining OS PID liveness, daemon effects, inbox & task state
+    // Derive live activity per role combining OS PID liveness, daemon effects, inbox & task state
     let task_running = v5.is_some_and(|t| t.state == WorkState::Running);
     let next_role_hint = v5.map(|t| t.next.to_ascii_lowercase()).unwrap_or_default();
 
@@ -331,6 +369,26 @@ pub fn load_live_runtime(
     }
 
     rt
+}
+
+/// Strictly read-only live runtime probe (`<1ms`): checks `.orbit/daemon/pid.json`,
+/// `.orbit/daemon/effects.jsonl`, `.orbit/inbox/<role>.jsonl`, and freshly evaluated OS PIDs
+/// in `sessions` + active task/slice state.
+pub fn load_live_runtime(
+    root: &Path,
+    task_id: Option<&str>,
+    v5: Option<&TaskStateV5>,
+    sessions: &[SessionRecord],
+) -> LiveRuntimeState {
+    let daemon = load_daemon_runtime_snapshot(root);
+    let all_claimed_sids: HashSet<String> = load_all_sessions(root)
+        .into_iter()
+        .chain(sessions.iter().cloned())
+        .filter_map(|s| s.acp_session_id)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    compute_task_live_runtime(root, task_id, v5, sessions, &daemon, &all_claimed_sids)
 }
 
 fn last_handoff_actor_role(root: &Path, task_id: &str) -> Option<String> {
@@ -705,39 +763,47 @@ fn file_mtime_within(path: &Path, max_age: Duration) -> bool {
         .unwrap_or(true)
 }
 
-fn read_tail_json_lines(path: &Path, max_bytes: u64) -> Vec<Value> {
+fn read_tail_json_lines(path: &Path, initial_bytes: u64) -> Vec<Value> {
     let Ok(mut file) = File::open(path) else {
         return Vec::new();
     };
     let Ok(len) = file.metadata().map(|m| m.len()) else {
         return Vec::new();
     };
-    let start = len.saturating_sub(max_bytes);
-    if file.seek(SeekFrom::Start(start)).is_err() {
-        return Vec::new();
-    }
-    let mut buf = Vec::with_capacity((len - start).min(max_bytes) as usize);
-    if file.read_to_end(&mut buf).is_err() {
-        return Vec::new();
-    }
-    let text = String::from_utf8_lossy(&buf);
-    let mut out = Vec::new();
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with('{')
-            && let Ok(val) = serde_json::from_str::<Value>(trimmed)
-        {
-            out.push(val);
+    // Progressive tail read: start with `initial_bytes` (e.g. 256 KiB); if a single massive tool
+    // result line spans the whole window, expand up to 1 MiB so we never falsely drop to idle.
+    let windows: [u64; 2] = [initial_bytes, initial_bytes.max(1024 * 1024)];
+    for (idx, max_bytes) in windows.into_iter().enumerate() {
+        let start = len.saturating_sub(max_bytes);
+        if file.seek(SeekFrom::Start(start)).is_err() {
+            return Vec::new();
+        }
+        let mut buf = Vec::with_capacity((len - start).min(max_bytes) as usize);
+        if file.read_to_end(&mut buf).is_err() {
+            return Vec::new();
+        }
+        let text = String::from_utf8_lossy(&buf);
+        let mut out = Vec::new();
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with('{')
+                && let Ok(val) = serde_json::from_str::<Value>(trimmed)
+            {
+                out.push(val);
+            }
+        }
+        if !out.is_empty() || start == 0 || idx == 1 {
+            return out;
         }
     }
-    out
+    Vec::new()
 }
 
 fn is_antigravity_transcript_working(path: &Path, max_age: Duration) -> bool {
     if !file_mtime_within(path, max_age) {
         return false;
     }
-    let entries = read_tail_json_lines(path, 32 * 1024);
+    let entries = read_tail_json_lines(path, 256 * 1024);
     let Some(last) = entries.last() else {
         return false;
     };
@@ -849,7 +915,7 @@ fn is_pi_session_file_working(path: &Path, max_age: Duration) -> bool {
     if !file_mtime_within(path, max_age) {
         return false;
     }
-    let entries = read_tail_json_lines(path, 32 * 1024);
+    let entries = read_tail_json_lines(path, 256 * 1024);
     let Some(last_msg) = entries
         .iter()
         .rev()
@@ -927,7 +993,7 @@ fn is_claude_session_file_working(path: &Path, max_age: Duration) -> bool {
     if !file_mtime_within(path, max_age) {
         return false;
     }
-    let entries = read_tail_json_lines(path, 32 * 1024);
+    let entries = read_tail_json_lines(path, 256 * 1024);
     let Some(last) = entries.last() else {
         return false;
     };

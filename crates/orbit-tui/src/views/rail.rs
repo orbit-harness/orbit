@@ -8,10 +8,6 @@ use unicode_width::UnicodeWidthStr;
 use crate::app::{AppState, BoardDocKind, FocusPane, RailRow};
 use crate::layout::UiLayout;
 use crate::symbols::SymbolSet;
-use crate::v5_adapter::{
-    compute_stage_progress_for_path, parse_stage_file_header,
-    stage_is_completed_with_progress_and_header, stage_number_from_stem,
-};
 use crate::views::{render_pane_frame, render_scrollbar_track, truncate_display};
 
 pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
@@ -77,14 +73,17 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                     let t = state.status.tasks.iter().find(|t| &t.task == task_id);
                     let state_str = t.map(|t| t.state.as_str()).unwrap_or("ready");
                     let is_selected_task = state.selected_task.as_deref() == Some(task_id.as_str());
+                    let task_live = state.task_live.get(task_id);
                     let task_working = !*closed
                         && (state_str == "running"
-                            || (is_selected_task && state.has_working_role()));
+                            || task_live.is_some_and(|s| s.is_working())
+                            || (is_selected_task && state.live_runtime.is_any_role_working()));
                     let icon = if task_working {
                         sym.working_spinner(state.anim_frame)
                     } else {
                         sym.state_icon(state_str)
                     };
+                    let display_state = if task_working { "working" } else { state_str };
                     let expanded = !*closed && state.expanded_tasks.contains(task_id);
                     let fold_ic = if *closed {
                         " "
@@ -109,25 +108,35 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                     };
                     let fold_prefix = format!(" {fold_ic} ");
                     let state_prefix = format!("{icon} ");
-                    let sep = if state.ascii { " | " } else { " · " };
-                    let state_suffix = format!("{sep}{state_str}");
+                    let sep = if state.ascii {
+                        if inner_w < 22 { " " } else { " | " }
+                    } else if inner_w < 22 {
+                        " "
+                    } else {
+                        " · "
+                    };
+                    let state_suffix = format!("{sep}{display_state}");
                     let lead_w = UnicodeWidthStr::width(fold_prefix.as_str())
                         + UnicodeWidthStr::width(state_prefix.as_str());
                     let suffix_w = UnicodeWidthStr::width(state_suffix.as_str());
-                    let name_budget = inner_w.saturating_sub(lead_w + suffix_w);
-                    let name = truncate_display(task_id, name_budget.max(4), state.ascii);
+                    let name_budget = inner_w.saturating_sub(lead_w + suffix_w).max(1);
+                    let name = truncate_display(task_id, name_budget, state.ascii);
 
                     let mut name_st =
                         Style::default().fg(if *closed { theme.muted } else { theme.fg });
                     if is_selected_task {
                         name_st = name_st.add_modifier(Modifier::BOLD);
                     }
+                    let mut state_st = Style::default().fg(state_color);
+                    if task_working {
+                        state_st = state_st.add_modifier(Modifier::BOLD);
+                    }
                     ListItem::new(Line::from(vec![
                         Span::styled(fold_prefix, Style::default().fg(fold_color)),
-                        Span::styled(state_prefix, Style::default().fg(state_color)),
+                        Span::styled(state_prefix, state_st),
                         Span::styled(name, name_st),
                         Span::styled(sep, Style::default().fg(theme.muted)),
-                        Span::styled(state_str.to_string(), Style::default().fg(state_color)),
+                        Span::styled(display_state.to_string(), state_st),
                     ]))
                 }
                 RailRow::TaskDoc {
@@ -213,39 +222,15 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                         .parent()
                         .and_then(|p| p.file_name())
                         .is_some_and(|n| n == "stages");
-                    let stage_stem = path
-                        .file_stem()
-                        .map(|s| s.to_string_lossy().to_string())
-                        .unwrap_or_default();
-                    let v5_for_task = state.v5_task(task_id);
-                    let task_summary = state.status.tasks.iter().find(|t| &t.task == task_id);
-                    let (header_done, header_ratio) = if is_stage_file {
-                        parse_stage_file_header(path)
-                    } else {
-                        (false, None)
-                    };
-                    let stage_prog = if is_stage_file {
-                        v5_for_task.and_then(|v5| {
-                            compute_stage_progress_for_path(v5, Some(path), &stage_stem)
-                        })
+                    let cached_badge = if is_stage_file {
+                        state
+                            .task_live
+                            .get(task_id)
+                            .and_then(|snap| snap.stage_badges.get(path))
                     } else {
                         None
                     };
-                    let stage_done = is_stage_file
-                        && if let Some(v5) = v5_for_task {
-                            stage_is_completed_with_progress_and_header(
-                                v5,
-                                &stage_stem,
-                                stage_prog.as_ref(),
-                                header_done,
-                            )
-                        } else {
-                            header_done
-                                || task_summary
-                                    .and_then(|t| stage_number_from_stem(&t.stage))
-                                    .zip(stage_number_from_stem(&stage_stem))
-                                    .is_some_and(|(active_num, num)| num < active_num)
-                        };
+                    let stage_done = cached_badge.is_some_and(|b| b.done);
                     let indent = format!("   {}", "  ".repeat(*depth));
                     let (mark, mark_color) = if *is_active_stage {
                         (
@@ -265,25 +250,11 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                     } else {
                         (" ", theme.muted)
                     };
-                    // Right-aligned stage status column (ONLY on stage files):
-                    // unified semantic — all finished stages display `done`, while in-progress
-                    // stages display `k/n` (from live slices or stage header) or active task state.
-                    let raw_badge = if !is_stage_file {
-                        String::new()
-                    } else if stage_done {
-                        state.lang.stage_done_badge().to_string()
-                    } else if let Some(p) = stage_prog.as_ref() {
-                        p.short_ratio()
-                    } else if let Some((done, total)) = header_ratio {
-                        format!("{done}/{total}")
-                    } else if *is_active_stage {
-                        v5_for_task
-                            .map(|v5| v5.state.as_str().to_string())
-                            .or_else(|| task_summary.map(|t| t.state.clone()))
-                            .unwrap_or_default()
-                    } else {
-                        String::new()
-                    };
+                    // Right-aligned stage status column (ONLY on stage files, zero render-time I/O):
+                    // unified semantic — finished stages show `done`, in-progress show `k/n` or state.
+                    let raw_badge = cached_badge
+                        .map(|b| b.display_badge(state.lang, *is_active_stage))
+                        .unwrap_or_default();
                     let lead = format!("{indent}{mark} ");
                     let lead_w = UnicodeWidthStr::width(lead.as_str());
                     let right_ratio = if raw_badge.is_empty() {

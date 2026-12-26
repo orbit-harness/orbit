@@ -444,9 +444,9 @@ pub struct AppState {
     pub status: GlobalStatus,
     pub v5_active: bool,
     pub selected_v5_task: Option<TaskStateV5>,
-    /// Cached `TaskStateV5` snapshots for all visible tasks so Board Rail stage progress
-    /// badges (`done`, `3/5`) render accurately for every expanded task, not just `selected_task`.
-    pub v5_tasks: BTreeMap<String, TaskStateV5>,
+    /// Canonical per-task live state (v5 snapshot, bound sessions, role activity, and
+    /// pre-computed stage badges) shared across Board and Left Rail for ALL tasks.
+    pub task_live: BTreeMap<String, crate::board_model::TaskLiveSnapshot>,
     pub selected_task_sessions: Vec<SessionRecord>,
     pub live_runtime: LiveRuntimeState,
     pub repo_trusted: bool,
@@ -520,7 +520,7 @@ impl AppState {
             status,
             v5_active,
             selected_v5_task: None,
-            v5_tasks: BTreeMap::new(),
+            task_live: BTreeMap::new(),
             selected_task_sessions: Vec::new(),
             live_runtime: LiveRuntimeState::default(),
             repo_trusted,
@@ -573,20 +573,17 @@ impl AppState {
         app.live.show_thoughts = live_cfg.show_thoughts;
         app.live.history_lines = live_cfg.history_lines;
         app.diff.sync_auto_layout(terminal_size.0);
-        app.refresh_v5_tasks_cache();
+        app.sync_all_tasks_live_state();
         app.seed_tabs_and_selection(initial_task);
         app.reload_active_doc();
         app.sync_rail_cursor_to_selected();
         app
     }
 
-    /// Whether any role on the active Board or Live view is currently working (drives subtle spinner).
+    /// Whether ANY task in the workspace (selected or unselected) currently has a working role.
     pub fn has_working_role(&self) -> bool {
-        self.live_runtime
-            .role_activity
-            .values()
-            .any(|a| *a == crate::v5_adapter::RoleActivity::Working)
-            || !self.live_runtime.in_flight_roles.is_empty()
+        self.task_live.values().any(|s| s.is_working())
+            || self.live_runtime.is_any_role_working()
             || self.live.has_running_role()
     }
 
@@ -969,43 +966,7 @@ impl AppState {
     }
 
     pub fn classified_tasks(&self) -> (Vec<&TaskSummary>, Vec<&TaskSummary>, Vec<&TaskSummary>) {
-        let stale_tasks: HashSet<&str> = self
-            .status
-            .claims
-            .iter()
-            .filter(|c| !c.stale_hints.is_empty())
-            .map(|c| c.task.as_str())
-            .collect();
-        let mut attention = Vec::new();
-        let mut active = Vec::new();
-        let mut closed = Vec::new();
-        for t in &self.status.tasks {
-            let st = t.state.trim().to_ascii_lowercase();
-            if st == "done"
-                || st == "cancelled"
-                || st == "archived"
-                || t.archived_only == Some(true)
-            {
-                closed.push(t);
-            } else {
-                let holder = if t.mode == "solo" {
-                    t.owner.trim()
-                } else {
-                    t.planner.trim()
-                };
-                let unassigned = holder.is_empty() || holder.eq_ignore_ascii_case("(unassigned)");
-                if st == "blocked"
-                    || st == "review"
-                    || unassigned
-                    || stale_tasks.contains(t.task.as_str())
-                {
-                    attention.push(t);
-                } else {
-                    active.push(t);
-                }
-            }
-        }
-        (attention, active, closed)
+        crate::board_model::classify_tasks(&self.status)
     }
 
     pub fn build_rail_rows(&self) -> Vec<RailRow> {
@@ -1546,7 +1507,7 @@ impl AppState {
         }
     }
 
-    /// Look up cached `TaskStateV5` for any task (selected task first, then multi-task cache).
+    /// Look up cached `TaskStateV5` for any task (selected task first, then multi-task live map).
     pub fn v5_task(&self, task_id: &str) -> Option<&TaskStateV5> {
         if let Some(sel) = self
             .selected_v5_task
@@ -1555,17 +1516,32 @@ impl AppState {
         {
             return Some(sel);
         }
-        self.v5_tasks.get(task_id)
+        self.task_live.get(task_id).and_then(|s| s.v5.as_ref())
     }
 
-    /// Refresh read-only `TaskStateV5` snapshots for all tasks listed in `self.status.tasks`.
-    pub fn refresh_v5_tasks_cache(&mut self) {
-        self.v5_tasks.clear();
-        for t in &self.status.tasks {
-            if let Some(v5) = load_v5_task_detail(&self.root, &t.task) {
-                self.v5_tasks.insert(t.task.clone(), v5);
+    /// Synchronize live v5 state, bound seats, role activity, and stage badges across **every**
+    /// task in `self.status.tasks` in one shared-I/O pass, keeping Board & Left Rail unified.
+    pub fn sync_all_tasks_live_state(&mut self) -> bool {
+        let (next_map, changed) =
+            crate::board_model::sync_all_tasks_live(&self.root, &mut self.status, &self.task_live);
+        self.task_live = next_map;
+        if let Some(tid) = self.selected_task.as_deref() {
+            if let Some(snap) = self.task_live.get(tid) {
+                self.selected_v5_task = snap.v5.clone();
+                self.selected_task_sessions = snap.sessions.clone();
+                self.live_runtime = snap.runtime.clone();
+            } else {
+                self.selected_v5_task = load_v5_task_detail(&self.root, tid);
+                self.selected_task_sessions = load_task_sessions(&self.root, tid);
+                self.live_runtime = load_live_runtime(
+                    &self.root,
+                    Some(tid),
+                    self.selected_v5_task.as_ref(),
+                    &self.selected_task_sessions,
+                );
             }
         }
+        changed
     }
 
     pub fn reload_active_doc(&mut self) {
@@ -1578,17 +1554,7 @@ impl AppState {
                 "# No Orbit tasks found\n\nRun `coord.py init-task` to create one.\n".to_string();
             return;
         };
-        self.selected_v5_task = load_v5_task_detail(&self.root, &tid);
-        if let Some(ref v5) = self.selected_v5_task {
-            self.v5_tasks.insert(tid.clone(), v5.clone());
-        }
-        self.selected_task_sessions = load_task_sessions(&self.root, &tid);
-        self.live_runtime = load_live_runtime(
-            &self.root,
-            Some(&tid),
-            self.selected_v5_task.as_ref(),
-            &self.selected_task_sessions,
-        );
+        self.sync_all_tasks_live_state();
         self.refresh_live_state();
         let path = match &self.active_doc {
             BoardDocKind::State => self.root.join(format!(".orbit/tasks/{tid}/state.md")),
@@ -1866,23 +1832,18 @@ impl AppState {
                 if !self.focused {
                     return Vec::new();
                 }
-                // Live role/daemon liveness poll: detects dead PIDs or stopped orbitd even when
-                // no coordination files changed on disk.
-                if let Some(tid) = self.selected_task.clone() {
-                    let fresh_sessions = load_task_sessions(&self.root, &tid);
-                    let fresh_rt = load_live_runtime(
-                        &self.root,
-                        Some(&tid),
-                        self.selected_v5_task.as_ref(),
-                        &fresh_sessions,
-                    );
-                    if fresh_sessions != self.selected_task_sessions
-                        || fresh_rt != self.live_runtime
+                // Live role/daemon liveness poll across ALL tasks (detects dead PIDs, stopped
+                // orbitd, or background task transitions even when no watch reload fired).
+                if self.sync_all_tasks_live_state() {
+                    if let Some(tid) = self.selected_task.as_deref()
+                        && matches!(self.active_doc, BoardDocKind::State)
                     {
-                        self.selected_task_sessions = fresh_sessions;
-                        self.live_runtime = fresh_rt;
-                        self.dirty = true;
+                        let path = self.root.join(format!(".orbit/tasks/{tid}/state.md"));
+                        self.doc_content = read_doc_content_safe(&path);
                     }
+                    self.dirty = true;
+                }
+                if self.selected_task.is_some() {
                     let prev_running = self.live.has_running_role();
                     let prev_events = self.live.events.len();
                     let prev_merged = self.live.merged_events.len();
@@ -1911,46 +1872,13 @@ impl AppState {
                         self.dirty = true;
                     }
                 }
-                if self.active_mode == ViewMode::Board
-                    && let Some(tid) = self.selected_task.clone()
-                {
-                    // Refresh live v5 state, sessions, effects, and Rail task summary on TickLog
-                    // even when unfocused (e.g., side-by-side terminal pane while Planner/Executor works).
-                    let fresh_v5 = load_v5_task_detail(&self.root, &tid);
-                    let fresh_sessions = load_task_sessions(&self.root, &tid);
-                    let fresh_rt = load_live_runtime(
-                        &self.root,
-                        Some(&tid),
-                        fresh_v5.as_ref().or(self.selected_v5_task.as_ref()),
-                        &fresh_sessions,
-                    );
-                    let v5_changed = fresh_v5
-                        .as_ref()
-                        .map(|t| (&t.board_revision, t.hop_count, t.state, &t.next))
-                        != self
-                            .selected_v5_task
-                            .as_ref()
-                            .map(|t| (&t.board_revision, t.hop_count, t.state, &t.next));
-                    if v5_changed
-                        || fresh_sessions != self.selected_task_sessions
-                        || fresh_rt != self.live_runtime
-                    {
-                        if let Some(ref v5) = fresh_v5
-                            && let Some(summary) =
-                                self.status.tasks.iter_mut().find(|t| t.task == tid)
+                if self.active_mode == ViewMode::Board {
+                    // Refresh live v5 state, sessions, role activity, and stage badges across ALL
+                    // tasks on TickLog — even when unfocused and for unselected background tasks!
+                    if self.sync_all_tasks_live_state() {
+                        if let Some(tid) = self.selected_task.as_deref()
+                            && matches!(self.active_doc, BoardDocKind::State)
                         {
-                            summary.state = v5.state.as_str().to_string();
-                            summary.stage = v5.stage.clone();
-                            summary.next = v5.next.clone();
-                            summary.board_revision = v5.board_revision.clone();
-                        }
-                        if let Some(ref v5) = fresh_v5 {
-                            self.v5_tasks.insert(tid.clone(), v5.clone());
-                        }
-                        self.selected_v5_task = fresh_v5;
-                        self.selected_task_sessions = fresh_sessions;
-                        self.live_runtime = fresh_rt;
-                        if matches!(self.active_doc, BoardDocKind::State) {
                             let path = self.root.join(format!(".orbit/tasks/{tid}/state.md"));
                             self.doc_content = read_doc_content_safe(&path);
                         }
@@ -1986,7 +1914,7 @@ impl AppState {
                 self.dirty = true;
                 self.status = fresh;
                 self.v5_active = is_v5_repo(&self.root);
-                self.refresh_v5_tasks_cache();
+                self.sync_all_tasks_live_state();
                 if self.selected_task.is_none()
                     || !self
                         .status
@@ -3255,33 +3183,12 @@ impl AppState {
             KeyCode::Char('1') => {
                 self.clear_search();
                 self.active_mode = ViewMode::Board;
-                if let Some(tid) = self.selected_task.clone() {
-                    let fresh_v5 = load_v5_task_detail(&self.root, &tid);
-                    let fresh_sessions = load_task_sessions(&self.root, &tid);
-                    let fresh_rt = load_live_runtime(
-                        &self.root,
-                        Some(&tid),
-                        fresh_v5.as_ref().or(self.selected_v5_task.as_ref()),
-                        &fresh_sessions,
-                    );
-                    if let Some(ref v5) = fresh_v5
-                        && let Some(summary) = self.status.tasks.iter_mut().find(|t| t.task == tid)
-                    {
-                        summary.state = v5.state.as_str().to_string();
-                        summary.stage = v5.stage.clone();
-                        summary.next = v5.next.clone();
-                        summary.board_revision = v5.board_revision.clone();
-                    }
-                    if let Some(ref v5) = fresh_v5 {
-                        self.v5_tasks.insert(tid.clone(), v5.clone());
-                    }
-                    self.selected_v5_task = fresh_v5;
-                    self.selected_task_sessions = fresh_sessions;
-                    self.live_runtime = fresh_rt;
-                    if matches!(self.active_doc, BoardDocKind::State) {
-                        let path = self.root.join(format!(".orbit/tasks/{tid}/state.md"));
-                        self.doc_content = read_doc_content_safe(&path);
-                    }
+                self.sync_all_tasks_live_state();
+                if let Some(tid) = self.selected_task.as_deref()
+                    && matches!(self.active_doc, BoardDocKind::State)
+                {
+                    let path = self.root.join(format!(".orbit/tasks/{tid}/state.md"));
+                    self.doc_content = read_doc_content_safe(&path);
                 }
                 self.clamp_board_scroll();
                 Vec::new()

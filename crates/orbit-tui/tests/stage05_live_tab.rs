@@ -1753,8 +1753,8 @@ fn board_syncs_on_tick_log_shows_live_running_badge_and_suppresses_sender_double
     );
     let unfocused_screen = render_text(&app, 120, 36);
     assert!(
-        unfocused_screen.contains("sync_task · running"),
-        "Rail must update task state live while unfocused:\n{unfocused_screen}"
+        unfocused_screen.contains("sync_task · working"),
+        "Rail must update task state to live working while unfocused:\n{unfocused_screen}"
     );
     assert!(
         unfocused_screen.contains("planner") && unfocused_screen.contains("working"),
@@ -2147,11 +2147,19 @@ fn tmux_pane_unclaimed_transcript_probe_and_board_working_spinner_animation() {
         Some(orbit_tui::v5_adapter::RoleActivity::Idle),
         "tmux_pane seat must ignore transcripts claimed by another seat's acp_session_id"
     );
-    let idle_frame = app.anim_frame;
+    assert!(
+        app.task_live["acp_task"].is_working(),
+        "background acp_task should be detected as working via claimed sid"
+    );
+    assert!(
+        !app.task_live["tmux_task"].is_working(),
+        "tmux_task must stay idle while only acp_task's claimed sid is active"
+    );
+    let prev_frame = app.anim_frame;
     app.reduce(AppEvent::TickLog);
-    assert_eq!(
-        app.anim_frame, idle_frame,
-        "anim_frame must stay frozen while all roles are idle"
+    assert!(
+        app.anim_frame > prev_frame,
+        "anim_frame must advance while background acp_task is working"
     );
 
     // 2. An unclaimed local Pi session in the same cwd starts working -> `tmux_task` flips to Working
