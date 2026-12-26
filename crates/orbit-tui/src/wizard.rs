@@ -312,6 +312,10 @@ pub fn skill_description(name: &str, lang: UiLang) -> &'static str {
             "Record structured Orbit bugs and optimization points directly"
         }
         ("report-issue", UiLang::Zh) => "结构化记录 Orbit 缺陷与体验优化建议",
+        ("pre-pr-review", UiLang::En) => {
+            "Run a read-only 6-gate self-review before pushing or opening a PR"
+        }
+        ("pre-pr-review", UiLang::Zh) => "推送或创建 PR 前执行只读的 6 项门禁自检",
         _ => "Orbit workflow skill",
     }
 }
@@ -350,9 +354,7 @@ pub fn build_profile_picker(lang: UiLang) -> SingleSelectState {
                     id: "full".into(),
                     label: "Full".into(),
                     badge: Some("Recommended".into()),
-                    description: Some(
-                        "orbit CLI + native orbit tui + all 7 workflow skills".into(),
-                    ),
+                    description: Some("orbit CLI + native orbit tui + all workflow skills".into()),
                 },
                 ChoiceItem {
                     id: "core".into(),
@@ -386,9 +388,7 @@ pub fn build_profile_picker(lang: UiLang) -> SingleSelectState {
                     id: "full".into(),
                     label: "完整版 (Full)".into(),
                     badge: Some("推荐".into()),
-                    description: Some(
-                        "orbit CLI + 原生 orbit tui 面板 + 全部 7 个工作流技能".into(),
-                    ),
+                    description: Some("orbit CLI + 原生 orbit tui 面板 + 全部工作流技能".into()),
                 },
                 ChoiceItem {
                     id: "core".into(),

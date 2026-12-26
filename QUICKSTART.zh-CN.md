@@ -116,7 +116,7 @@ orbit daemon start --background --root .             # 后台守护进程：驱�
 
 ---
 
-## 第 6 步 — 全部 7 个按需技能
+## 第 6 步 — 全部按需技能
 
 通过 `orbit install --global` 选择需要的技能（完整说明见 [skills/README.md](skills/README.md) 与 [docs/guides/skills.md](docs/guides/skills.md)）：
 
@@ -129,6 +129,7 @@ orbit daemon start --background --root .             # 后台守护进程：驱�
 | `learn-from-target` | `/skill:learn-from-target` | `/learn-from-target` | `$learn-from-target` | 方案先行地借鉴外部仓库/技能（可独立使用） |
 | `dream-reflect` | `/skill:dream-reflect` | `/dream-reflect` | `$dream-reflect` | 基于历史 `[correction]` 与 PR 评审做循证反思 |
 | `report-issue` | `/skill:report-issue` | `/report-issue` | `$report-issue` | 结构化记录 Bug/优化点到本地，并可经确认提 GitHub Issue |
+| `pre-pr-review` | `/skill:pre-pr-review` | `/pre-pr-review` | `$pre-pr-review` | 推送或创建 PR 前执行只读 6 门禁自检 |
 
 *跨任务状态总览（含 `[STALE?]` 锁提示）：`orbit status --format text` 或 `python3 .orbit/tools/coord.py status --format text`；归档超长交接日志：`python3 .orbit/tools/coord.py compact-task --task <id>`。*
 

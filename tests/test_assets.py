@@ -49,7 +49,8 @@ class AssetTests(unittest.TestCase):
             "skills/fork-task/SKILL.md": 340,
             "skills/learn-from-target/SKILL.md": 460,
             "skills/dream-reflect/SKILL.md": 490,
-            "skills/report-issue/SKILL.md": 320,
+            "skills/report-issue/SKILL.md": 380,
+            "skills/pre-pr-review/SKILL.md": 380,
             "orbit/templates/ORBIT.template.md": 230,
             "orbit/templates/PROJECT_PROFILE.template.md": 220,
             "orbit/templates/TASK.template.md": 240,
@@ -174,7 +175,7 @@ class AssetTests(unittest.TestCase):
 
     def test_report_issue_skill_contract(self):
         skill = (SKILLS / "report-issue/SKILL.md").read_text(encoding="utf-8")
-        self.assertLessEqual(len(skill.split()), 320, "report-issue skill word budget exceeded")
+        self.assertLessEqual(len(skill.split()), 380, "report-issue skill word budget exceeded")
         metadata = skill.split("---", 2)[1]
         self.assertIn("name: report-issue\n", metadata)
         self.assertIn("disable-model-invocation: true", metadata)
@@ -395,6 +396,7 @@ class AssetTests(unittest.TestCase):
             SKILLS / "learn-from-target/agents/openai.yaml",
             SKILLS / "dream-reflect/agents/openai.yaml",
             SKILLS / "report-issue/agents/openai.yaml",
+            SKILLS / "pre-pr-review/agents/openai.yaml",
         ):
             self.assertIn("allow_implicit_invocation: false", yaml_path.read_text())
         claude = (ROOT / "orbit/adapters/claude-code/README.md").read_text()

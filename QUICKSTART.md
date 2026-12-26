@@ -116,7 +116,7 @@ See the full [ACP Always-On Guide](docs/guides/acp-always-on.md) and [Configurat
 
 ---
 
-## Step 6 — All 7 Opt-in Skills
+## Step 6 — All Opt-in Skills
 
 Install the skills you need via `orbit install --global` (full guide in [skills/README.md](skills/README.md) and [docs/guides/skills.md](docs/guides/skills.md)):
 
@@ -129,6 +129,7 @@ Install the skills you need via `orbit install --global` (full guide in [skills/
 | `learn-from-target` | `/skill:learn-from-target` | `/learn-from-target` | `$learn-from-target` | Proposal-first synthesis from external repos/skills (standalone) |
 | `dream-reflect` | `/skill:dream-reflect` | `/dream-reflect` | `$dream-reflect` | Evidence-based reflection over `[correction]`s & PR reviews |
 | `report-issue` | `/skill:report-issue` | `/report-issue` | `$report-issue` | Log structured bugs/optimizations locally + optional GitHub issue |
+| `pre-pr-review` | `/skill:pre-pr-review` | `/pre-pr-review` | `$pre-pr-review` | Read-only 6-gate self-review before pushing or opening a PR |
 
 *Cross-task CLI checks (including `[STALE?]` claim hints): `orbit status --format text` or `python3 .orbit/tools/coord.py status --format text`; compact long handoffs with `python3 .orbit/tools/coord.py compact-task --task <id>`.*
 

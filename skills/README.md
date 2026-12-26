@@ -6,7 +6,7 @@ Opt-in, explicit-invocation skills (`disable-model-invocation: true`) that plug 
 - **Machine-readable catalog:** [manifest.json](manifest.json)
 - **Extension contract:** [orbit/PROTOCOL.md](../orbit/PROTOCOL.md#3-skills-plugin-contract-skills)
 
-## Available skills (7)
+## Available skills (8)
 
 | Skill | Tier | Requires `orbit/`? | When to use |
 |---|---|---|---|
@@ -17,6 +17,7 @@ Opt-in, explicit-invocation skills (`disable-model-invocation: true`) that plug 
 | [learn-from-target](learn-from-target/SKILL.md) | `standalone` | No *(reads `.orbit/project-profile.md` if present)* | Proposal-first, necessity-gated synthesis of 0–3 clean-room adaptations from an external repo or skill into your target project |
 | [dream-reflect](dream-reflect/SKILL.md) | `orbit-enhanced` | Optional *(reads `.orbit/` history & PRs)* | Evidence-based reflection over past task `[correction]` entries and optional PR reviews, tracked in `.orbit/dream-log.md` |
 | [report-issue](report-issue/SKILL.md) | `standalone` | No *(logs into `.orbit/shared/findings.md` if present)* | Record a structured bug or optimization point locally, with optional human-approved GitHub issue filing via `gh` |
+| [pre-pr-review](pre-pr-review/SKILL.md) | `standalone` | No *(reads repo governance files if present)* | Read-only 6-gate self-review (DCO/commit hygiene, diff scope, tests, docs parity, adversarial review, PR draft) before pushing or opening a PR |
 
 ## Cross-harness invocation
 
@@ -31,9 +32,9 @@ All skills require explicit user invocation (models never fire them implicitly):
 
 ## Installing skills
 
-- **Recommended (`orbit` CLI):** Run `orbit install --global` and choose **`Full`** (all 7 skills), **`Core`** (4 core-lifecycle skills), or **`Custom`** (interactive multi-choice picker with per-skill descriptions). Non-interactive example:
+- **Recommended (`orbit` CLI):** Run `orbit install --global` and choose **`Full`** (all skills), **`Core`** (4 core-lifecycle skills), or **`Custom`** (interactive multi-choice picker with per-skill descriptions). Non-interactive example:
   ```bash
-  orbit install --global --yes --skills create-task,bind-task,fork-task,task-cleaner,report-issue
+  orbit install --global --yes --skills create-task,bind-task,fork-task,task-cleaner,report-issue,pre-pr-review
   ```
 - **Upgrading Orbit:** Use `orbit update` directly in your terminal (`update-orbit` was sunset in favor of native SHA256-verified self-updates).
 

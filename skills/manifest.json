@@ -70,6 +70,16 @@
       "optional_files": [".orbit/shared/findings.md"],
       "harnesses": ["pi", "antigravity", "codex", "claude-code"],
       "summary": "Capture a structured bug or optimization point into local Orbit findings, with optional human-approved GitHub issue filing."
+    },
+    {
+      "name": "pre-pr-review",
+      "tier": "standalone",
+      "requires": [],
+      "path": "skills/pre-pr-review/SKILL.md",
+      "openai_yaml": "skills/pre-pr-review/agents/openai.yaml",
+      "optional_files": [".github/PULL_REQUEST_TEMPLATE.md", "scripts/check_commit_msg.py", "scripts/check_docs_site.py"],
+      "harnesses": ["pi", "antigravity", "codex", "claude-code"],
+      "summary": "Read-only 6-gate self-review before pushing or opening a PR."
     }
   ]
 }

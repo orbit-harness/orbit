@@ -85,5 +85,5 @@ Orbit 以 **`task`**（`.orbit/tasks/<id>/`）作为最小工作单元，一个�
 | 双会话 Planner + Executor 协同实战 | [多 Agent 协同（Cowork）](getting-started/cowork.md) |
 | 4 标签终端驾驶舱（`看板` / `实时` / `文件` / `差异`） | [终端驾驶舱（`orbit tui`）](guides/tui.md) |
 | 可选 ACP Always-On 自动唤醒（`orbitd`） | [ACP Always-On 自动唤醒](guides/acp-always-on.md) |
-| 全部 7 个按需显式技能 | [技能集（7 个技能）](guides/skills.md) |
+| 全部按需显式技能 | [技能集](guides/skills.md) |
 | 配置文件与 CLI 命令参考 | [配置文件说明](reference/configuration.md) · [CLI 命令参考](reference/cli.md) |

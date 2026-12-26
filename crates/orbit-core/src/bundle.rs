@@ -145,6 +145,13 @@ pub const EMBEDDED_SKILLS: &[EmbeddedSkill] = &[
         skill_md: include_str!("../../../skills/report-issue/SKILL.md"),
         openai_yaml: include_str!("../../../skills/report-issue/agents/openai.yaml"),
     },
+    EmbeddedSkill {
+        name: "pre-pr-review",
+        tier: "workflow-optional",
+        summary: "Read-only 6-gate self-review before pushing or opening a PR",
+        skill_md: include_str!("../../../skills/pre-pr-review/SKILL.md"),
+        openai_yaml: include_str!("../../../skills/pre-pr-review/agents/openai.yaml"),
+    },
 ];
 
 pub const EMBEDDED_VENDOR_TOOLS: &[EmbeddedFile] = &[
@@ -226,7 +233,7 @@ mod tests {
     fn embedded_bundle_and_global_router_budget_are_valid() {
         assert!(!WORKFLOW_MD.is_empty());
         assert!(!HARNESSES_JSON.is_empty());
-        assert_eq!(EMBEDDED_SKILLS.len(), 7);
+        assert_eq!(EMBEDDED_SKILLS.len(), 8);
         assert_eq!(EMBEDDED_VENDOR_TOOLS.len(), 13);
         let words = GLOBAL_ROUTER_SNIPPET.split_whitespace().count();
         assert!(

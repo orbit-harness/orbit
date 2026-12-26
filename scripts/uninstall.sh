@@ -106,7 +106,7 @@ remove_path() {
 echo "Orbit uninstaller ($([ "$DRY_RUN" -eq 1 ] && echo dry-run || echo applying))"
 remove_path "${PREFIX}/orbit"
 
-for skill in create-task bind-task fork-task task-cleaner learn-from-target dream-reflect report-issue task bind-role update-orbit; do
+for skill in create-task bind-task fork-task task-cleaner learn-from-target dream-reflect report-issue pre-pr-review task bind-role update-orbit; do
   remove_path "${HOME}/.agents/skills/${skill}"
   remove_path "${HOME}/.pi/agent/skills/${skill}"
   remove_path "${HOME}/.claude/skills/${skill}"
