@@ -6,7 +6,7 @@ disable-model-invocation: true
 
 # Report issue or optimization point
 
-Run only when explicitly invoked by the human to record a bug, friction point, or optimization idea with reproducible evidence.
+Run only when explicitly invoked by the human to record a bug, friction point, or optimization idea with reproducible evidence. Accepts zero args, natural language (EN/ZH), or explicit flags — infer kind/severity from context and ask only for missing facts.
 
 ## Procedure
 

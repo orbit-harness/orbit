@@ -6,7 +6,7 @@ disable-model-invocation: true
 
 # Task runs and board cleaner
 
-Run only when explicitly invoked. Default to this session's confirmed task; if ambiguous,
+Run only when explicitly invoked (flexible args/prose). Default to this session's confirmed task; if ambiguous,
 ask which task or whether project-wide cleanup is intended. Retention limits never trigger deletion.
 Missing or legacy layout: stop and request setup/migration (`coord.py migrate-layout`); never run
 over an unmigrated board workflow.

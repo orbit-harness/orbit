@@ -52,7 +52,7 @@ orbit tui
 
 随时按 `q` 退出 `orbit tui`。
 
-**下一步：** 继续阅读 [第一个任务](getting-started/first-task.md)，将你的编程 Agent 绑定到 `hello`（`/task hello solo`）并跑完首个完整闭环。
+**下一步：** 继续阅读 [第一个任务](getting-started/first-task.md)，将你的编程 Agent 绑定到 `hello`（`/bind-task hello solo`）并跑完首个完整闭环。
 
 ---
 

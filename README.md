@@ -30,7 +30,7 @@ curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/in
 # ↑ installs binary + launches guided EN/ZH setup (re-run anytime via `orbit install --global`)
 cd /path/to/your-repo && orbit init                         # 1-second init (Git repo, worktree, or plain folder)
 orbit init-task --task hello --goal "one-line change" --by planner --mode solo
-orbit tui                                                   # see `hello` live on Board (Neovim migration: orbit-ui --uninstall)
+orbit tui                                                   # see `hello` live on Board (works alongside agy/pi/codex/claude)
 ```
 
 > **Trust boundary:** `orbit init` never enables auto-execution. `always-on` ACP wake and `.orbit/hooks/*` require explicit `orbit trust add` (an **input-loading consent gate, not an OS kernel sandbox**; see [SECURITY.md](SECURITY.md)).
@@ -51,15 +51,15 @@ orbit tui                                                   # see `hello` live o
 - **One `task` as the working unit (Model-tiered Cowork & Solo):** Every task lives in `.orbit/tasks/<id>/` (`state.md`, `README.md`, `stages/`, `assets/`, `runs/`). Run one agent (`solo`) or pair a high-reasoning **Planner** with faster **Executors** (`cowork`) across harnesses with zero sibling-task leakage.
 - **Native 4-tab Terminal Cockpit (`orbit tui`):** `1 Board` (tasks, stage progress, live Role Seat Roster, Decision Cards), `2 Live` (real-time ACP transcript, `Single`/`Merged`, `v` thought rail, inline `[PERM]` `a/y/n`), `3 Files` (folded Git tree + rendered Markdown), and `4 Diff` (Side-by-Side + 6-layer bar), with `terminal`/`gray`/`dark`/`light` themes, mouse, `--ascii`, and EN/ZH UI.
 - **ACP-first Always-On (`orbit acp` + `orbitd`):** Bind human-controlled sessions across 14 ACP v1 harnesses (no `tmux` required), discover models/thinking with `orbit acp models`, and choose `supervised` or `workspace_auto` permissions with `max_hops` circuit breakers.
-- **7 Opt-in Explicit Skills:** `bind-role`, `fork-task`, `task-cleaner`, `update-orbit`, `learn-from-target`, `dream-reflect`, and `report-issue` — never invoked implicitly.
+- **7 Opt-in Explicit Skills:** `create-task`, `bind-task`, `fork-task`, `task-cleaner`, `learn-from-target`, `dream-reflect`, and `report-issue` — flexible natural-language inputs, never invoked implicitly.
 
 ## Modular architecture — pick only what you need
 
 | Module | What's inside |
 |---|---|
 | **`orbit` CLI + `orbit/`** *(Core)* | `≤110`-word router (`AGENTS.md`), `WORKFLOW.md`, templates, Rust `orbit` + `orbitd`, optional vendored `coord.py`, and harness adapters ([orbit/PROTOCOL.md](orbit/PROTOCOL.md)) |
-| **`skills/`** *(Opt-in plug-ins)* | 7 explicit skills (`bind-role`, `fork-task`, `task-cleaner`, `update-orbit`, `learn-from-target`, `dream-reflect`, `report-issue`) |
-| **Native `orbit tui`** *(Cockpit)* | Bundled Ratatui 4-tab cockpit (legacy Neovim `ui/orbit-ui/` deprecated in v0.3 → removed in v0.4) |
+| **`skills/`** *(Opt-in plug-ins)* | 7 explicit skills (`create-task`, `bind-task`, `fork-task`, `task-cleaner`, `learn-from-target`, `dream-reflect`, `report-issue`) |
+| **Native `orbit tui`** *(Cockpit)* | Bundled Ratatui 4-tab cockpit (zero Neovim/plugin dependencies, works alongside `agy`/`pi`/`codex`/`claude`) |
 
 ![Orbit architecture overview](assets/orbit-arch.jpg)
 

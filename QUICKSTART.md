@@ -47,7 +47,7 @@ Orbit keeps agent context small by storing state locally and loading **only the 
 Start a solo task `fix_retry_timeout` to cap HTTP retries at 3s and add a regression test.
 ```
 
-*(Or rebind later with `/task fix_retry_timeout solo`.)* Sets `Mode: solo`, tracks concise decisions/milestones, still supports `orbit claim` for shared resources, and can escalate to `cowork` anytime.
+*(Or create/rebind anytime with `/create-task` or `/bind-task fix_retry_timeout solo`.)* Sets `Mode: solo`, tracks concise decisions/milestones, still supports `orbit claim` for shared resources, and can escalate to `cowork` anytime.
 
 ### B. Model-tiered Cowork across 2 sessions (complex / GPU work)
 
@@ -57,7 +57,7 @@ Start a solo task `fix_retry_timeout` to cap HTTP retries at 3s and add a regres
 > - **Reviewer (optional):** independent second model for risky diffs.
 
 1. **Terminal A (Planner):** `"Start task startup_latency as Planner to cut cold-start load time below 12s."` → aligns plan, adds acceptance check, runs `orbit handoff`.
-2. **Terminal B (Executor):** `/task startup_latency executor` *(Codex: `$task`)* → reads only `tasks/startup_latency/state.md` (+ active stage), acquires GPU/ports via `orbit claim`, runs tests, hands evidence back (`State: review`).
+2. **Terminal B (Executor):** `/bind-task startup_latency executor` *(Codex: `$bind-task`)* → reads only `tasks/startup_latency/state.md` (+ active stage), acquires GPU/ports via `orbit claim`, runs tests, hands evidence back (`State: review`).
 3. **Terminal A (Planner):** independently verifies diffs & raw logs, updates `tasks/startup_latency/README.md`, releases claims, and closes the task.
 
 ### C. Seamless session resume (or cross-harness handoff)
@@ -70,7 +70,7 @@ orbit status --format text
 ```
 
 ```text
-/task startup_latency planner
+/bind-task startup_latency planner
 ```
 
 ---
@@ -122,11 +122,10 @@ Install the skills you need via `orbit install --global` (full guide in [skills/
 
 | Skill | Pi | Antigravity / Claude | Codex CLI | Purpose |
 |---|---|---|---|---|
-| **Bind task & role** | `/task [id] [role\|solo]` | `/task [id] [role\|solo]` | `$task` | Select task + role without bulk-loading sibling boards |
-| `bind-role` | `/skill:bind-role` | `/bind-role` | `$bind-role` | Bind a human-controlled session seat for `always-on` wake |
+| `create-task` | `/skill:create-task` | `/create-task` | `$create-task` | Create a new task from natural language or zero args |
+| `bind-task` | `/skill:bind-task` | `/bind-task` | `$bind-task` | Bind this session to an existing task & role (ACP-first) |
 | `fork-task` | `/skill:fork-task` | `/fork-task` | `$fork-task` | Branch a parallel track while leaving origin untouched |
 | `task-cleaner` | `/skill:task-cleaner` | `/task-cleaner` | `$task-cleaner` | Clean disposable `runs/` & run `compact-task` on long boards |
-| `update-orbit` | `/skill:update-orbit` | `/update-orbit` | `$update-orbit` | Audit & safely update Orbit (or migrate legacy `.coworkers/`) |
 | `learn-from-target` | `/skill:learn-from-target` | `/learn-from-target` | `$learn-from-target` | Proposal-first synthesis from external repos/skills (standalone) |
 | `dream-reflect` | `/skill:dream-reflect` | `/dream-reflect` | `$dream-reflect` | Evidence-based reflection over `[correction]`s & PR reviews |
 | `report-issue` | `/skill:report-issue` | `/report-issue` | `$report-issue` | Log structured bugs/optimizations locally + optional GitHub issue |
@@ -139,7 +138,7 @@ Install the skills you need via `orbit install --global` (full guide in [skills/
 
 | Don't | Do instead |
 |---|---|
-| Leave the task ambiguous and let the agent guess the newest board. | Name the task explicitly or run `/task` to choose (or pick discussion-only). |
+| Leave the task ambiguous and let the agent guess the newest board. | Name the task explicitly or run `/bind-task` to choose (or pick discussion-only). |
 | Hand-edit claim rows in `shared/README.md` or delete `.orbit/.locks/*.lock`. | Always use `orbit claim`/`release` (or `coord.py`) with `--pid`/`--ttl` for `[STALE?]` hints; keep `.locks/` intact. |
 | Create a linked Git worktree for every single task. | Stay in the current checkout for single-goal work; add a worktree (`orbit worktree`) only when parallel edits collide. |
 | Cram two unrelated goals or two Planners onto one task board. | Keep one Planner per task and use `/fork-task` for parallel tracks or detours. |

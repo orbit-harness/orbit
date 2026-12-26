@@ -34,7 +34,7 @@ orbit init-task --task startup_latency --goal "Cut cold-start load time below 12
 
 1. Open **Terminal A** with your high-reasoning agent and bind to the Planner role:
    ```text
-   /task startup_latency planner
+   /bind-task startup_latency planner
    ```
 2. Align on the plan and acceptance test command (for multi-step work, the Planner writes `.orbit/tasks/startup_latency/stages/01_<name>.md`).
 3. Hand off the bounded slice to the Executor:
@@ -54,7 +54,7 @@ orbit init-task --task startup_latency --goal "Cut cold-start load time below 12
 
 1. Open **Terminal B** with your faster Executor agent (same harness or a different one!) and bind to the Executor role:
    ```text
-   /task startup_latency executor
+   /bind-task startup_latency executor
    ```
    *(Codex CLI: `$task startup_latency executor`.)*
 2. The Executor reads **only** `ORBIT.md`, `.orbit/tasks/startup_latency/state.md`, and the active stage file — zero unrelated context.
@@ -91,7 +91,7 @@ orbit status --format text          # confirm task ID and current Next step
 ```
 
 ```text
-/task startup_latency planner       # picks up cleanly from state.md
+/bind-task startup_latency planner       # picks up cleanly from state.md
 ```
 
 ---

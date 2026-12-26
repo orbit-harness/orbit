@@ -60,7 +60,7 @@ On an interactive terminal, Orbit first **scans for an existing installation**:
 1. **Language *(single-choice)*:** `English` or `中文 (Chinese)` — sets the language for the rest of the wizard and persists `language` in `~/.config/orbit/settings.json` so `orbit tui` displays English or Chinese UI chrome (while keeping machine-parsed `state.md` keys English for cross-language compatibility).
 2. **Profile *(single-choice)*:**
    - **`Full`** *(recommended)* — CLI + native `orbit tui` + all 7 skills.
-   - **`Core`** — CLI + 4 core-lifecycle skills (`bind-role`, `fork-task`, `task-cleaner`, `update-orbit`).
+   - **`Core`** — CLI + 4 core-lifecycle skills (`create-task`, `bind-task`, `fork-task`, `task-cleaner`).
    - **`Minimal`** — CLI + router only.
    - **`Custom`** — opens a **multi-choice skill picker** showing a concise description of every skill.
 3. **Harnesses *(multi-choice)*:** auto-detects installed harnesses (`antigravity`, `pi`, `codex`, `claude-code`), installs their skill/prompt adapters, and saves selected harnesses as your default `orbit acp doctor` allowlist.
@@ -77,14 +77,14 @@ orbit install --global --yes --profile full --lang en
 orbit install --global --yes --profile core --lang zh --harnesses antigravity,pi
 
 # Exact custom skill list + dry-run preview:
-orbit install --global --dry-run --skills bind-role,fork-task,task-cleaner,report-issue
+orbit install --global --dry-run --skills create-task,bind-task,fork-task,task-cleaner,report-issue
 ```
 
 ### What `orbit install --global` writes
 
 - Binary copy at `~/.local/bin/orbit` (override with `--bin-dir`).
 - Global settings at `~/.config/orbit/{settings.json,repos.json,trust.json}` and shared templates under `~/.config/orbit/share/`.
-- Harness-native skills & `/task` prompts under `~/.agents/skills/`, `~/.claude/skills/`, `~/.pi/agent/{skills,prompts}/`.
+- Harness-native skills (`create-task`, `bind-task`, etc.) under `~/.agents/skills/`, `~/.claude/skills/`, `~/.pi/agent/skills/`.
 - Optional ~28-word conditional global router that activates **only** in repos containing `ORBIT.md`.
 
 For a complete breakdown of every global and per-repo config file (`settings.json`, `trust.json`, `sessions.json`, `acp-registry.json`), see [Configuration Files](../reference/configuration.md).
@@ -164,14 +164,6 @@ orbit uninstall --repo
 
 # Fallback script if the orbit binary is already missing or broken:
 curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/uninstall.sh | sh
-```
-
-### Migrating from legacy Neovim `orbit-ui`
-
-```bash
-/path/to/orbit/ui/orbit-ui/bin/orbit-ui --uninstall
-orbit install --global
-orbit tui
 ```
 
 ### Vendored / manual agent-driven setup

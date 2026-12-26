@@ -52,7 +52,7 @@ orbit tui
 
 Press `q` to quit `orbit tui` anytime.
 
-**Next:** Follow [First Task](getting-started/first-task.md) to bind your coding agent (`/task hello planner`) and complete your first task end-to-end.
+**Next:** Follow [First Task](getting-started/first-task.md) to bind your coding agent (`/bind-task hello solo`) and complete your first task end-to-end.
 
 ---
 

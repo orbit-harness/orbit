@@ -34,7 +34,7 @@ orbit init-task --task startup_latency --goal "将冷启动耗时降到 12 秒�
 
 1. 在**终端 A** 打开高推理 Agent，绑定为 Planner：
    ```text
-   /task startup_latency planner
+   /bind-task startup_latency planner
    ```
 2. 明确实现方案与验收测试命令（多步骤任务可写入 `.orbit/tasks/startup_latency/stages/01_<name>.md`）。
 3. 执行 `orbit handoff` 把清晰边界的切片交给 Executor：
@@ -54,7 +54,7 @@ orbit init-task --task startup_latency --goal "将冷启动耗时降到 12 秒�
 
 1. 在**终端 B** 打开更快的 Executor Agent（同工具或跨工具皆可），绑定为 Executor：
    ```text
-   /task startup_latency executor
+   /bind-task startup_latency executor
    ```
    *（Codex CLI 输入 `$task startup_latency executor`。）*
 2. Executor **只读取** `ORBIT.md`、`.orbit/tasks/startup_latency/state.md` 与当前阶段计划，保持极低上下文成本。
@@ -91,7 +91,7 @@ orbit status --format text          # 确认任务 ID 与当前 Next 动作
 ```
 
 ```text
-/task startup_latency planner       # 直接从 state.md 无损接力
+/bind-task startup_latency planner       # 直接从 state.md 无损接力
 ```
 
 ---

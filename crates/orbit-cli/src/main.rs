@@ -13,10 +13,10 @@ use orbit_core::install::{
     InitRepoReport, InitRepoRequest, InstallGlobalReport, InstallGlobalRequest, OrbitGlobalPaths,
     UninstallGlobalReport, UninstallGlobalRequest, UninstallRepoReport, UninstallRepoRequest,
     UpdateGlobalRequest, detect_harnesses, init_repo, install_global, load_global_settings,
-    normalize_harnesses, normalize_skills, resolve_acp_profile, resolve_all_acp_profiles,
-    resolve_configured_acp_harnesses, resolve_live_display_config, resolve_ui_language,
-    save_acp_harnesses, save_acp_profile, save_live_display_config, uninstall_global,
-    uninstall_repo, update_global, verify_sha256sums,
+    migrate_saved_skills, normalize_harnesses, normalize_skills, resolve_acp_profile,
+    resolve_all_acp_profiles, resolve_configured_acp_harnesses, resolve_live_display_config,
+    resolve_ui_language, save_acp_harnesses, save_acp_profile, save_live_display_config,
+    uninstall_global, uninstall_repo, update_global, verify_sha256sums,
 };
 use orbit_core::storage::{
     AcquireClaimRequest, AnswerCardRequest, CreateTaskRequest, DecisionV5Request, HandoffV5Request,
@@ -1289,7 +1289,7 @@ fn print_init_text_report(report: &InitRepoReport, is_zh: bool) {
         println!();
         println!("下一步：");
         println!("  1. 打开终端驾驶舱查看任务板：  orbit tui");
-        println!("  2. 新开 Agent 会话并开始任务： /task <id> planner  或直接创建 solo 任务");
+        println!("  2. 新开 Agent 会话创建或绑定任务： /create-task 或 /bind-task");
         println!(
             "  3. 可选开启 ACP always-on：    orbit trust add --root . && orbit daemon start --background"
         );
@@ -1319,7 +1319,7 @@ fn print_init_text_report(report: &InitRepoReport, is_zh: bool) {
         println!();
         println!("Next steps:");
         println!("  1. Open the 4-tab TUI cockpit:  orbit tui");
-        println!("  2. Start a fresh agent chat:    /task <id> planner  (or start a solo task)");
+        println!("  2. Start a fresh agent chat:    /create-task or /bind-task");
         println!(
             "  3. Optional ACP always-on:      orbit trust add --root . && orbit daemon start --background"
         );
@@ -2949,7 +2949,7 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
             let mut chosen_skills = if !skills.is_empty() {
                 normalize_skills(&skills)?
             } else if refresh && let Some(ref ex) = existing_settings {
-                ex.skills.clone()
+                migrate_saved_skills(&ex.skills)
             } else {
                 skills_for_profile(&profile)
             };
@@ -3014,7 +3014,7 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                                 .map(orbit_tui::i18n::UiLang::from_code)
                                 .unwrap_or(initial_lang),
                             harnesses: ex.harnesses.clone(),
-                            skills: ex.skills.clone(),
+                            skills: migrate_saved_skills(&ex.skills),
                             enable_tui_popup: ex.enable_tui_popup,
                             enable_global_router: ex.enable_global_router,
                             enable_local_index: ex.enable_local_index,

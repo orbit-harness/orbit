@@ -38,7 +38,7 @@ curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/in
 
 *你应该看到：* `✓ Orbit 全局安装完成（v0.3.3）`，并列出已安装的 Harness 和技能。
 
-按你使用的 Harness 重载技能，使 `/task` 命令生效：
+按你使用的 Harness 重载技能，使 `/create-task` 与 `/bind-task` 生效：
 
 === "Pi"
 
@@ -100,10 +100,10 @@ orbit init-task --task hello --goal "完成一处小改动并验证" --by planne
 在新开的编程 Agent 会话里输入：
 
 ```text
-/task hello solo
+/bind-task hello solo
 ```
 
-*（Codex CLI 中输入 `$task hello solo`。）*
+*（Codex CLI 输入 `$bind-task hello solo`，Pi 输入 `/skill:bind-task hello solo`；也可以直接输入 `/bind-task` 不带参数交互式选择！）*
 
 *这条命令的作用：* 让 Agent **只加载** `ORBIT.md` 和 `.orbit/tasks/hello/state.md`，不扫描其他无关任务或日志。
 

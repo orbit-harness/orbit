@@ -47,7 +47,7 @@ Orbit 用本地纯 Markdown / JSONL 持久化项目状态，每次只加载**你
 开启一个 solo 任务 `fix_retry_timeout`，把 HTTP 重试超时上限设为 3 秒并补回归测试。
 ```
 
-*（后续可用 `/task fix_retry_timeout solo` 直接接续。）* 自动写入 `Mode: solo`，照常记录里程碑与 `orbit claim` 资源锁，任务变复杂时随时可升级为 `cowork`。
+*（随时可用 `/create-task` 创建或 `/bind-task fix_retry_timeout solo` 直接接续。）* 自动写入 `Mode: solo`，照常记录里程碑与 `orbit claim` 资源锁，任务变复杂时随时可升级为 `cowork`。
 
 ### B. 双会话分档模型协同（Cowork，适合复杂改动 / GPU 实验）
 
@@ -57,7 +57,7 @@ Orbit 用本地纯 Markdown / JSONL 持久化项目状态，每次只加载**你
 > - **Reviewer（可选）：** 独立第二模型复核高风险 diff。
 
 1. **终端 A（Planner）：** `以 Planner 身份创建任务 startup_latency，将冷启动耗时降到 12 秒以内。` → 对齐方案、补充验收测试并执行 `orbit handoff`。
-2. **终端 B（Executor）：** `/task startup_latency executor` *（Codex 用 `$task`）* → 只读 `tasks/startup_latency/state.md`（及当前阶段），用 `orbit claim` 锁卡、跑实验并回报（`State: review`）。
+2. **终端 B（Executor）：** `/bind-task startup_latency executor` *（Codex 用 `$bind-task`）* → 只读 `tasks/startup_latency/state.md`（及当前阶段），用 `orbit claim` 锁卡、跑实验并回报（`State: review`）。
 3. **终端 A（Planner）：** 亲自核对代码 diff 与原始日志，整理 `tasks/startup_latency/README.md`，确认锁已释放后关闭任务。
 
 ### C. 无缝断点续做与跨 Harness 接力
@@ -70,7 +70,7 @@ orbit status --format text
 ```
 
 ```text
-/task startup_latency planner
+/bind-task startup_latency planner
 ```
 
 ---
@@ -122,11 +122,10 @@ orbit daemon start --background --root .             # 后台守护进程：驱�
 
 | 技能 | Pi | Antigravity / Claude | Codex CLI | 用途 |
 |---|---|---|---|---|
-| **绑定任务与角色** | `/task [id] [role\|solo]` | `/task [id] [role\|solo]` | `$task` | 显式选择当前任务与角色，不串读兄弟任务板 |
-| `bind-role` | `/skill:bind-role` | `/bind-role` | `$bind-role` | 绑定人类控制的会话席位以支持 `always-on` 唤醒 |
+| `create-task` | `/skill:create-task` | `/create-task` | `$create-task` | 通过自然语言或交互问答快速创建新任务 |
+| `bind-task` | `/skill:bind-task` | `/bind-task` | `$bind-task` | 将当前会话绑定到已有任务与角色（ACP 优先） |
 | `fork-task` | `/skill:fork-task` | `/fork-task` | `$fork-task` | 无损分叉并行实验或备选思路，原任务板不变 |
 | `task-cleaner` | `/skill:task-cleaner` | `/task-cleaner` | `$task-cleaner` | 显式清理临时 `runs/` 并执行 `compact-task` 压缩看板 |
-| `update-orbit` | `/skill:update-orbit` | `/update-orbit` | `$update-orbit` | 安全审计并更新 Orbit（或无损迁移旧版 `.coworkers/`） |
 | `learn-from-target` | `/skill:learn-from-target` | `/learn-from-target` | `$learn-from-target` | 方案先行地借鉴外部仓库/技能（可独立使用） |
 | `dream-reflect` | `/skill:dream-reflect` | `/dream-reflect` | `$dream-reflect` | 基于历史 `[correction]` 与 PR 评审做循证反思 |
 | `report-issue` | `/skill:report-issue` | `/report-issue` | `$report-issue` | 结构化记录 Bug/优化点到本地，并可经确认提 GitHub Issue |
@@ -139,7 +138,7 @@ orbit daemon start --background --root .             # 后台守护进程：驱�
 
 | 不要这样（Don't） | 建议这样（Do） |
 |---|---|
-| 任务指代模糊，任由 Agent 猜最近改过的任务板。 | 明确点名任务 ID，或用 `/task` 选择（也可纯讨论）。 |
+| 任务指代模糊，任由 Agent 猜最近改过的任务板。 | 明确点名任务 ID，或用 `/bind-task` 选择（也可纯讨论）。 |
 | 手改 `shared/README.md` 锁表或删除 `.orbit/.locks/*.lock`。 | 一律使用 `orbit claim`/`release`（或 `coord.py`）加 `--pid`/`--ttl` 获取 `[STALE?]` 提示；锁文件需长期保留。 |
 | 哪怕单个任务也默认新建 Git worktree。 | 单目标工作留在当前 checkout；仅当并行修改冲突时建 worktree（`orbit worktree`）。 |
 | 把两个不相关目标或两个 Planner 塞进同一任务板。 | 每个任务保持单一 Planner，并行思路或分支调研用 `/fork-task`。 |

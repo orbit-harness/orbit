@@ -1066,14 +1066,14 @@ pub fn execute_wake_role(root: &Path, req: &WakeRoleAction) -> MutationOutcome {
                 None => Some((
                     "role_unbound",
                     format!(
-                        "Role '{}' is unbound on task '{}'; run `/bind-role` (Orbit never spawns agents)",
+                        "Role '{}' is unbound on task '{}'; run `/bind-task` (Orbit never spawns agents)",
                         req.role, req.task_id
                     ),
                 )),
                 Some(s) if s.liveness == LivenessState::Exited => Some((
                     "seat_offline",
                     format!(
-                        "Seat '{}' for role '{}' has exited; rebind via `/bind-role --replace`",
+                        "Seat '{}' for role '{}' has exited; rebind via `/bind-task` or `orbit bind --replace`",
                         s.session_id, req.role
                     ),
                 )),

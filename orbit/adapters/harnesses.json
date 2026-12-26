@@ -15,9 +15,9 @@
       },
       "skills_dir": ".agents/skills",
       "task_helper": {
-        "destination": ".pi/prompts/task.md",
-        "source": "orbit/adapters/pi/prompts/task.md",
-        "command": "/task"
+        "destination": ".agents/skills/bind-task/SKILL.md",
+        "source": "skills/bind-task/SKILL.md",
+        "command": "/bind-task"
       },
       "wake_capabilities": {
         "preferred_tier": "pi_rpc",
@@ -50,9 +50,9 @@
       },
       "skills_dir": ".agents/skills",
       "task_helper": {
-        "destination": ".agents/skills/task/SKILL.md",
-        "source": "orbit/adapters/antigravity/skills/task/SKILL.md",
-        "command": "/task"
+        "destination": ".agents/skills/bind-task/SKILL.md",
+        "source": "skills/bind-task/SKILL.md",
+        "command": "/bind-task"
       },
       "wake_capabilities": {
         "preferred_tier": "acp",
@@ -81,9 +81,9 @@
       "router_fallback": null,
       "skills_dir": ".agents/skills",
       "task_helper": {
-        "destination": ".agents/skills/task/SKILL.md",
-        "source": "orbit/adapters/antigravity/skills/task/SKILL.md",
-        "command": "$task"
+        "destination": ".agents/skills/bind-task/SKILL.md",
+        "source": "skills/bind-task/SKILL.md",
+        "command": "$bind-task"
       },
       "wake_capabilities": {
         "preferred_tier": "acp",
@@ -115,9 +115,9 @@
       },
       "skills_dir": ".claude/skills",
       "task_helper": {
-        "destination": ".claude/skills/task/SKILL.md",
-        "source": "orbit/adapters/antigravity/skills/task/SKILL.md",
-        "command": "/task"
+        "destination": ".claude/skills/bind-task/SKILL.md",
+        "source": "skills/bind-task/SKILL.md",
+        "command": "/bind-task"
       },
       "wake_capabilities": {
         "preferred_tier": "acp",

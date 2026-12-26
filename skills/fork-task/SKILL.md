@@ -8,12 +8,14 @@ disable-model-invocation: true
 
 Use only when explicitly invoked to branch a new task (such as a parallel planning track,
 risky alternative, or follow-up bug) from an existing task without polluting the origin.
+Accepts zero arguments, partial arguments, or natural language (EN/ZH) — never fail on
+missing or reordered parameters.
 
 ## Procedure
 
 1. **Confirm source and target:**
    - If `source_task` is missing, default to this session's confirmed task; if none is
-     bound, run `python3 .orbit/tools/coord.py status --format text` and ask. Never
+     bound, run `orbit status --format text` (fallback: `python3 .orbit/tools/coord.py status --format text`) and ask. Never
      infer `source_task` from latest activity.
    - If `new_task` (`snake_case`, ≤64 chars) or the forked `goal` is missing or ambiguous,
      propose concrete values and ask for confirmation before creating files.

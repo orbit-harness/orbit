@@ -4,14 +4,14 @@ All supported harnesses share one canonical `ORBIT.md` + `.orbit/` root—so you
 
 ---
 
-## Tier-1 Integrated Harnesses (Router + Skills + `/task` + ACP)
+## Tier-1 Integrated Harnesses (Router + Skills + ACP)
 
-| Harness | Router entry point | Zero-tracked-diff fallback | Skills directory | Task selector | ACP v1 wake command |
+| Harness | Router entry point | Zero-tracked-diff fallback | Skills directory | Core task skills | ACP v1 wake command |
 |---|---|---|---|---|---|
-| **Antigravity (`1.5.x+`)** | `AGENTS.md` *(marked merge)* | `.agents/rules/orbit.md` (`trigger: always_on`) | `.agents/skills/<name>/` | `/task` | `agy acp --stdio` *(native)* |
-| **Pi (`1.6.x`)** | `AGENTS.md` *(marked merge)* | `.pi/APPEND_SYSTEM.md` | `.agents/skills/<name>/` | `/task` (`.pi/prompts/task.md`) | `npx -y pi-acp` *(or Pi RPC)* |
-| **Codex CLI** | `AGENTS.md` *(marked merge)* | Warn on `AGENTS.override.md` | `.agents/skills/<name>/` (`openai.yaml`) | `$task` | `npx -y @agentclientprotocol/codex-acp` |
-| **Claude Code (`v2.1.277+`)** | `AGENTS.md` *(if no `CLAUDE.md`)* | `.claude/rules/orbit.md` | `.claude/skills/<name>/` | `/task` | `npx -y @agentclientprotocol/claude-agent-acp` |
+| **Antigravity (`1.5.x+`)** | `AGENTS.md` *(marked merge)* | `.agents/rules/orbit.md` (`trigger: always_on`) | `.agents/skills/<name>/` | `/create-task`, `/bind-task` | `agy acp --stdio` *(native)* |
+| **Pi (`1.6.x`)** | `AGENTS.md` *(marked merge)* | `.pi/APPEND_SYSTEM.md` | `.agents/skills/<name>/` | `/skill:create-task`, `/skill:bind-task` | `npx -y pi-acp` |
+| **Codex CLI** | `AGENTS.md` *(marked merge)* | Warn on `AGENTS.override.md` | `.agents/skills/<name>/` (`openai.yaml`) | `$create-task`, `$bind-task` | `npx -y @agentclientprotocol/codex-acp` |
+| **Claude Code (`v2.1.277+`)** | `AGENTS.md` *(if no `CLAUDE.md`)* | `.claude/rules/orbit.md` | `.claude/skills/<name>/` | `/create-task`, `/bind-task` | `npx -y @agentclientprotocol/claude-agent-acp` |
 
 ### Reloading after installing or updating
 

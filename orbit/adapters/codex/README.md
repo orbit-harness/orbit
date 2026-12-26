@@ -10,7 +10,7 @@ destinations are in the [asset map](../../README.md); read the
 |---|---|
 | `orbit/system-prompts/project.md` | `AGENTS.md` (approved marked merge; plain Markdown, no frontmatter) |
 | Selected `skills/<name>/` | `.agents/skills/<name>/` (includes `agents/openai.yaml`) |
-| Optional [task skill](../antigravity/skills/task/) | `.agents/skills/task/` (invoked via `$task` or `/skills`) |
+| Core [create-task](../../../skills/create-task/SKILL.md) / [bind-task](../../../skills/bind-task/SKILL.md) | `.agents/skills/{create-task,bind-task}/` (invoked via `$create-task`, `$bind-task` or `/skills`) |
 
 Boards, guide and helper use the generic `.orbit/` layout. Because Codex natively
 reads `AGENTS.md` and `.agents/skills/`, it shares both directly with Pi and Antigravity

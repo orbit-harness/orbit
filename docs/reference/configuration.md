@@ -45,7 +45,7 @@ Override the directory location with `ORBIT_CONFIG_DIR` (or `ORBIT_HOME` to relo
   "live_history_lines": 500,
   "live_show_thoughts": true,
   "skills": [
-    "bind-role", "fork-task", "task-cleaner", "update-orbit",
+    "create-task", "bind-task", "fork-task", "task-cleaner",
     "learn-from-target", "dream-reflect", "report-issue"
   ],
   "enable_tui_popup": false,
@@ -74,7 +74,7 @@ All `.orbit/` files are excluded from Git by default (`.gitignore` / `.git/info/
 | **`.orbit/settings.json`** *(optional)* | Repo-local overrides for `skills` (delta syntax like `["-dream-reflect", "+fork-task"]`), `acp_harnesses`, `acp_profiles`, `live_history_lines`, and `live_show_thoughts` (`--local` flags on `orbit acp use` / `orbit acp config`) |
 | **`.orbit/acp-registry.json`** *(optional)* | Repo-local ACP adapter definitions or overrides |
 | **`.orbit/sessions.json`** | Human-bound role seats (`planner`, `executor`, `reviewer`) with transport (`acp`, `tmux_pane`, `external_card`), `acp_session_id`, `cwd`, and optional per-seat `model`/`thinking` overrides |
-| **`.orbit/install-manifest.json`** | Schema v2 checksum manifest for `install-diff` & `/update-orbit` |
+| **`.orbit/install-manifest.json`** | Schema v3 checksum manifest for vendored/repo installs |
 | **`.orbit/project-profile.md`** *(optional)* | Repo profile and `<!-- orbit:learned:start/end -->` block used by `/learn-from-target` and `/dream-reflect` (preserved across updates) |
 | **`.orbit/daemon/`** | `pid.json`, `daemon.log`, and `effects.jsonl` written while `orbitd` is running |
 | **`.orbit/tasks/<id>/`** | Task workspace: `events.jsonl` + `state.json` (v5 source of truth), projected `state.md`, durable `README.md`, `stages/`, `assets/`, and `runs/` |

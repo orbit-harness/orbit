@@ -288,14 +288,18 @@ pub fn build_existing_install_picker(lang: UiLang) -> SingleSelectState {
 /// Localized 1-line description for each embedded Orbit skill.
 pub fn skill_description(name: &str, lang: UiLang) -> &'static str {
     match (name, lang) {
-        ("bind-role", UiLang::En) => "Bind current session to a task role (manual & always-on)",
-        ("bind-role", UiLang::Zh) => "将当前会话显式绑定到任务角色（手动与常驻唤醒）",
+        ("create-task", UiLang::En) => {
+            "Create a new Orbit task from natural language, partial args, or zero args"
+        }
+        ("create-task", UiLang::Zh) => "通过自然语言或交互问答快速创建新任务（无需记忆参数）",
+        ("bind-task", UiLang::En) => {
+            "Bind current session to an existing Orbit task & role (ACP-first, flexible args)"
+        }
+        ("bind-task", UiLang::Zh) => "将当前会话绑定到已有任务与角色（ACP 优先、免记底层参数）",
         ("fork-task", UiLang::En) => "Fork an existing task cleanly into a new snake_case ID",
         ("fork-task", UiLang::Zh) => "将已有任务无损分叉为新的独立任务",
         ("task-cleaner", UiLang::En) => "Approval-gated cleanup for closed tasks and runs/ logs",
         ("task-cleaner", UiLang::Zh) => "经人工确认后安全清理已完成任务与 runs 日志",
-        ("update-orbit", UiLang::En) => "SHA-256 verified Orbit self-update with changelog delta",
-        ("update-orbit", UiLang::Zh) => "带 SHA-256 校验与变更摘要的安全版本更新",
         ("learn-from-target", UiLang::En) => {
             "Study an external repo/doc and synthesize clean-room adaptations"
         }

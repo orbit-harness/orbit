@@ -440,7 +440,7 @@ async fn process_single_ticket(
             "none",
             "role_unbound",
             format!(
-                "Role '{role}' on task '{}' has no bound seat; run `/bind-role` (orbitd never spawns agents)",
+                "Role '{role}' on task '{}' has no bound seat; run `/bind-task` (orbitd never spawns agents)",
                 ticket.task_id
             ),
             true,
@@ -606,7 +606,7 @@ async fn process_single_ticket(
             seat.transport.as_str(),
             "seat_offline",
             format!(
-                "Seat '{}' for role '{}' has exited; rebind via `/bind-role --replace` or resume manually",
+                "Seat '{}' for role '{}' has exited; rebind via `/bind-task` or resume manually",
                 seat.session_id, role
             ),
             true,

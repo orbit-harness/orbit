@@ -17,10 +17,9 @@ uninstalls, or legacy Blueberry (`.coworkers/`) migration, see the root [INSTALL
      `<!-- orbit:router:start -->` ... `<!-- orbit:router:end -->` in `AGENTS.md` (ask
      first if `AGENTS.md` is Git-tracked, or use the zero-tracked-diff fallback listed in
      [adapters/harnesses.json](adapters/harnesses.json)).
-3. **Optional `/task` helper (recommended):**
-   - Pi: [adapters/pi/prompts/task.md](adapters/pi/prompts/task.md) → `.pi/prompts/task.md`
-   - Antigravity / Codex: [adapters/antigravity/skills/task/](adapters/antigravity/skills/task/SKILL.md) → `.agents/skills/task/`
-   - Claude Code: [adapters/antigravity/skills/task/SKILL.md](adapters/antigravity/skills/task/SKILL.md) → `.claude/skills/task/SKILL.md`
+3. **Core task skills (recommended):**
+   - Antigravity / Pi / Codex: [skills/create-task/](../skills/create-task/SKILL.md) + [skills/bind-task/](../skills/bind-task/SKILL.md) → `.agents/skills/{create-task,bind-task}/`
+   - Claude Code: [skills/create-task/](../skills/create-task/SKILL.md) + [skills/bind-task/](../skills/bind-task/SKILL.md) → `.claude/skills/{create-task,bind-task}/`
 4. **Git ignore rules:**
    - Exclude `/ORBIT.md` and `/.orbit/` via `# orbit:ignore:start` ... `# orbit:ignore:end`
      in `.gitignore` (ask first if tracked; else `.git/info/exclude`), and selectively exclude
@@ -40,4 +39,4 @@ git check-ignore -v ORBIT.md .orbit/shared/README.md
 `install-diff --write-manifest` records `"components": ["orbit"]` and `"skills": []` in
 `.orbit/install-manifest.json` (`schema_version: 2`), so unchosen skills in `skills/` are
 never flagged as `missing_local`. You can add individual skills from [skills/README.md](../skills/README.md)
-or `ui/orbit-ui` from [ui/orbit-ui/README.md](../ui/orbit-ui/README.md) anytime later.
+or launch the bundled native `orbit tui` cockpit anytime later.

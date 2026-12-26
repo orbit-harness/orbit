@@ -5,7 +5,7 @@ Agent-executable procedure for installing, updating, migrating, and removing **O
 harnesses. There is no blind installer script: deployment uses explicit local copies and
 human-reviewed merges.
 
-- **Module maps:** [orbit/README.md](orbit/README.md) (`core-only` guide: [orbit/INSTALL.md](orbit/INSTALL.md)) · [skills/README.md](skills/README.md) · [ui/orbit-ui/README.md](ui/orbit-ui/README.md) · [orbit/PROTOCOL.md](orbit/PROTOCOL.md) · [SECURITY.md](SECURITY.md) · [CHANGELOG.md](CHANGELOG.md)
+- **Module maps:** [orbit/README.md](orbit/README.md) (`core-only` guide: [orbit/INSTALL.md](orbit/INSTALL.md)) · [skills/README.md](skills/README.md) · [orbit/PROTOCOL.md](orbit/PROTOCOL.md) · [SECURITY.md](SECURITY.md) · [CHANGELOG.md](CHANGELOG.md)
 
 ## One-command Rust CLI & guided global install (v0.3.3)
 
@@ -88,12 +88,12 @@ Pi, Antigravity and Codex share `AGENTS.md` + `.agents/skills/`; Claude Code sha
 `AGENTS.md` when no `CLAUDE.md` exists (otherwise uses `.claude/rules/orbit.md`) and uses
 `.claude/skills/`. All harnesses share one `ORBIT.md` + `.orbit/` root:
 
-| Harness | Adapter | Router (`project.md`) | Zero-tracked-diff fallback | Opt-in skills (`skills/`) | Optional `/task` | Reload & check |
+| Harness | Adapter | Router (`project.md`) | Zero-tracked-diff fallback | Opt-in skills (`skills/`) | Core task skills | Reload & check |
 |---|---|---|---|---|---|---|
-| **Pi (`1.6.x`)** | [pi/README.md](orbit/adapters/pi/README.md) | `AGENTS.md` (marked merge; check `AGENTS.override.md`) | `.pi/APPEND_SYSTEM.md` (check `<agent-dir>` first) | `.agents/skills/<name>/` (needs `/trust` / `--approve`) | [prompts/task.md](orbit/adapters/pi/prompts/task.md) → `.pi/prompts/task.md` (`/task`) | `/reload`; inspect diagnostics & `/skill:<name>` |
-| **Antigravity (`1.5.x`)** | [antigravity/README.md](orbit/adapters/antigravity/README.md) | `AGENTS.md` (marked merge, no frontmatter) | `.agents/rules/orbit.md` (`trigger: always_on`) | `.agents/skills/<name>/` (check CLI `~/.gemini/antigravity-cli/skills/`) | [skills/task/](orbit/adapters/antigravity/skills/task/SKILL.md) → `.agents/skills/task/` (`/task`) | `/skills reload` & `/skills` (`agy`) or **Customizations** |
-| **Codex CLI** | [codex/README.md](orbit/adapters/codex/README.md) | `AGENTS.md` (marked merge; `AGENTS.override.md` shadows it) | Warn: `AGENTS.override.md` replaces `AGENTS.md`; ask first | `.agents/skills/<name>/` (include `agents/openai.yaml`) | [skills/task/](orbit/adapters/antigravity/skills/task/SKILL.md) → `.agents/skills/task/` (`$task`) | Fresh session; `/status` & `/skills` |
-| **Claude Code (`v2.1.277+`)** | [claude-code/README.md](orbit/adapters/claude-code/README.md) | `AGENTS.md` (only if no `CLAUDE.md` / `CLAUDE.local.md`), else `.claude/rules/orbit.md` | `.claude/rules/orbit.md` (never `CLAUDE.local.md`) | `.claude/skills/<name>/` (ignores `.agents/`) | [skills/task/SKILL.md](orbit/adapters/antigravity/skills/task/SKILL.md) → `.claude/skills/task/SKILL.md` (`/task`) | Fresh session; `/doctor prompt-audit` |
+| **Pi (`1.6.x`)** | [pi/README.md](orbit/adapters/pi/README.md) | `AGENTS.md` (marked merge; check `AGENTS.override.md`) | `.pi/APPEND_SYSTEM.md` (check `<agent-dir>` first) | `.agents/skills/<name>/` (needs `/trust` / `--approve`) | [create-task](skills/create-task/SKILL.md) · [bind-task](skills/bind-task/SKILL.md) | `/reload`; inspect diagnostics & `/skill:<name>` |
+| **Antigravity (`1.5.x`)** | [antigravity/README.md](orbit/adapters/antigravity/README.md) | `AGENTS.md` (marked merge, no frontmatter) | `.agents/rules/orbit.md` (`trigger: always_on`) | `.agents/skills/<name>/` (check CLI `~/.gemini/antigravity-cli/skills/`) | [create-task](skills/create-task/SKILL.md) · [bind-task](skills/bind-task/SKILL.md) | `/skills reload` & `/skills` (`agy`) or **Customizations** |
+| **Codex CLI** | [codex/README.md](orbit/adapters/codex/README.md) | `AGENTS.md` (marked merge; `AGENTS.override.md` shadows it) | Warn: `AGENTS.override.md` replaces `AGENTS.md`; ask first | `.agents/skills/<name>/` (include `agents/openai.yaml`) | [create-task](skills/create-task/SKILL.md) · [bind-task](skills/bind-task/SKILL.md) | Fresh session; `/status` & `/skills` |
+| **Claude Code (`v2.1.277+`)** | [claude-code/README.md](orbit/adapters/claude-code/README.md) | `AGENTS.md` (only if no `CLAUDE.md` / `CLAUDE.local.md`), else `.claude/rules/orbit.md` | `.claude/rules/orbit.md` (never `CLAUDE.local.md`) | `.claude/skills/<name>/` (ignores `.agents/`) | [create-task](skills/create-task/SKILL.md) · [bind-task](skills/bind-task/SKILL.md) | Fresh session; `/doctor prompt-audit` |
 | **Other** | [adapters/](orbit/adapters/README.md) | Verify official docs first | Verified untracked rule path | Verified skill dir | Optional | Per official docs |
 
 ### Marked router block in `AGENTS.md`
@@ -326,25 +326,9 @@ Removal reverses only Orbit-installed assets; coordination history and evidence 
 4. **Verify and report:** check `git status` and diffs, confirm preserved boards are intact,
    and report removed, preserved and leftover items plus reload steps.
 
-## Optional: Terminal Cockpit (`ui/orbit-ui`)
+## Native Terminal Cockpit (`orbit tui`)
 
-> **Deprecated in v0.3 → removed in v0.4:** Prefer native Rust **`orbit tui`** (`orbit install --global`), which keeps identical keymaps with zero Neovim dependency. Migrate anytime with `<orbit-checkout>/ui/orbit-ui/bin/orbit-ui --uninstall && orbit install --global && orbit tui`.
-
-`orbit-ui` ([ui/orbit-ui/README.md](ui/orbit-ui/README.md)) is an optional, isolated Neovim
-`0.10+` terminal cockpit (`NVIM_APPNAME=orbit`) consuming only `coord.py` JSON/CAS. Because
-installing touches user-global paths (`~/.local/bin/orbit-ui`, `~/.local/share/orbit/`,
-`~/.config/orbit/config.toml`), **agents must ask explicit user approval** first—and verify
-whether any legacy `blue-ui` symlink exists in `~/.local/bin` / `PATH` (asking before
-removing it) prior to installing `orbit-ui`:
-
-```bash
-<orbit-checkout>/ui/orbit-ui/bin/orbit-ui --install   # optional: --name orbit
-orbit-ui --sync                                       # pinned plugin restore
-orbit-ui --init-config                                # optional: --popup, --name <cmd>
-orbit-ui --checkhealth                                # verify nvim, python3, git, tmux
-```
-
-Remove later with `<orbit-checkout>/ui/orbit-ui/bin/orbit-ui --uninstall`.
+Orbit bundles the pure-Rust 4-tab Ratatui cockpit (`orbit tui`) directly in the single `orbit` binary — zero Neovim or plugin dependencies. It works alongside your coding agent CLI (`agy` / `pi` / `codex` / `claude`). Legacy Neovim `ui/orbit-ui` has been retired.
 
 ## Legacy board migration
 

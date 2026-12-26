@@ -6,8 +6,7 @@ disable-model-invocation: true
 
 # Dream reflect
 
-Use only when explicitly invoked to reflect on historical task evidence and propose
-human-approved rule or prompt improvements without context bloat.
+Use only when explicitly invoked (zero args or natural language EN/ZH OK) to reflect on task evidence and propose human-approved rule refinements without context bloat.
 
 ## Procedure
 

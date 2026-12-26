@@ -1,5 +1,0 @@
-interface:
-  display_name: "Bind Role"
-  short_description: "Explicitly bind this session to an Orbit task role for always-on wake coordination."
-policy:
-  allow_implicit_invocation: false

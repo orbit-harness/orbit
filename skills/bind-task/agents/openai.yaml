@@ -1,0 +1,6 @@
+interface:
+  display_name: "Bind Orbit Task"
+  short_description: "Bind this session to an existing Orbit task and role with flexible args and ACP-first seat binding."
+  default_prompt: "Bind this conversation and role seat to an existing Orbit task (reading only that task's board and active stage)."
+policy:
+  allow_implicit_invocation: false

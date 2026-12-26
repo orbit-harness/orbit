@@ -1,6 +1,8 @@
 # Skills Kit (7 Skills)
 
-Orbit ships **7 opt-in, explicit-invocation skills** (`disable-model-invocation: true`, `allow_implicit_invocation: false`). Models never trigger them behind your back—you invoke them deliberately when needed.
+Orbit ships **7 opt-in, explicit-invocation skills** (`disable-model-invocation: true`, `allow_implicit_invocation: false`). Models never trigger them behind your back — you invoke them deliberately when needed.
+
+Every skill accepts **zero arguments, partial arguments, or natural language (EN/ZH)** — it inspects live context read-only first, infers defaults (harness, `cwd`, ACP), and confirms once before mutating.
 
 ---
 
@@ -8,70 +10,70 @@ Orbit ships **7 opt-in, explicit-invocation skills** (`disable-model-invocation:
 
 | Skill | Tier | Requires `.orbit/`? | Summary |
 |---|---|---|---|
-| **`bind-role`** | `core-lifecycle` | Yes | Bind a human-controlled session seat to an Orbit role for `always-on` wake |
+| **`create-task`** | `core-lifecycle` | Yes *(offers `orbit init`)* | Create a new task from natural language or zero args and optionally bind this session |
+| **`bind-task`** | `core-lifecycle` | Yes | Bind this session to an existing task & role (ACP-first, selective loading) |
 | **`fork-task`** | `core-lifecycle` | Yes | Branch a parallel track or detour from an existing task without touching origin |
 | **`task-cleaner`** | `core-lifecycle` | Yes | Clean disposable `runs/` scratch and compact long `state.md` history |
-| **`update-orbit`** | `core-lifecycle` | Yes | Audit and safely update a repo's Orbit install (or migrate `.coworkers/`) |
 | **`learn-from-target`** | `standalone` | No | Proposal-first, necessity-gated synthesis of external repos/skills |
 | **`dream-reflect`** | `orbit-enhanced` | Optional | Evidence-based reflection over task `[correction]`s & optional PR reviews |
 | **`report-issue`** | `standalone` | No | Log structured bugs/optimizations locally with optional GitHub issue filing |
+
+*(Need to upgrade Orbit? Run `orbit update` directly in your terminal — no LLM tokens needed.)*
 
 ## Cross-harness invocation syntax
 
 | Harness | Command format | Example |
 |---|---|---|
-| **Antigravity** | `/<skill> [args]` | `/fork-task my_task my_detour "test caching"` |
-| **Pi** | `/skill:<skill> [args]` | `/skill:fork-task my_task my_detour "test caching"` |
-| **Codex CLI** | `$<skill> [args]` | `$fork-task my_task my_detour "test caching"` |
-| **Claude Code** | `/<skill> [args]` | `/fork-task my_task my_detour "test caching"` |
-
-*(The built-in task selector is `/task [id] [role|solo]` in Antigravity, Pi, and Claude Code, and `$task` in Codex CLI.)*
+| **Antigravity** | `/<skill> [args]` | `/create-task fix cold start under 12s` |
+| **Pi** | `/skill:<skill> [args]` | `/skill:bind-task orbit_opt executor` |
+| **Codex CLI** | `$<skill> [args]` | `$create-task fix cold start under 12s` |
+| **Claude Code** | `/<skill> [args]` | `/bind-task` *(interactive pick)* |
 
 ---
 
 ## Skill-by-skill guide
 
-### 1. `bind-role` — Bind a session to a task role
+### 1. `create-task` — Create a new Orbit task
 
-- **When to use:** Connecting an existing or fresh agent session to `planner`, `executor`, or `reviewer` for `always-on` wake-ups.
-- **Usage:** `/bind-role <task_id> <planner|executor|reviewer>`
-- **What it does:** Confirms task/role without guessing by recency, verifies repo trust (`orbit trust add`), runs `orbit bind --task ...` (refusing hijack unless `--replace`), and explains how `orbit handoff --wake` and Decision Cards behave.
+- **When to use:** Starting a brand-new `solo` or `cowork` task from inside your coding agent CLI.
+- **Flexible usage:** `/create-task`, `/create-task fix cold start under 12s`, or `/create-task startup_latency solo`.
+- **What it does:** Checks workspace readiness (offering `orbit init` if needed), derives a clean `snake_case` ID, confirms goal & mode in 1 step, runs `orbit init-task`, and optionally binds your current session.
 
-### 2. `fork-task` — Branch a parallel track safely
+### 2. `bind-task` — Bind this session to an existing task
 
-- **When to use:** You want to try a risky optimization, spike an alternative design, or split off a side investigation without cluttering or mutating the active task.
-- **Usage:** `/fork-task <source_task> <new_task_id> "<new goal>"`
-- **What it does:** Distills relevant context into `.orbit/tasks/<new_task_id>/` while leaving `<source_task>/state.md` and its claims byte-for-byte untouched.
+- **When to use:** Attaching a fresh or resumed agent session to an existing task (`planner`, `executor`, `reviewer`, or `solo`).
+- **Flexible usage:** `/bind-task`, `/bind-task orbit_opt`, or `/bind-task join orbit_opt as executor`.
+- **What it does:** Lists active tasks if omitted (never guessing by recency), loads **only** that task's `state.md` and active stage, auto-detects your harness/`cwd`/ACP transport, refuses to steal another live seat without `--replace`, and runs `orbit bind`.
 
-### 3. `task-cleaner` — Clean `runs/` & compact long boards
+### 3. `fork-task` — Branch a parallel track safely
 
-- **When to use:** Disposable logs/checkpoints under `.orbit/tasks/<id>/runs/` have grown large, or `state.md` has exceeded `>15` handoffs / `>20` decisions.
-- **Usage:** `/task-cleaner task <task_id>`
-- **What it does:** Inventories disposable `runs/` artifacts, runs lossless `compact-task` (archiving oldest entries from the top into `history.md` while keeping bottom-latest order), and **strictly protects** `state.md`, `README.md`, `assets/`, and `.orbit/shared/` baselines. Never auto-deletes without explicit approval.
+- **When to use:** Trying a risky optimization, alternative design, or side investigation without polluting the active task.
+- **Flexible usage:** `/fork-task`, `/fork-task split auth work into auth_v2`, or `/fork-task <source> <new_id> "<goal>"`.
+- **What it does:** Distills verified context into `.orbit/tasks/<new_id>/` while leaving the source task board and its claims byte-for-byte untouched.
 
-### 4. `update-orbit` — Audit & upgrade an Orbit install
+### 4. `task-cleaner` — Clean `runs/` & compact long boards
 
-- **When to use:** Updating a vendored/file-copied Orbit installation to a newer release or migrating a legacy Blueberry (`.coworkers/`) repo to `.orbit/`.
-- **Usage:** `/update-orbit [path-to-orbit-checkout]`
-- **What it does:** Audits read-only (`check --links`, `install-diff`), presents newly available skills without forcing them, requires a paused-writer window + backup before any schema migration, and validates clean `Check: OK` afterward.
+- **When to use:** Disposable logs/checkpoints under `.orbit/tasks/<id>/runs/` have grown large, or `state.md` exceeds `>15` handoffs / `>20` decisions.
+- **Flexible usage:** `/task-cleaner` (defaults to current bound task) or `/task-cleaner task <task_id>`.
+- **What it does:** Inventories disposable `runs/` artifacts, runs lossless `compact-task`, and **strictly protects** `state.md`, `README.md`, `assets/`, and `.orbit/shared/` baselines.
 
 ### 5. `learn-from-target` — Clean-room learning from external repos or skills
 
-- **When to use:** You spotted an impressive open-source repo, TUI, CLI, or skill (`Target A`) and want to extract only the genuinely valuable, non-duplicative ideas into your project (`Target B`) without bloating it.
-- **Usage:** `/learn-from-target <targetA> [targetB]`
-- **What it does:** Treats `Target A` as untrusted data, checks what `Target B` and its Host ecosystem already solve, applies a high necessity bar (proposing **0–3** clean-room adaptations—and happily recommending **0 changes** when nothing is needed), and **always stops for human approval** before modifying any code. Works completely standalone even outside `.orbit/`.
+- **When to use:** Extracting only the genuinely necessary, non-duplicative ideas from an external repo, tool, or skill (`Target A`) into your project (`Target B`).
+- **Flexible usage:** `/learn-from-target <path-or-url>` (asks once if omitted).
+- **What it does:** Treats `Target A` as untrusted data, checks what `Target B` + its Host already solve, proposes **0–3** clean-room adaptations, and stops for human approval before modifying code.
 
 ### 6. `dream-reflect` — Evidence-based retrospective over corrections & PRs
 
-- **When to use:** After finishing a few tasks or PR reviews, you want to distill recurring mistakes into durable project conventions without noisy rule bloat.
-- **Usage:** `/dream-reflect [task_ids | --pr <num>]`
-- **What it does:** Reads `[correction]` entries in task boards and optional read-only PR comments, checks existing rules first, tracks consumed sources in `.orbit/dream-log.md` so rejected ideas aren't re-proposed without new evidence, and stops before mutating `<!-- orbit:learned:start/end -->` in `.orbit/project-profile.md`.
+- **When to use:** Distilling recurring mistakes from task `[correction]` entries and optional PR reviews into durable project rules.
+- **Flexible usage:** `/dream-reflect` or `/dream-reflect --pr 42`.
+- **What it does:** Checks existing rules first, tracks consumed sources in `.orbit/dream-log.md`, and stops before mutating `<!-- orbit:learned:start/end -->` in `.orbit/project-profile.md`.
 
 ### 7. `report-issue` — Structured bug & optimization capture
 
-- **When to use:** During dogfooding or daily work when you notice a bug, UX friction, or optimization idea and want to log it cleanly without derailing the current slice.
-- **Usage:** `/report-issue <short description>`
-- **What it does:** Appends a structured finding (repro, expected vs. actual, files/commits) to `.orbit/shared/findings.md` (if in an Orbit repo) and checks for duplicates via `gh issue list`, optionally filing a GitHub issue via `gh issue create` **only after your explicit approval**.
+- **When to use:** Logging a bug, UX friction point, or optimization idea with reproducible evidence without derailing your current slice.
+- **Flexible usage:** `/report-issue <description>` or `/report-issue`.
+- **What it does:** Appends a structured finding locally (`.orbit/tasks/<id>/README.md` or `.orbit/shared/findings.md`), checks for duplicates via `gh issue list`, and optionally files a GitHub issue **only after explicit approval**.
 
 ---
 
@@ -80,6 +82,6 @@ Orbit ships **7 opt-in, explicit-invocation skills** (`disable-model-invocation:
 - **Guided interactive picker:** Run `orbit install --global`, choose `Custom`, and toggle individual skills with descriptions.
 - **CLI flag:**
   ```bash
-  orbit install --global --yes --skills bind-role,fork-task,task-cleaner,learn-from-target,report-issue
+  orbit install --global --yes --skills create-task,bind-task,fork-task,task-cleaner,learn-from-target,report-issue
   ```
 - **Authoring your own skill:** See [skills/README.md](https://github.com/orbit-harness/orbit/blob/main/skills/README.md) and `skills/templates/SKILL.template.md`.

@@ -45,7 +45,7 @@ Orbit 将配置清晰划分为三层：**用户全局配置**（`~/.config/orbit
   "live_history_lines": 500,
   "live_show_thoughts": true,
   "skills": [
-    "bind-role", "fork-task", "task-cleaner", "update-orbit",
+    "create-task", "bind-task", "fork-task", "task-cleaner",
     "learn-from-target", "dream-reflect", "report-issue"
   ],
   "enable_tui_popup": false,
@@ -74,7 +74,7 @@ Orbit 将配置清晰划分为三层：**用户全局配置**（`~/.config/orbit
 | **`.orbit/settings.json`** *（可选）* | 仓库级覆盖：`skills` 增删差量（如 `["-dream-reflect", "+fork-task"]`）、`acp_harnesses`、`acp_profiles`、`live_history_lines`、`live_show_thoughts` |
 | **`.orbit/acp-registry.json`** *（可选）* | 仓库级自定义 ACP 适配器 |
 | **`.orbit/sessions.json`** | 角色席位绑定表（`planner`/`executor`/`reviewer`、传输方式、`acp_session_id`、`cwd`、席位级模型/思考覆盖） |
-| **`.orbit/install-manifest.json`** | Schema v2 资产校验清单（供 `install-diff` 与 `/update-orbit` 使用） |
+| **`.orbit/install-manifest.json`** | Schema v3 仓库安装清单 |
 | **`.orbit/project-profile.md`** *（可选）* | 仓库画像与 `<!-- orbit:learned:start/end -->` 块（升级时完整保留） |
 | **`.orbit/daemon/`** | `orbitd` 运行时的 `pid.json`、`daemon.log`、`effects.jsonl` |
 | **`.orbit/tasks/<id>/`** | 单个任务工作单元：`events.jsonl`、`state.json`、`state.md`、`README.md`、`stages/`、`assets/`、`runs/` |

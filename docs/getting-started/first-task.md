@@ -38,7 +38,7 @@ curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/in
 
 *What you should see:* `✓ Orbit global install complete (v0.3.3)` with your installed harnesses and skills.
 
-Now reload skills/prompts in your harness so `/task` is available:
+Now reload skills in your harness so `/create-task` and `/bind-task` are available:
 
 === "Pi"
 
@@ -100,10 +100,10 @@ orbit init-task --task hello --goal "Make a small one-line improvement and verif
 In your fresh coding-agent chat, type:
 
 ```text
-/task hello solo
+/bind-task hello solo
 ```
 
-*(In Codex CLI, type `$task hello solo`.)*
+*(In Codex CLI, type `$bind-task hello solo`; in Pi, `/skill:bind-task hello solo`. You can also just run `/bind-task` with no arguments and pick interactively!)*
 
 *What this does:* Tells the agent to read **only** `ORBIT.md` and `.orbit/tasks/hello/state.md` — keeping context small and focused on `hello`.
 

@@ -10,7 +10,7 @@ destinations are in the [asset map](../../README.md); read the
 |---|---|
 | `orbit/system-prompts/project.md` | `AGENTS.md` (if no `CLAUDE.md` exists) **or** `.claude/rules/orbit.md` (cumulative, zero-tracked-diff) |
 | Selected `skills/<name>/` | `.claude/skills/<name>/` |
-| Optional [task skill](../antigravity/skills/task/SKILL.md) | `.claude/skills/task/SKILL.md` (exposed as `/task`) |
+| Core [create-task](../../../skills/create-task/SKILL.md) / [bind-task](../../../skills/bind-task/SKILL.md) | `.claude/skills/{create-task,bind-task}/SKILL.md` (exposed as `/create-task`, `/bind-task`) |
 
 Boards, guide and helper use the generic `.orbit/` layout. Installed copies are
 independent of this checkout; never deploy updated instructions/cleaner onto a legacy

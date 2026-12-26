@@ -4,14 +4,14 @@
 
 ---
 
-## 一级深度集成 Harness（路由 + 技能 + `/task` + ACP）
+## 一级深度集成 Harness（路由 + 技能 + ACP）
 
-| Harness | 路由入口 | 零追踪 Diff 备选 | 技能目录 | 任务切换 | ACP v1 唤醒命令 |
+| Harness | 路由入口 | 零追踪 Diff 备选 | 技能目录 | 核心任务技能 | ACP v1 唤醒命令 |
 |---|---|---|---|---|---|
-| **Antigravity（`1.5.x+`）** | `AGENTS.md` *（带标记合并）* | `.agents/rules/orbit.md` | `.agents/skills/<name>/` | `/task` | `agy acp --stdio` *（原生）* |
-| **Pi（`1.6.x`）** | `AGENTS.md` *（带标记合并）* | `.pi/APPEND_SYSTEM.md` | `.agents/skills/<name>/` | `/task` | `npx -y pi-acp` |
-| **Codex CLI** | `AGENTS.md` *（带标记合并）* | 注意 `AGENTS.override.md` 覆盖 | `.agents/skills/<name>/` | `$task` | `npx -y @agentclientprotocol/codex-acp` |
-| **Claude Code（`v2.1.277+`）** | `AGENTS.md` *（若无 `CLAUDE.md`）* | `.claude/rules/orbit.md` | `.claude/skills/<name>/` | `/task` | `npx -y @agentclientprotocol/claude-agent-acp` |
+| **Antigravity（`1.5.x+`）** | `AGENTS.md` *（带标记合并）* | `.agents/rules/orbit.md` | `.agents/skills/<name>/` | `/create-task`、`/bind-task` | `agy acp --stdio` *（原生）* |
+| **Pi（`1.6.x`）** | `AGENTS.md` *（带标记合并）* | `.pi/APPEND_SYSTEM.md` | `.agents/skills/<name>/` | `/skill:create-task`、`/skill:bind-task` | `npx -y pi-acp` |
+| **Codex CLI** | `AGENTS.md` *（带标记合并）* | 注意 `AGENTS.override.md` 覆盖 | `.agents/skills/<name>/` | `$create-task`、`$bind-task` | `npx -y @agentclientprotocol/codex-acp` |
+| **Claude Code（`v2.1.277+`）** | `AGENTS.md` *（若无 `CLAUDE.md`）* | `.claude/rules/orbit.md` | `.claude/skills/<name>/` | `/create-task`、`/bind-task` | `npx -y @agentclientprotocol/claude-agent-acp` |
 
 ### 安装/更新后如何重载
 

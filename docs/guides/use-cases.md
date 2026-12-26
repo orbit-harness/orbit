@@ -31,7 +31,7 @@ Start a solo task `fix_retry_timeout` to cap HTTP retries at 3s and add a regres
 ### Workflow loop
 
 1. **Planner** writes `.orbit/tasks/<id>/stages/NN_<name>.md` with explicit scope, files, and acceptance test command, then runs `orbit handoff --task <id> --by planner --state ready --next "Executor: implement slice ..."`.
-2. **Executor** binds via `/task <id> executor`, runs the slice, captures raw outputs, and runs `orbit handoff --task <id> --by executor --state review --next "Planner: audit diff and raw test logs"`.
+2. **Executor** binds via `/bind-task <id> executor`, runs the slice, captures raw outputs, and runs `orbit handoff --task <id> --by executor --state review --next "Planner: audit diff and raw test logs"`.
 3. **Planner** treats Executor summaries with reservation—inspects the real `git diff` and raw test results in `orbit tui` Tab `4` (`Diff`), verifies acceptance, and either requests fixes or closes the stage.
 
 ---
@@ -112,6 +112,6 @@ Running low on context window, switching from Antigravity to Claude Code, or res
 1. Check active tasks in one line: `orbit status --format text`
 2. Open a fresh session in **any** supported harness and run:
    ```text
-   /task my_task planner
+   /bind-task my_task planner
    ```
 3. Orbit loads only `ORBIT.md`, `tasks/my_task/state.md`, and the active stage—giving the new session clean context with full decision and handoff history.

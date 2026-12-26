@@ -2,6 +2,26 @@
   "schema_version": 1,
   "skills": [
     {
+      "name": "create-task",
+      "tier": "core-lifecycle",
+      "requires": ["orbit"],
+      "path": "skills/create-task/SKILL.md",
+      "openai_yaml": "skills/create-task/agents/openai.yaml",
+      "optional_files": [],
+      "harnesses": ["pi", "antigravity", "codex", "claude-code"],
+      "summary": "Create a new Orbit task from natural language, partial args, or zero args and optionally bind this session."
+    },
+    {
+      "name": "bind-task",
+      "tier": "core-lifecycle",
+      "requires": ["orbit"],
+      "path": "skills/bind-task/SKILL.md",
+      "openai_yaml": "skills/bind-task/agents/openai.yaml",
+      "optional_files": [".orbit/sessions.json"],
+      "harnesses": ["pi", "antigravity", "codex", "claude-code"],
+      "summary": "Bind this human-controlled agent session to an existing Orbit task and role (ACP-first, selective loading)."
+    },
+    {
       "name": "fork-task",
       "tier": "core-lifecycle",
       "requires": ["orbit"],
@@ -12,16 +32,6 @@
       "summary": "Fork context from an existing task into a new task while leaving the origin untouched."
     },
     {
-      "name": "bind-role",
-      "tier": "core-lifecycle",
-      "requires": ["orbit"],
-      "path": "skills/bind-role/SKILL.md",
-      "openai_yaml": "skills/bind-role/agents/openai.yaml",
-      "optional_files": [".orbit/sessions.json"],
-      "harnesses": ["pi", "antigravity", "codex", "claude-code"],
-      "summary": "Explicitly bind a human-controlled agent session to an Orbit task role for always-on wake coordination."
-    },
-    {
       "name": "task-cleaner",
       "tier": "core-lifecycle",
       "requires": ["orbit"],
@@ -30,16 +40,6 @@
       "optional_files": [],
       "harnesses": ["pi", "antigravity", "codex", "claude-code"],
       "summary": "Explicit task-scoped runs/ cleanup and bottom-latest board compaction."
-    },
-    {
-      "name": "update-orbit",
-      "tier": "core-lifecycle",
-      "requires": ["orbit"],
-      "path": "skills/update-orbit/SKILL.md",
-      "openai_yaml": "skills/update-orbit/agents/openai.yaml",
-      "optional_files": [".orbit/install-manifest.json"],
-      "harnesses": ["pi", "antigravity", "codex", "claude-code"],
-      "summary": "Thin delegator auditing and updating an existing Orbit (or legacy Blueberry) install safely."
     },
     {
       "name": "learn-from-target",

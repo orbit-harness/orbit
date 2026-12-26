@@ -60,7 +60,7 @@ orbit install --global
 1. **语言（单选）：** `English` 或 `中文 (Chinese)` —— 后续提示与 `orbit tui` 界面 chrome 自动切换，并将 `language` 持久化至 `~/.config/orbit/settings.json`（`state.md` 协议键保持英文以兼容跨语言 Agent）。
 2. **安装档位（单选）：**
    - **`Full`** *（推荐）* —— CLI + 原生 `orbit tui` + 全部 7 个技能。
-   - **`Core`** —— CLI + 4 个核心生命周期技能（`bind-role`、`fork-task`、`task-cleaner`、`update-orbit`）。
+   - **`Core`** —— CLI + 4 个核心生命周期技能（`create-task`、`bind-task`、`fork-task`、`task-cleaner`）。
    - **`Minimal`** —— 仅 CLI 与路由。
    - **`Custom`** —— 进入**多选技能清单**，逐项展示简介供自由勾选。
 3. **目标 Harness（多选）：** 自动检测本机已装工具（`antigravity`、`pi`、`codex`、`claude-code`），安装技能/提示词适配器，并将其保存为 `orbit acp doctor` 默认检测列表。
@@ -77,14 +77,14 @@ orbit install --global --yes --profile full --lang zh
 orbit install --global --yes --profile core --lang zh --harnesses antigravity,pi
 
 # 自定义技能 + 预演不落盘：
-orbit install --global --dry-run --skills bind-role,fork-task,task-cleaner,report-issue
+orbit install --global --dry-run --skills create-task,bind-task,fork-task,task-cleaner,report-issue
 ```
 
 ### `orbit install --global` 会写入哪些路径
 
 - 二进制文件：`~/.local/bin/orbit`（可用 `--bin-dir` 覆盖）。
 - 全局配置：`~/.config/orbit/{settings.json,repos.json,trust.json}` 与共享模板 `~/.config/orbit/share/`。
-- 各 Harness 技能与 `/task` 入口：`~/.agents/skills/`、`~/.claude/skills/`、`~/.pi/agent/{skills,prompts}/`。
+- 各 Harness 原生技能（`create-task`、`bind-task` 等）：`~/.agents/skills/`、`~/.claude/skills/`、`~/.pi/agent/skills/`。
 - 可选 ~28 词条件全局路由（仅在当前目录存在 `ORBIT.md` 时才激活）。
 
 所有配置文件与优先级详见 [配置文件说明](../reference/configuration.md)。
@@ -161,14 +161,6 @@ orbit uninstall --repo
 
 # 如 orbit 二进制已损坏或丢失，可直接用卸载脚本兜底：
 curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/uninstall.sh | sh
-```
-
-从旧版 Neovim `orbit-ui` 迁移：
-
-```bash
-/path/to/orbit/ui/orbit-ui/bin/orbit-ui --uninstall
-orbit install --global
-orbit tui
 ```
 
 如需纯文件拷贝 / Agent 审阅式手动安装，请参阅 GitHub 仓库根目录 [INSTALL.md](https://github.com/orbit-harness/orbit/blob/main/INSTALL.md)。

@@ -11,7 +11,7 @@ Applies across Antigravity CLI (`agy`), Antigravity App and Antigravity IDE/exte
 |---|---|
 | `orbit/system-prompts/project.md` | `AGENTS.md` (approved marked merge; plain Markdown, no frontmatter) |
 | Selected `skills/<name>/` | `.agents/skills/<name>/` |
-| Optional [skills/task/SKILL.md](skills/task/SKILL.md) | `.agents/skills/task/SKILL.md` (exposed as `/task`) |
+| Core [create-task](../../../skills/create-task/SKILL.md) / [bind-task](../../../skills/bind-task/SKILL.md) | `.agents/skills/{create-task,bind-task}/SKILL.md` (exposed as `/create-task`, `/bind-task`) |
 
 Boards, guide and helper use the generic `.orbit/` layout. Installed copies are
 independent of this checkout. Do not deploy updated instructions/cleaner to a legacy

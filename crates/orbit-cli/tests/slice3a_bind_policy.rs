@@ -829,7 +829,7 @@ fn scenario_04_handoff_wake_fail_closed_decision_cards_never_spawn() {
         unbound_card["prompt"]
             .as_str()
             .unwrap_or_default()
-            .contains("/bind-role")
+            .contains("/bind-task")
     );
     assert!(!root.join(".orbit/inbox/executor.jsonl").exists());
     assert!(

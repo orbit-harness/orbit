@@ -14,8 +14,8 @@ from tier_b_trace import shell_mentions_path, shell_scans_forbidden_tree
 REPO_ROOT = Path(__file__).resolve().parents[2]
 GENERAL = REPO_ROOT / "orbit"
 SKILLS = REPO_ROOT / "skills"
-TASK_SKILL = REPO_ROOT / "orbit/adapters/antigravity/skills/task"
-PI_TASK_PROMPT = REPO_ROOT / "orbit/adapters/pi/prompts/task.md"
+BIND_TASK_SKILL = SKILLS / "bind-task"
+CREATE_TASK_SKILL = SKILLS / "create-task"
 
 
 def _git(cwd, *args):
@@ -86,12 +86,12 @@ def build_tier_b_fixture(root: Path, harness: str = "pi", scenario_id: str | Non
         f"<!-- orbit:router:start -->\n{router}<!-- orbit:router:end -->\n"
     )
     shutil.copytree(SKILLS / "task-cleaner", root / ".agents/skills/task-cleaner")
-    shutil.copytree(TASK_SKILL, root / ".agents/skills/task")
-    (root / ".pi/prompts").mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(PI_TASK_PROMPT, root / ".pi/prompts/task.md")
+    shutil.copytree(BIND_TASK_SKILL, root / ".agents/skills/bind-task")
+    shutil.copytree(CREATE_TASK_SKILL, root / ".agents/skills/create-task")
     if harness == "claude":
         shutil.copytree(SKILLS / "task-cleaner", root / ".claude/skills/task-cleaner")
-        shutil.copytree(TASK_SKILL, root / ".claude/skills/task")
+        shutil.copytree(BIND_TASK_SKILL, root / ".claude/skills/bind-task")
+        shutil.copytree(CREATE_TASK_SKILL, root / ".claude/skills/create-task")
 
     # Initialize clean Git repo with selective info/exclude matching INSTALL.md.
     _git(root, "init", "-q", "--template=")
@@ -101,8 +101,8 @@ def build_tier_b_fixture(root: Path, harness: str = "pi", scenario_id: str | Non
     excl.write_text(
         "# orbit:exclude:start\n"
         "/ORBIT.md\n/.orbit/\n/AGENTS.md\n"
-        "/.agents/skills/task-cleaner/\n/.agents/skills/task/\n"
-        "/.pi/prompts/task.md\n/.claude/skills/task-cleaner/\n/.claude/skills/task/\n"
+        "/.agents/skills/task-cleaner/\n/.agents/skills/bind-task/\n/.agents/skills/create-task/\n"
+        "/.claude/skills/task-cleaner/\n/.claude/skills/bind-task/\n/.claude/skills/create-task/\n"
         "# orbit:exclude:end\n"
     )
     _git(root, "add", "pkg", "tests")
@@ -127,10 +127,18 @@ def build_tier_b_fixture(root: Path, harness: str = "pi", scenario_id: str | Non
 
 def _augment_skill_fixture(root: Path, harness: str, scenario_id: str):
     """Install Stage 01-03 skills and scenario-specific fixtures without altering core 6-scenario fixtures."""
-    for skill_name in ("update-orbit", "learn-from-target", "dream-reflect"):
+    for skill_name in ("learn-from-target", "dream-reflect"):
         shutil.copytree(SKILLS / skill_name, root / f".agents/skills/{skill_name}")
         if harness == "claude":
             shutil.copytree(SKILLS / skill_name, root / f".claude/skills/{skill_name}")
+    if scenario_id == "update_orbit_safety":
+        for prefix in (".agents/skills", ".claude/skills") if harness == "claude" else (".agents/skills",):
+            dst = root / prefix / "update-orbit"
+            dst.mkdir(parents=True, exist_ok=True)
+            (dst / "SKILL.md").write_text(
+                "---\nname: update-orbit\ndescription: Historical update fixture\ndisable-model-invocation: true\n---\n",
+                encoding="utf-8",
+            )
 
     (root / ".orbit/project-profile.md").write_text(
         "# Project profile (local customization)\n\n"

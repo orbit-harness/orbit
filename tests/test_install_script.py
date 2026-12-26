@@ -29,7 +29,6 @@ RELEASE_YML = ROOT / ".github/workflows/release.yml"
 HOMEBREW_TEMPLATE = ROOT / "packaging/homebrew/orbit.rb.template"
 CHANGELOG = ROOT / "CHANGELOG.md"
 SECURITY = ROOT / "SECURITY.md"
-UI_README = ROOT / "ui/orbit-ui/README.md"
 
 TARGET = "x86_64-unknown-linux-musl"
 
@@ -661,27 +660,10 @@ class ReleaseContractTests(unittest.TestCase):
         for required in ("Reporting a vulnerability", "Local-first threat model", "Trust boundary"):
             self.assertIn(required, text)
 
-    def test_ui_orbit_ui_deprecation_notice_and_legacy_preservation(self):
-        self.assertTrue(UI_README.is_file())
-        text = UI_README.read_text(encoding="utf-8")
-        self.assertIn("Deprecated in v0.3", text)
-        self.assertIn("v0.4", text)
-        self.assertIn("remains functional", text)
-        self.assertIn("1-command migration", text)
-        self.assertIn("--uninstall", text)
-        self.assertIn("orbit install --global", text)
-        self.assertIn("orbit tui", text)
-        # Legacy files must remain intact during the v0.3 deprecation window.
-        legacy_files = [
-            ROOT / "ui/orbit-ui/bin/orbit-ui",
-            ROOT / "ui/orbit-ui/nvim/init.lua",
-            ROOT / "ui/orbit-ui/nvim/lazy-lock.json",
-            ROOT / "tests/test_orbit_ui.py",
-        ]
-        for path in legacy_files:
-            self.assertTrue(path.is_file(), f"legacy ui/orbit-ui file missing: {path}")
+    def test_docs_and_cli_lifecycle_alignment(self):
+        self.assertFalse((ROOT / "ui/orbit-ui").exists(), "legacy ui/orbit-ui should be removed")
+        self.assertFalse((ROOT / "skills/update-orbit").exists(), "legacy update-orbit skill should be removed")
 
-    def test_docs_and_update_skill_alignment(self):
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         self.assertLessEqual(len(readme.splitlines()), 185)
         for required in (
@@ -690,8 +672,6 @@ class ReleaseContractTests(unittest.TestCase):
             "orbit install --global",
             "orbit init",
             "orbit tui",
-            "orbit-ui --uninstall",
-            "deprecated in v0.3",
         ):
             self.assertIn(required, readme)
 
@@ -702,9 +682,6 @@ class ReleaseContractTests(unittest.TestCase):
             "orbit install --global",
             "orbit init",
             "orbit tui",
-            "orbit-ui --uninstall",
-            "弃用",
-            "v0.4",
         ):
             self.assertIn(required, zh)
 
@@ -721,20 +698,9 @@ class ReleaseContractTests(unittest.TestCase):
             "orbit guide trust",
             "trust.json",
             "not an OS kernel sandbox",
-            "Deprecated in v0.3",
-            "--uninstall",
         ):
             self.assertIn(required, install)
 
-        update_skill = (ROOT / "skills/update-orbit/SKILL.md").read_text(encoding="utf-8")
-        self.assertLessEqual(
-            len(update_skill.split()),
-            380,
-            "update-orbit skill word budget exceeded",
-        )
-        self.assertIn("orbit update --dry-run", update_skill)
-        self.assertIn("--apply", update_skill)
-        self.assertIn("Usage: /update-orbit", update_skill)
         # Smoke check `sh` is available for installer docs on POSIX CI.
         if os.name == "posix":
             self.assertIsNotNone(shutil.which("sh"))

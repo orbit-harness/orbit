@@ -239,7 +239,7 @@ pub fn evaluate_wake_policy(state: &TaskStateV5, target_role: &str, trusted: boo
             reason_code: "role_unbound",
             title: format!("Role '{target_role}' is unbound"),
             prompt: format!(
-                "Bind a human session with `/bind-role {} {target_role}` or `orbit bind` (Orbit never auto-spawns agents).",
+                "Bind a human session with `/bind-task {} {target_role}` or `orbit bind` (Orbit never auto-spawns agents).",
                 state.task_id
             ),
             block_task: false,

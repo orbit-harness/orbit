@@ -30,7 +30,7 @@ curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/in
 # ↑ 自动下载二进制并启动交互式中英文向导（之后随时可用 `orbit install --global` 重配）
 cd /path/to/your-repo && orbit init                         # 1 秒初始化（Git 仓库、worktree 或普通目录）
 orbit init-task --task hello --goal "one-line change" --by planner --mode solo
-orbit tui                                                   # 在看板立即看到 hello（从旧版迁移：orbit-ui --uninstall）
+orbit tui                                                   # 在看板立即看到 hello（与 agy/pi/codex/claude 配合使用）
 ```
 
 > **安全边界说明：** `orbit init` 默认绝不开启自动执行；`always-on` ACP 唤醒与 `.orbit/hooks/*` 必须经 `orbit trust add` 显式授权（属于**输入加载与授权开关，而非 OS 内核沙箱**，详见 [SECURITY.md](SECURITY.md)）。
@@ -51,15 +51,15 @@ orbit tui                                                   # 在看板立即看
 - **以单个 `task` 为工作单元（分档模型协同与 Solo）：** 每个任务收拢在 `.orbit/tasks/<id>/`（`state.md`、`README.md`、`stages/`、`assets/`、`runs/`）。单会话用 `solo`，复杂任务用 `cowork` 让高推理 **Planner** 与低成本 **Executor** 跨工具接力，绝不串读兄弟任务。
 - **原生 4 标签终端驾驶舱（`orbit tui`）：** `1 看板`（任务、阶段进度、实时角色席位、决策卡）、`2 实时`（ACP 实时执行流、`Single`/`Merged`、`v` 思考过程开关、行内 `[PERM]` `a/y/n` 审批）、`3 文件`（折叠 Git 树 + Markdown 渲染）、`4 差异`（并排 + 6 层视图栏），支持多主题、鼠标、`--ascii` 与中英文界面。
 - **ACP 优先的 Always-On 唤醒（`orbit acp` + `orbitd`）：** 覆盖 14 个 ACP v1 Harness（无需 `tmux`），支持 `orbit acp models` 发现模型/思考档位，以及 `supervised` / `workspace_auto` 权限桥接与 `max_hops` 熔断器。
-- **7 个显式按需技能：** `bind-role`、`fork-task`、`task-cleaner`、`update-orbit`、`learn-from-target`、`dream-reflect`、`report-issue`，绝不静默触发。
+- **7 个显式按需技能：** `create-task`、`bind-task`、`fork-task`、`task-cleaner`、`learn-from-target`、`dream-reflect`、`report-issue`，支持自然语言灵活调用，绝不静默触发。
 
 ## 模块化架构 — 按需选用，轻装上阵
 
 | 模块 | 包含内容 |
 |---|---|
 | **`orbit` CLI + `orbit/`** *（核心）* | `≤110` 词极简路由（`AGENTS.md`）、`WORKFLOW.md`、模板、Rust `orbit` + `orbitd`、可选独立 `coord.py` 与 Harness 适配器（[orbit/PROTOCOL.md](orbit/PROTOCOL.md)） |
-| **`skills/`** *（按需插件）* | 7 个显式技能（`bind-role`、`fork-task`、`task-cleaner`、`update-orbit`、`learn-from-target`、`dream-reflect`、`report-issue`） |
-| **原生 `orbit tui`** *（驾驶舱）* | 内置 Ratatui 4 标签驾驶舱（旧版 Neovim `ui/orbit-ui/` 已于 v0.3 弃用、v0.4 移除） |
+| **`skills/`** *（按需插件）* | 7 个显式技能（`create-task`、`bind-task`、`fork-task`、`task-cleaner`、`learn-from-target`、`dream-reflect`、`report-issue`） |
+| **原生 `orbit tui`** *（驾驶舱）* | 内置 Ratatui 4 标签驾驶舱（零 Neovim/插件依赖，与 `agy`/`pi`/`codex`/`claude` 配合使用） |
 
 ![Orbit 架构概览](assets/orbit-arch.jpg)
 

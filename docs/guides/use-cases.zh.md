@@ -100,5 +100,5 @@ orbit tui
 上下文快满、换模型或隔天继续工作：
 
 1. 查看任务状态：`orbit status --format text`
-2. 在任意支持的 Harness 中新开会话输入：`/task my_task planner`
+2. 在任意支持的 Harness 中新开会话输入：`/bind-task my_task planner`
 3. Orbit 仅加载 `ORBIT.md`、该任务的 `state.md` 与当前阶段计划，秒级接续。

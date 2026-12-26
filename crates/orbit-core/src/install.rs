@@ -13,10 +13,9 @@ use serde_json::{Map, json};
 
 use crate::OrbitError;
 use crate::bundle::{
-    AGY_TASK_OPENAI_YAML, AGY_TASK_SKILL_MD, EMBEDDED_SHARE_FILES, EMBEDDED_VENDOR_TOOLS,
-    GLOBAL_ROUTER_SNIPPET, ORBIT_TEMPLATE_MD, PI_TASK_PROMPT_MD, ROUTER_PROJECT_MD,
-    SHARED_TEMPLATE_MD, SUPPORTED_HARNESSES, TASKS_INDEX_TEMPLATE_MD, TMUX_POPUP_SNIPPET,
-    WORKFLOW_MD, find_skill, skills_for_profile,
+    EMBEDDED_SHARE_FILES, EMBEDDED_VENDOR_TOOLS, GLOBAL_ROUTER_SNIPPET, LEGACY_SKILL_NAMES,
+    ORBIT_TEMPLATE_MD, ROUTER_PROJECT_MD, SHARED_TEMPLATE_MD, SUPPORTED_HARNESSES,
+    TASKS_INDEX_TEMPLATE_MD, TMUX_POPUP_SNIPPET, WORKFLOW_MD, find_skill, skills_for_profile,
 };
 use crate::root::validate_canonical_root;
 use crate::v4::reader::sha256_hex;
@@ -133,6 +132,33 @@ pub fn normalize_harnesses(raw: &[String]) -> Result<Vec<String>, OrbitError> {
         }
     }
     Ok(out)
+}
+
+/// Migrate legacy saved skill names from older `settings.json` files during update/refresh:
+/// - `bind-role` -> `create-task` + `bind-task`
+/// - `update-orbit` / `task` -> dropped (superseded by `orbit update` and `create-task`/`bind-task`)
+pub fn migrate_saved_skills(saved: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+    for item in saved {
+        match item.trim() {
+            "bind-role" => {
+                for next in ["create-task", "bind-task"] {
+                    if seen.insert(next.to_string()) {
+                        out.push(next.to_string());
+                    }
+                }
+            }
+            "update-orbit" | "task" | "" => {}
+            other if find_skill(other).is_some() => {
+                if seen.insert(other.to_string()) {
+                    out.push(other.to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 pub fn normalize_skills(raw: &[String]) -> Result<Vec<String>, OrbitError> {
@@ -670,40 +696,35 @@ pub fn install_global(req: InstallGlobalRequest) -> Result<InstallGlobalReport, 
             "pi" => {
                 skill_roots.insert(paths.home_dir.join(".agents").join("skills"));
                 skill_roots.insert(paths.home_dir.join(".pi").join("agent").join("skills"));
-                let pi_prompt = paths
-                    .home_dir
-                    .join(".pi")
-                    .join("agent")
-                    .join("prompts")
-                    .join("task.md");
-                if !req.dry_run {
-                    write_atomic_str(&pi_prompt, PI_TASK_PROMPT_MD)?;
-                }
-                written_paths.push(pi_prompt.display().to_string());
             }
             "antigravity" | "codex" => {
-                let root = paths.home_dir.join(".agents").join("skills");
-                skill_roots.insert(root.clone());
-                let task_skill = root.join("task").join("SKILL.md");
-                let task_yaml = root.join("task").join("agents").join("openai.yaml");
-                if !req.dry_run {
-                    write_atomic_str(&task_skill, AGY_TASK_SKILL_MD)?;
-                    write_atomic_str(&task_yaml, AGY_TASK_OPENAI_YAML)?;
-                }
-                written_paths.push(task_skill.display().to_string());
+                skill_roots.insert(paths.home_dir.join(".agents").join("skills"));
             }
             "claude-code" => {
-                let root = paths.home_dir.join(".claude").join("skills");
-                skill_roots.insert(root.clone());
-                let task_skill = root.join("task").join("SKILL.md");
-                let task_yaml = root.join("task").join("agents").join("openai.yaml");
-                if !req.dry_run {
-                    write_atomic_str(&task_skill, AGY_TASK_SKILL_MD)?;
-                    write_atomic_str(&task_yaml, AGY_TASK_OPENAI_YAML)?;
-                }
-                written_paths.push(task_skill.display().to_string());
+                skill_roots.insert(paths.home_dir.join(".claude").join("skills"));
             }
             _ => {}
+        }
+    }
+
+    // Auto-clean deprecated legacy skill dirs (`task`, `bind-role`, `update-orbit`) & `~/.pi/agent/prompts/task.md`
+    if !req.dry_run {
+        for skill_root in &skill_roots {
+            for legacy in LEGACY_SKILL_NAMES {
+                let legacy_dir = skill_root.join(legacy);
+                if legacy_dir.exists() {
+                    let _ = fs::remove_dir_all(&legacy_dir);
+                }
+            }
+        }
+        let legacy_pi_prompt = paths
+            .home_dir
+            .join(".pi")
+            .join("agent")
+            .join("prompts")
+            .join("task.md");
+        if legacy_pi_prompt.is_file() {
+            let _ = fs::remove_file(&legacy_pi_prompt);
         }
     }
 
@@ -1198,7 +1219,7 @@ pub fn update_global(req: UpdateGlobalRequest) -> Result<UpdateGlobalReport, Orb
         .unwrap_or_else(|| detect_harnesses(&paths.home_dir));
     let skills = prev_settings
         .as_ref()
-        .map(|s| s.skills.clone())
+        .map(|s| migrate_saved_skills(&s.skills))
         .unwrap_or_else(|| skills_for_profile("core"));
     let enable_tui_popup = prev_settings.as_ref().is_some_and(|s| s.enable_tui_popup);
     let enable_global_router = prev_settings
@@ -1275,8 +1296,8 @@ pub fn uninstall_global(req: UninstallGlobalRequest) -> Result<UninstallGlobalRe
         removed_paths.push(bin_dest.display().to_string());
     }
 
-    // 2. Remove ONLY Orbit-owned global skills (`task` + EMBEDDED_SKILLS) across harness dirs.
-    let mut orbit_skill_names: Vec<&str> = vec!["task"];
+    // 2. Remove ONLY Orbit-owned global skills (EMBEDDED_SKILLS + legacy names) across harness dirs.
+    let mut orbit_skill_names: Vec<&str> = LEGACY_SKILL_NAMES.to_vec();
     for sk in crate::bundle::EMBEDDED_SKILLS {
         orbit_skill_names.push(sk.name);
     }
@@ -1663,7 +1684,7 @@ mod tests {
         assert!(!delta.contains("Initial v0.3"));
 
         let global = vec![
-            "bind-role".to_string(),
+            "bind-task".to_string(),
             "dream-reflect".to_string(),
             "fork-task".to_string(),
         ];
@@ -1679,9 +1700,21 @@ mod tests {
         assert_eq!(
             eff,
             vec![
-                "bind-role".to_string(),
+                "bind-task".to_string(),
                 "fork-task".to_string(),
                 "learn-from-target".to_string()
+            ]
+        );
+        assert_eq!(
+            migrate_saved_skills(&[
+                "bind-role".to_string(),
+                "fork-task".to_string(),
+                "update-orbit".to_string()
+            ]),
+            vec![
+                "create-task".to_string(),
+                "bind-task".to_string(),
+                "fork-task".to_string()
             ]
         );
     }

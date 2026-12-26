@@ -36,11 +36,8 @@ pub const PROJECT_PROFILE_TEMPLATE_MD: &str =
     include_str!("../../../orbit/templates/PROJECT_PROFILE.template.md");
 pub const RUNS_POLICY_MD: &str = include_str!("../../../orbit/templates/runs-policy.md");
 
-pub const PI_TASK_PROMPT_MD: &str = include_str!("../../../orbit/adapters/pi/prompts/task.md");
-pub const AGY_TASK_SKILL_MD: &str =
-    include_str!("../../../orbit/adapters/antigravity/skills/task/SKILL.md");
-pub const AGY_TASK_OPENAI_YAML: &str =
-    include_str!("../../../orbit/adapters/antigravity/skills/task/agents/openai.yaml");
+/// Legacy skill names cleaned up automatically during `orbit install --global`, `orbit update`, and `orbit uninstall`.
+pub const LEGACY_SKILL_NAMES: &[&str] = &["task", "bind-role", "update-orbit"];
 
 /// Conditional global router (~28 words, <= 35-word budget): activates ONLY when `ORBIT.md` exists.
 pub const GLOBAL_ROUTER_SNIPPET: &str = "If `ORBIT.md` exists in the repository root, follow its `orbit:router` protocol and `orbit guide router` selectively. When `ORBIT.md` is absent, ignore this rule completely.";
@@ -100,11 +97,18 @@ pub const EMBEDDED_SHARE_FILES: &[EmbeddedFile] = &[
 
 pub const EMBEDDED_SKILLS: &[EmbeddedSkill] = &[
     EmbeddedSkill {
-        name: "bind-role",
+        name: "create-task",
         tier: "core-lifecycle",
-        summary: "Explicitly bind a human session to a task role (manual & always-on)",
-        skill_md: include_str!("../../../skills/bind-role/SKILL.md"),
-        openai_yaml: include_str!("../../../skills/bind-role/agents/openai.yaml"),
+        summary: "Create a new Orbit task from natural language, partial args, or zero args",
+        skill_md: include_str!("../../../skills/create-task/SKILL.md"),
+        openai_yaml: include_str!("../../../skills/create-task/agents/openai.yaml"),
+    },
+    EmbeddedSkill {
+        name: "bind-task",
+        tier: "core-lifecycle",
+        summary: "Bind this session to an existing Orbit task & role (ACP-first, flexible args)",
+        skill_md: include_str!("../../../skills/bind-task/SKILL.md"),
+        openai_yaml: include_str!("../../../skills/bind-task/agents/openai.yaml"),
     },
     EmbeddedSkill {
         name: "fork-task",
@@ -119,13 +123,6 @@ pub const EMBEDDED_SKILLS: &[EmbeddedSkill] = &[
         summary: "Approve-gated task workspace and runs/ cleanup",
         skill_md: include_str!("../../../skills/task-cleaner/SKILL.md"),
         openai_yaml: include_str!("../../../skills/task-cleaner/agents/openai.yaml"),
-    },
-    EmbeddedSkill {
-        name: "update-orbit",
-        tier: "core-lifecycle",
-        summary: "Audit and safely update an Orbit installation",
-        skill_md: include_str!("../../../skills/update-orbit/SKILL.md"),
-        openai_yaml: include_str!("../../../skills/update-orbit/agents/openai.yaml"),
     },
     EmbeddedSkill {
         name: "learn-from-target",
@@ -211,7 +208,7 @@ pub fn find_skill(name: &str) -> Option<&'static EmbeddedSkill> {
 
 pub fn skills_for_profile(profile: &str) -> Vec<String> {
     match profile.trim().to_ascii_lowercase().as_str() {
-        "minimal" => vec!["bind-role".to_string()],
+        "minimal" => vec!["create-task".to_string(), "bind-task".to_string()],
         "full" | "all" => EMBEDDED_SKILLS.iter().map(|s| s.name.to_string()).collect(),
         _ => EMBEDDED_SKILLS
             .iter()

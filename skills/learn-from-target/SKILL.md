@@ -8,7 +8,8 @@ disable-model-invocation: true
 
 Use only when explicitly invoked to analyze an external **Target A** (skill, repository,
 tool, or design doc) and determine whether combining its strengths with **Target B**'s
-native features yields genuinely necessary improvements.
+native features yields genuinely necessary improvements. Accepts zero args, paths/URLs, or
+natural language (EN/ZH) — ask once if Target A is omitted rather than failing on flags.
 
 ## Procedure
 

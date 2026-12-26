@@ -10,7 +10,7 @@ destinations are in the [asset map](../../README.md); read the
 |---|---|
 | `orbit/system-prompts/project.md` | `AGENTS.md` (approved marked merge) |
 | Selected `skills/<name>/` | `.agents/skills/<name>/` |
-| Optional [prompts/task.md](prompts/task.md) | `.pi/prompts/task.md` (exposed as `/task`) |
+| Core [create-task](../../../skills/create-task/SKILL.md) / [bind-task](../../../skills/bind-task/SKILL.md) | `.agents/skills/{create-task,bind-task}/SKILL.md` (exposed as `/skill:create-task`, `/skill:bind-task`) |
 
 Boards, guide and helper use the generic `.orbit/` layout. `AGENTS.md` and
 `.agents/skills/` are shared with other Agent Skills harnesses (such as Antigravity)

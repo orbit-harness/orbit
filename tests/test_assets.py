@@ -43,12 +43,12 @@ class AssetTests(unittest.TestCase):
             "orbit/system-prompts/project.md": 110,
             "orbit/WORKFLOW.md": 550,
             "orbit/tools/README.md": 400,
-            "skills/bind-role/SKILL.md": 320,
+            "skills/create-task/SKILL.md": 320,
+            "skills/bind-task/SKILL.md": 320,
             "skills/task-cleaner/SKILL.md": 430,
-            "skills/fork-task/SKILL.md": 320,
-            "skills/update-orbit/SKILL.md": 380,
-            "skills/learn-from-target/SKILL.md": 450,
-            "skills/dream-reflect/SKILL.md": 480,
+            "skills/fork-task/SKILL.md": 340,
+            "skills/learn-from-target/SKILL.md": 460,
+            "skills/dream-reflect/SKILL.md": 490,
             "skills/report-issue/SKILL.md": 320,
             "orbit/templates/ORBIT.template.md": 230,
             "orbit/templates/PROJECT_PROFILE.template.md": 220,
@@ -64,39 +64,60 @@ class AssetTests(unittest.TestCase):
             with self.subTest(asset=relative, words=words, limit=limit):
                 self.assertLessEqual(words, limit, f"{relative} is {words} words (limit {limit})")
 
-    def test_bind_role_skill_budget_and_wake_capabilities_contract(self):
-        skill_path = SKILLS / "bind-role/SKILL.md"
+    def test_create_and_bind_task_skills_and_wake_capabilities_contract(self):
+        create_skill = (SKILLS / "create-task/SKILL.md").read_text(encoding="utf-8")
+        self.assertLessEqual(len(create_skill.split()), 320, "create-task skill word budget exceeded")
+        create_meta = create_skill.split("---", 2)[1]
+        self.assertIn("name: create-task\n", create_meta)
+        self.assertIn("disable-model-invocation: true", create_meta)
+        for required in (
+            "Usage: /create-task",
+            "orbit init-task",
+            "orbit init",
+            "snake_case",
+            "zero arguments",
+            "natural language",
+        ):
+            self.assertIn(required, create_skill)
+        self.assertIn(
+            "allow_implicit_invocation: false",
+            (SKILLS / "create-task/agents/openai.yaml").read_text(encoding="utf-8"),
+        )
+
+        skill_path = SKILLS / "bind-task/SKILL.md"
         skill = skill_path.read_text(encoding="utf-8")
-        self.assertLessEqual(len(skill.split()), 320, "bind-role skill word budget exceeded")
+        self.assertLessEqual(len(skill.split()), 320, "bind-task skill word budget exceeded")
         metadata = skill.split("---", 2)[1]
-        self.assertIn("name: bind-role\n", metadata)
+        self.assertIn("name: bind-task\n", metadata)
         self.assertIn("disable-model-invocation: true", metadata)
         for required in (
-            "Usage: /bind-role",
+            "Usage: /bind-task",
             "orbit bind --task",
             "--replace",
             ".orbit/tasks/<task_id>/state.md",
             "stages/NN_*.md",
-            "never infer by recency",
-            "orbit trust add",
-            "orbit handoff --wake",
-            "Decision Card",
+            "never guess by recency",
+            "--transport acp --latest",
             "never spawn",
             "orbit unbind --task",
+            "zero arguments",
+            "natural language",
         ):
             self.assertIn(required, skill)
-        openai_yaml = (SKILLS / "bind-role/agents/openai.yaml").read_text(encoding="utf-8")
+        openai_yaml = (SKILLS / "bind-task/agents/openai.yaml").read_text(encoding="utf-8")
         self.assertIn("allow_implicit_invocation: false", openai_yaml)
 
         manifest = json.loads((SKILLS / "manifest.json").read_text(encoding="utf-8"))
-        bind_entries = [entry for entry in manifest["skills"] if entry["name"] == "bind-role"]
-        self.assertEqual(len(bind_entries), 1, "bind-role must be registered once in skills/manifest.json")
-        entry = bind_entries[0]
-        self.assertEqual(entry["tier"], "core-lifecycle")
-        self.assertEqual(entry["path"], "skills/bind-role/SKILL.md")
-        self.assertEqual(entry["openai_yaml"], "skills/bind-role/agents/openai.yaml")
-        self.assertIn(".orbit/sessions.json", entry.get("optional_files", []))
-        self.assertEqual(set(entry.get("harnesses", [])), {"pi", "antigravity", "codex", "claude-code"})
+        for expected_name in ("create-task", "bind-task"):
+            entries = [entry for entry in manifest["skills"] if entry["name"] == expected_name]
+            self.assertEqual(len(entries), 1, f"{expected_name} must be registered once in skills/manifest.json")
+            self.assertEqual(entries[0]["tier"], "core-lifecycle")
+            self.assertEqual(entries[0]["path"], f"skills/{expected_name}/SKILL.md")
+            self.assertEqual(entries[0]["openai_yaml"], f"skills/{expected_name}/agents/openai.yaml")
+            self.assertEqual(set(entries[0].get("harnesses", [])), {"pi", "antigravity", "codex", "claude-code"})
+        for retired in ("bind-role", "update-orbit"):
+            self.assertFalse((SKILLS / retired).exists(), f"retired skill dir should be removed: {retired}")
+            self.assertNotIn(retired, {e["name"] for e in manifest["skills"]})
 
         harnesses = json.loads(
             (GENERAL / "adapters/harnesses.json").read_text(encoding="utf-8")
@@ -318,15 +339,6 @@ class AssetTests(unittest.TestCase):
         for required in ("Usage: /fork-task", "coord.py fork-task",
                          "origin stays untouched", "Never modify `<source_task>/state.md`"):
             self.assertIn(required, fork_skill)
-        update_skill = (SKILLS / "update-orbit/SKILL.md").read_text()
-        for required in ("Usage: /update-orbit", "thin delegator", "upstream",
-                         "INSTALL.md", "missing or ambiguous, stop and ask",
-                         "before running `git pull`", "No mixed-version state",
-                         "paused-writer window", "abort and leave existing assets untouched",
-                         "Present `available_skills`", "openai.yaml", "# blueberry:exclude",
-                         "--write-manifest", "check --links --format text",
-                         "status --all --format json", "git worktree list"):
-            self.assertIn(required, update_skill)
         learn_skill = (SKILLS / "learn-from-target/SKILL.md").read_text()
         for required in ("Usage: /learn-from-target", ".orbit/project-profile.md",
                          "Host-ecosystem binding", "Target B ⊂ Host",
@@ -353,52 +365,36 @@ class AssetTests(unittest.TestCase):
                          "stop before mutating"):
             self.assertIn(required, dream_skill)
 
-    def test_pi_prompt_has_arguments_without_executable_extension(self):
-        prompt = (ROOT / "orbit/adapters/pi/prompts/task.md").read_text()
-        self.assertIn("${1:-unspecified}", prompt)
-        self.assertIn("${2:-unspecified}", prompt)
-        self.assertIn("orbit status --format text", prompt)
-        self.assertIn("coord.py status --format text", prompt)
-        self.assertIn("only this conversation", prompt)
-        self.assertIn("discussion-only", prompt)
+    def test_pi_package_json_and_adapter_contracts(self):
         package = json.loads((ROOT / "package.json").read_text())
         self.assertEqual(package["pi"], {"skills": ["skills"]})
         self.assertFalse(package.get("dependencies"))
         self.assertFalse(package.get("scripts"))
+        self.assertFalse((ROOT / "orbit/adapters/pi/prompts/task.md").exists())
+        self.assertFalse((ROOT / "orbit/adapters/antigravity/skills/task").exists())
 
-    def test_antigravity_adapter_and_task_skill_contract(self):
+    def test_antigravity_adapter_contract(self):
         adapter = (ROOT / "orbit/adapters/antigravity/README.md").read_text()
         for required in ("AGENTS.md", ".agents/skills/<name>/", "trigger: always_on",
                          ".agents/rules/orbit.md", "/skills reload",
                          "~/.gemini/antigravity-cli/skills/", "disable-model-invocation: true",
                          "Never blanket-ignore `.agents/`"):
             self.assertIn(required, adapter)
-        skill_path = ROOT / "orbit/adapters/antigravity/skills/task/SKILL.md"
-        skill = skill_path.read_text()
-        self.assertTrue(skill.startswith("---\n"))
-        metadata = skill.split("---", 2)[1]
-        self.assertIn(f"name: {skill_path.parent.name}\n", metadata)
-        self.assertIn("description:", metadata)
-        self.assertIn("Usage: /task [task_id] [role]", metadata)
-        self.assertIn("disable-model-invocation: true", metadata)
-        for required in ("orbit status --format text", "coord.py status --format text",
-                         "only this conversation",
-                         "discussion-only", "current-task file", "do not read all task boards"):
-            self.assertIn(required, skill)
 
     def test_codex_and_claude_code_adapter_contracts(self):
         codex = (ROOT / "orbit/adapters/codex/README.md").read_text()
         for required in ("AGENTS.md", "AGENTS.override.md", ".agents/skills/<name>/",
                          "agents/openai.yaml", "allow_implicit_invocation: false",
-                         "project_doc_max_bytes", "$task", "Never blanket-ignore `.agents/`"):
+                         "project_doc_max_bytes", "Never blanket-ignore `.agents/`"):
             self.assertIn(required, codex)
         for yaml_path in (
+            SKILLS / "create-task/agents/openai.yaml",
+            SKILLS / "bind-task/agents/openai.yaml",
             SKILLS / "task-cleaner/agents/openai.yaml",
             SKILLS / "fork-task/agents/openai.yaml",
-            SKILLS / "update-orbit/agents/openai.yaml",
             SKILLS / "learn-from-target/agents/openai.yaml",
             SKILLS / "dream-reflect/agents/openai.yaml",
-            ROOT / "orbit/adapters/antigravity/skills/task/agents/openai.yaml",
+            SKILLS / "report-issue/agents/openai.yaml",
         ):
             self.assertIn("allow_implicit_invocation: false", yaml_path.read_text())
         claude = (ROOT / "orbit/adapters/claude-code/README.md").read_text()
@@ -485,15 +481,15 @@ class AssetTests(unittest.TestCase):
         disk_skill_dirs = {p.name for p in SKILLS.iterdir() if p.is_dir() and p.name != "templates"}
         self.assertEqual(manifest_names, disk_skill_dirs)
 
-        # 4. Brand hygiene: zero stale toolkit/ or blue-ui references in core/skills/ui docs & code
-        # (excluding compat alias code in audit.py and historical RFCs).
-        for check_dir in (ROOT / "ui/orbit-ui", SKILLS):
-            for p in check_dir.rglob("*"):
-                if not p.is_file() or p.name == "lazy-lock.json":
-                    continue
-                txt = p.read_text(encoding="utf-8", errors="replace")
-                self.assertNotIn("toolkit/general/", txt, str(p))
-                self.assertNotIn("blue-ui", txt, str(p))
+        # 4. Brand hygiene: zero stale toolkit/ or blue-ui references in skills
+        # (excluding compat alias code in audit.py and historical RFCs), and ui/orbit-ui sunset.
+        self.assertFalse((ROOT / "ui/orbit-ui").exists(), "deprecated Neovim ui/orbit-ui should be sunset")
+        for p in SKILLS.rglob("*"):
+            if not p.is_file():
+                continue
+            txt = p.read_text(encoding="utf-8", errors="replace")
+            self.assertNotIn("toolkit/general/", txt, str(p))
+            self.assertNotIn("blue-ui", txt, str(p))
 
     def test_chinese_readme_and_worked_examples(self):
         readme = (ROOT / "README.md").read_text()
@@ -558,7 +554,7 @@ class AssetTests(unittest.TestCase):
         for required in (
             "QUICKSTART.zh-CN.md", "README.md", "examples/README.md",
             "Mode: solo", "Recommended model pairing", "fresh session",
-            "/task ", "/fork-task", "/task-cleaner", "/learn-from-target", "/dream-reflect", "/update-orbit",
+            "/create-task", "/bind-task", "/fork-task", "/task-cleaner", "/learn-from-target", "/dream-reflect",
             "coord.py status --format text", "compact-task", "[STALE?]",
         ):
             self.assertIn(required, qs_en)
@@ -567,7 +563,7 @@ class AssetTests(unittest.TestCase):
         for required in (
             "QUICKSTART.md", "README.zh-CN.md", "examples/README.md",
             "Mode: solo", "推荐模型分档搭配", "新开一个会话",
-            "/task ", "/fork-task", "/task-cleaner", "/learn-from-target", "/dream-reflect", "/update-orbit",
+            "/create-task", "/bind-task", "/fork-task", "/task-cleaner", "/learn-from-target", "/dream-reflect",
             "coord.py status --format text", "compact-task", "[STALE?]",
         ):
             self.assertIn(required, qs_zh)
@@ -584,10 +580,7 @@ class AssetTests(unittest.TestCase):
         self.assertIn("push:", ci)
         self.assertIn("git diff --check", ci)
         self.assertIn("unittest discover -s tests", ci)
-        self.assertIn("test_orbit_ui.py", ci)
-        self.assertRegex(ci, r"(?i)neovim")
-        self.assertNotIn("v0.10.4/nvim-linux64.tar.gz", ci, "Neovim v0.10.4 uses nvim-linux-x86_64.tar.gz")
-        self.assertIn("nvim-linux-x86_64.tar.gz", ci)
+        self.assertNotIn("test_orbit_ui.py", ci)
         self.assertIn("0000000000000000000000000000000000000000", ci, "push diff-check must guard zero/missing before SHA")
         self.assertIn("cargo test", ci)
         self.assertIn("actions/checkout@v4", ci)

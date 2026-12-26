@@ -234,7 +234,7 @@ fn scenario_01_install_global_dry_run_guided_and_non_interactive() {
             "--harnesses",
             "pi",
             "--skills",
-            "bind-role",
+            "bind-task",
             "--global-router",
             "--tui-popup",
             "--format",
@@ -250,7 +250,7 @@ fn scenario_01_install_global_dry_run_guided_and_non_interactive() {
     let dry_bin = dry.home.join(".local/bin/orbit");
     assert_eq!(report["binary_path"], dry_bin.to_string_lossy().as_ref());
     assert_eq!(report["harnesses"], json!(["pi"]));
-    assert_eq!(report["skills"], json!(["bind-role"]));
+    assert_eq!(report["skills"], json!(["bind-task"]));
     assert_eq!(report["enable_tui_popup"], true);
     assert_eq!(report["enable_global_router"], true);
     assert_eq!(report["enable_local_index"], true);
@@ -270,10 +270,10 @@ fn scenario_01_install_global_dry_run_guided_and_non_interactive() {
     assert!(!dry.config_dir.join("repos.json").exists());
     assert!(!dry.trust_file.exists());
     assert!(!dry.config_dir.join("share/WORKFLOW.md").exists());
-    assert!(!dry.home.join(".agents/skills/bind-role/SKILL.md").exists());
+    assert!(!dry.home.join(".agents/skills/bind-task/SKILL.md").exists());
     assert!(
         !dry.home
-            .join(".pi/agent/skills/bind-role/SKILL.md")
+            .join(".pi/agent/skills/bind-task/SKILL.md")
             .exists()
     );
     assert!(!dry.home.join(".agents/AGENTS.md").exists());
@@ -299,6 +299,14 @@ fn scenario_01_install_global_dry_run_guided_and_non_interactive() {
         "# User global agents\n\nKeep my existing global instructions.\n",
     )
     .expect("write existing global AGENTS.md");
+    // Seed stale legacy skills to verify `orbit install --global` auto-cleans them.
+    fs::create_dir_all(area.home.join(".agents/skills/bind-role")).expect("seed legacy bind-role");
+    fs::create_dir_all(area.home.join(".agents/skills/update-orbit"))
+        .expect("seed legacy update-orbit");
+    fs::create_dir_all(area.home.join(".agents/skills/task")).expect("seed legacy task");
+    fs::create_dir_all(area.home.join(".pi/agent/prompts")).expect("seed legacy pi prompt dir");
+    fs::write(area.home.join(".pi/agent/prompts/task.md"), "# legacy\n")
+        .expect("seed legacy pi task prompt");
 
     let report = success_json(&orbit_in(
         &area,
@@ -312,7 +320,7 @@ fn scenario_01_install_global_dry_run_guided_and_non_interactive() {
             "--harnesses",
             "pi,claude-code",
             "--skills",
-            "bind-role,fork-task",
+            "bind-task,fork-task",
             "--global-router",
             "--tui-popup",
             "--format",
@@ -321,7 +329,7 @@ fn scenario_01_install_global_dry_run_guided_and_non_interactive() {
     ));
     assert_eq!(report["dry_run"], false);
     assert_eq!(report["harnesses"], json!(["pi", "claude-code"]));
-    assert_eq!(report["skills"], json!(["bind-role", "fork-task"]));
+    assert_eq!(report["skills"], json!(["bind-task", "fork-task"]));
     assert_eq!(report["enable_tui_popup"], true);
     assert_eq!(report["enable_global_router"], true);
     assert_eq!(report["enable_local_index"], true);
@@ -363,7 +371,7 @@ fn scenario_01_install_global_dry_run_guided_and_non_interactive() {
     }
     for root in [".agents/skills", ".pi/agent/skills", ".claude/skills"] {
         let skill_root = area.home.join(root);
-        for skill in ["bind-role", "fork-task"] {
+        for skill in ["bind-task", "fork-task"] {
             assert!(
                 skill_root.join(skill).join("SKILL.md").is_file(),
                 "missing {root}/{skill}/SKILL.md"
@@ -373,25 +381,29 @@ fn scenario_01_install_global_dry_run_guided_and_non_interactive() {
                 "missing {root}/{skill}/agents/openai.yaml"
             );
         }
-        for unselected in ["dream-reflect", "learn-from-target", "update-orbit"] {
+        for unselected in ["dream-reflect", "learn-from-target", "create-task"] {
             assert!(
                 !skill_root.join(unselected).exists(),
                 "unselected skill {unselected} must not be installed under {root}"
             );
         }
+        for legacy in ["task", "bind-role", "update-orbit"] {
+            assert!(
+                !skill_root.join(legacy).exists(),
+                "legacy skill {legacy} must be cleaned up under {root}"
+            );
+        }
     }
-    assert!(area.home.join(".pi/agent/prompts/task.md").is_file());
-    assert!(area.home.join(".claude/skills/task/SKILL.md").is_file());
     assert!(
-        !area.home.join(".agents/skills/task").exists(),
-        "codex/antigravity task helper must not install unless selected"
+        !area.home.join(".pi/agent/prompts/task.md").exists(),
+        "legacy pi task.md prompt must be cleaned up on install"
     );
 
     let settings = read_json(&area.config_dir.join("settings.json"));
     assert_eq!(settings["schema_version"], 1);
     assert_eq!(settings["orbit_version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(settings["harnesses"], json!(["pi", "claude-code"]));
-    assert_eq!(settings["skills"], json!(["bind-role", "fork-task"]));
+    assert_eq!(settings["skills"], json!(["bind-task", "fork-task"]));
     assert_eq!(settings["enable_tui_popup"], true);
     assert_eq!(settings["enable_global_router"], true);
     assert_eq!(settings["enable_local_index"], true);
@@ -441,7 +453,7 @@ fn scenario_01_install_global_dry_run_guided_and_non_interactive() {
         &guided,
         &guided.home,
         &["install", "--global", "--interactive", "--format", "json"],
-        "pi,codex\nbind-role,learn-from-target\ny\ny\nn\n",
+        "pi,codex\nbind-task,learn-from-target\ny\ny\nn\n",
     );
     assert_exit(&guided_output, 0);
     let guided_err = String::from_utf8_lossy(&guided_output.stderr);
@@ -456,7 +468,7 @@ fn scenario_01_install_global_dry_run_guided_and_non_interactive() {
     assert_eq!(guided_report["harnesses"], json!(["pi", "codex"]));
     assert_eq!(
         guided_report["skills"],
-        json!(["bind-role", "learn-from-target"])
+        json!(["bind-task", "learn-from-target"])
     );
     assert_eq!(guided_report["enable_tui_popup"], true);
     assert_eq!(guided_report["enable_global_router"], true);
@@ -464,23 +476,19 @@ fn scenario_01_install_global_dry_run_guided_and_non_interactive() {
     assert!(guided.home.join(".local/bin/orbit").is_file());
     for root in [".agents/skills", ".pi/agent/skills"] {
         let skill_root = guided.home.join(root);
-        for skill in ["bind-role", "learn-from-target"] {
+        for skill in ["bind-task", "learn-from-target"] {
             assert!(skill_root.join(skill).join("SKILL.md").is_file());
         }
         for unselected in ["fork-task", "dream-reflect", "task-cleaner"] {
             assert!(!skill_root.join(unselected).exists());
         }
     }
-    assert!(
-        guided.home.join(".agents/skills/task/SKILL.md").is_file(),
-        "codex task helper installed for selected codex harness"
-    );
     assert!(!guided.home.join(".claude/skills").exists());
     let guided_settings = read_json(&guided.config_dir.join("settings.json"));
     assert_eq!(guided_settings["harnesses"], json!(["pi", "codex"]));
     assert_eq!(
         guided_settings["skills"],
-        json!(["bind-role", "learn-from-target"])
+        json!(["bind-task", "learn-from-target"])
     );
     assert_eq!(guided_settings["enable_tui_popup"], true);
     assert_eq!(guided_settings["enable_global_router"], true);
@@ -617,7 +625,7 @@ fn scenario_02_init_two_repos_linked_worktree_and_non_git() {
         .iter()
         .filter_map(Value::as_str)
         .collect();
-    for skill in ["bind-role", "fork-task", "task-cleaner", "update-orbit"] {
+    for skill in ["create-task", "bind-task", "fork-task", "task-cleaner"] {
         assert!(manifest_skills_a.contains(&skill));
     }
     assert!(!manifest_skills_a.contains(&"dream-reflect"));
@@ -1030,7 +1038,7 @@ fn scenario_03_settings_overrides_and_vendor_standalone_coord_py() {
     };
     let effective_on = resolve_effective_skills(&global_all, &autoload_on);
     assert!(!effective_on.contains(&"dream-reflect".to_string()));
-    assert!(effective_on.contains(&"bind-role".to_string()));
+    assert!(effective_on.contains(&"bind-task".to_string()));
     assert_eq!(effective_on.len(), global_all.len() - 1);
 }
 
@@ -1212,7 +1220,7 @@ fn scenario_05_update_dry_run_apply_changelog_delta_and_tampered_checksum_fail_c
             "--harnesses",
             "pi",
             "--skills",
-            "bind-role,fork-task",
+            "bind-task,fork-task",
             "--global-router",
             "--tui-popup",
             "--format",
@@ -1229,7 +1237,7 @@ fn scenario_05_update_dry_run_apply_changelog_delta_and_tampered_checksum_fail_c
     let settings_path = area.config_dir.join("settings.json");
     let settings_before = read_json(&settings_path);
     assert_eq!(settings_before["orbit_version"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(settings_before["skills"], json!(["bind-role", "fork-task"]));
+    assert_eq!(settings_before["skills"], json!(["bind-task", "fork-task"]));
     let agents_path = area.home.join(".agents/AGENTS.md");
     let agents_before = fs::read_to_string(&agents_path).expect("global agents before update");
 
@@ -1281,7 +1289,7 @@ fn scenario_05_update_dry_run_apply_changelog_delta_and_tampered_checksum_fail_c
     assert_eq!(dry["target_version"], next_ver);
     assert_eq!(dry["verified_sha256"], candidate_hash);
     assert_eq!(dry["binary_path"], bin_path.to_string_lossy().as_ref());
-    assert_eq!(dry["refreshed_skills"], json!(["bind-role", "fork-task"]));
+    assert_eq!(dry["refreshed_skills"], json!(["bind-task", "fork-task"]));
     let delta = dry["changelog_delta"]
         .as_str()
         .expect("dry changelog delta");
@@ -1340,7 +1348,7 @@ fn scenario_05_update_dry_run_apply_changelog_delta_and_tampered_checksum_fail_c
     assert_eq!(applied["verified_sha256"], candidate_hash);
     assert_eq!(
         applied["refreshed_skills"],
-        json!(["bind-role", "fork-task"])
+        json!(["bind-task", "fork-task"])
     );
     let applied_delta = applied["changelog_delta"]
         .as_str()
@@ -1362,7 +1370,7 @@ fn scenario_05_update_dry_run_apply_changelog_delta_and_tampered_checksum_fail_c
     let settings_after = read_json(&settings_path);
     assert_eq!(settings_after["orbit_version"], next_ver);
     assert_eq!(settings_after["harnesses"], json!(["pi"]));
-    assert_eq!(settings_after["skills"], json!(["bind-role", "fork-task"]));
+    assert_eq!(settings_after["skills"], json!(["bind-task", "fork-task"]));
     assert_eq!(settings_after["enable_tui_popup"], true);
     assert_eq!(settings_after["enable_global_router"], true);
     assert_eq!(settings_after["enable_local_index"], true);
@@ -1578,7 +1586,12 @@ fn scenario_07_uninstall_global_and_repo_safe_defaults_and_purge() {
     assert!(bin_path.is_file());
     assert!(
         area.home
-            .join(".agents/skills/bind-role/SKILL.md")
+            .join(".agents/skills/bind-task/SKILL.md")
+            .is_file()
+    );
+    assert!(
+        area.home
+            .join(".agents/skills/create-task/SKILL.md")
             .is_file()
     );
     assert!(area.config_dir.join("settings.json").is_file());
@@ -1610,8 +1623,8 @@ fn scenario_07_uninstall_global_and_repo_safe_defaults_and_purge() {
     assert_eq!(safe["dry_run"], false);
     assert_eq!(safe["purge"], false);
     assert!(!bin_path.exists(), "binary removed");
-    assert!(!area.home.join(".agents/skills/bind-role").exists());
-    assert!(!area.home.join(".agents/skills/task").exists());
+    assert!(!area.home.join(".agents/skills/bind-task").exists());
+    assert!(!area.home.join(".agents/skills/create-task").exists());
     assert!(!area.home.join(".pi/agent/prompts/task.md").exists());
     assert!(!area.config_dir.join("share").exists());
     assert!(!area.config_dir.join("tmux-popup.conf").exists());
