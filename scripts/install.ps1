@@ -1,7 +1,7 @@
 # One-command Orbit CLI installer for Windows (PowerShell) with fail-closed SHA256SUMS verification.
 # Usage:
 #   irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
-#   .\scripts\install.ps1 [-Version v0.3.2] [-Prefix "$env:LOCALAPPDATA\orbit\bin"] [-SourceDir DIR] [-DryRun] [-NoSetup] [-Yes] [-Force]
+#   .\scripts\install.ps1 [-Version v0.3.3] [-Prefix "$env:LOCALAPPDATA\orbit\bin"] [-SourceDir DIR] [-DryRun] [-NoSetup] [-Yes] [-Force]
 
 [CmdletBinding()]
 param(

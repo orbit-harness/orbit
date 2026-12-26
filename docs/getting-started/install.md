@@ -10,7 +10,7 @@ All official channels verify `SHA256SUMS` before replacing the binary.
 
     ```bash
     # Recommended — installs binary AND launches guided EN/ZH setup wizard automatically:
-    curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.2
+    curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.3
 
     # Auto-resolve latest release (pass --no-setup to install binary only, or --yes for unattended):
     curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh

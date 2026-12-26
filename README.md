@@ -26,7 +26,7 @@ A lightweight, local-first multi-agent and human-in-the-loop workflow across **A
 Works in any Git repository **or** plain empty folder. Full walkthrough, TUI guide, ACP setup, skills, and config docs live at **[orbit-harness.github.io/orbit](https://orbit-harness.github.io/orbit/)**.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.2
+curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.3
 # ↑ installs binary + launches guided EN/ZH setup (re-run anytime via `orbit install --global`)
 cd /path/to/your-repo && orbit init                         # 1-second init (Git repo, worktree, or plain folder)
 orbit init-task --task hello --goal "one-line change" --by planner --mode solo

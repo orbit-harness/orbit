@@ -13,10 +13,10 @@
 下载并校验 SHA-256 后将 `orbit`（内置原生 `orbit tui`）安装到 `~/.local/bin/orbit`，并自动启动交互式中英文安装向导（加 `--no-setup` 可跳过，之后随时可运行 `orbit install --global` 重新配置）。
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.2
+curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.3
 ```
 
-*你应该看到：* `✓ Installed orbit (...) -> ~/.local/bin/orbit`，随后进入交互式向导并输出 `✓ Orbit 全局安装完成（v0.3.2）`。
+*你应该看到：* `✓ Installed orbit (...) -> ~/.local/bin/orbit`，随后进入交互式向导并输出 `✓ Orbit 全局安装完成（v0.3.3）`。
 
 ### 2. 初始化当前工作区
 

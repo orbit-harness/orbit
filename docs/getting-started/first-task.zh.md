@@ -33,10 +33,10 @@
 执行一条安装命令——自动下载并校验 `SHA256SUMS`、安装 `~/.local/bin/orbit`，并在交互终端自动启动中英文引导安装向导（传入 `--no-setup` 可仅装二进制，之后随时可运行 `orbit install --global` 重新配置）：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.2
+curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.3
 ```
 
-*你应该看到：* `✓ Orbit 全局安装完成（v0.3.2）`，并列出已安装的 Harness 和技能。
+*你应该看到：* `✓ Orbit 全局安装完成（v0.3.3）`，并列出已安装的 Harness 和技能。
 
 按你使用的 Harness 重载技能，使 `/task` 命令生效：
 

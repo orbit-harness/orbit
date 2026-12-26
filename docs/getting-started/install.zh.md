@@ -10,7 +10,7 @@ Orbit 以单一 Rust 二进制（`orbit`）交付，内置 CLI、原生 4 标签
 
     ```bash
     # 推荐 —— 下载二进制并自动启动中英文引导安装向导：
-    curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.2
+    curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.3
 
     # 或自动获取最新正式版（传 --no-setup 仅装二进制，传 --yes 无人值守安装）：
     curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh

@@ -26,7 +26,7 @@
 支持任意 Git 仓库**或**普通空目录。完整上手指南、TUI 手册、ACP 自动唤醒、技能详解与配置文件说明请访问 **[orbit-harness.github.io/orbit/zh](https://orbit-harness.github.io/orbit/zh/)**。
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.2
+curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.3
 # ↑ 自动下载二进制并启动交互式中英文向导（之后随时可用 `orbit install --global` 重配）
 cd /path/to/your-repo && orbit init                         # 1 秒初始化（Git 仓库、worktree 或普通目录）
 orbit init-task --task hello --goal "one-line change" --by planner --mode solo

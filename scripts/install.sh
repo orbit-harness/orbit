@@ -2,7 +2,7 @@
 # One-command Orbit CLI installer with fail-closed SHA256SUMS verification.
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh
-#   sh scripts/install.sh [--version v0.3.2] [--prefix ~/.local/bin] [--source-dir DIR] [--dry-run] [--no-setup] [--yes] [--force]
+#   sh scripts/install.sh [--version v0.3.3] [--prefix ~/.local/bin] [--source-dir DIR] [--dry-run] [--no-setup] [--yes] [--force]
 set -eu
 
 REPO="${ORBIT_RELEASE_REPO:-orbit-harness/orbit}"
@@ -59,7 +59,7 @@ usage() {
 Orbit CLI installer (verifies SHA256SUMS before installing)
 
 Options:
-  --version <tag>       Release tag to install (e.g. v0.3.2; default: latest)
+  --version <tag>       Release tag to install (e.g. v0.3.3; default: latest)
   --prefix <dir>        Destination bin directory (default: ~/.local/bin)
   --source-dir <dir>    Install from a local staging dir containing archive + SHA256SUMS
   --target <triple>     Override detected Rust target triple
@@ -225,7 +225,7 @@ else
         | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1 || true)"
     fi
     if [ -z "$VERSION" ]; then
-      echo "error: could not resolve latest release tag for ${REPO}; pass --version <tag> (e.g. --version v0.3.2)" >&2
+      echo "error: could not resolve latest release tag for ${REPO}; pass --version <tag> (e.g. --version v0.3.3)" >&2
       exit 2
     fi
   fi

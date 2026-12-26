@@ -4,6 +4,18 @@ All notable changes to Orbit are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and releases adhere to Semantic Versioning. `orbit update` reads this file to display only the entries between your installed version and the target release.
 
+## [0.3.3] - 2026-12-26
+
+Unified one-command install, online self-update, safe uninstall, existing-install scan, and Orbit-branded MkDocs identity:
+
+### Added
+- **Online `orbit update` & `scripts/update.sh`:** Running `orbit update` (without `--source-dir`) now resolves the latest GitHub Release (rate-limit-free redirect first), downloads the platform archive + `SHA256SUMS` + `CHANGELOG.md`, verifies SHA-256 fail-closed (exit 3) *before* extraction, shows only the new changelog delta, and prompts on TTY (or applies with `--apply`/`--yes`). Offline `--source-dir` updates remain fully supported.
+- **Safe-by-Default `orbit uninstall` & `scripts/uninstall.sh`:** Stops registered `orbitd` daemons, removes `~/.local/bin/orbit`, Orbit-owned skills, local cache, and Orbit router markers (preserving user prose and custom skills), while keeping `~/.config/orbit/*.json` and repo `.orbit/tasks/` untouched unless `--purge` or `--repo --purge-tasks` is explicitly passed.
+- **Smart Existing-Install Detection & `--refresh`:** `scripts/install.sh` and `scripts/install.ps1` now scan for an existing matching-version installation and skip redundant re-downloads/wizards unless `--force` is passed (auto-refreshing existing configs via `orbit install --global --refresh` on upgrades). Interactive `orbit install --global` also offers a 1-step `Keep existing config & refresh / Reconfigure / Cancel` menu when `~/.config/orbit/settings.json` already exists.
+- **Unified Interactive Installer & Micro-Animation:** `scripts/install.sh` automatically launches `orbit install --global </dev/tty` on interactive terminals (with `[1/3]..[3/3]` download progress; `--no-setup` / `--yes` preserved), and `orbit install` / `update` / `uninstall` display a zero-delay TTY-only spinner (respecting `NO_COLOR`, `ORBIT_ASCII`, and `--format json`).
+- **Highlighted Success Banner & Companion-CLI Guidance:** Post-install guides and docs now display a high-contrast `SUCCESS` / `安装成功` completion banner and explicitly clarify that `orbit tui` works alongside coding agent CLIs (`agy`, `pi`, `codex`, `claude`) rather than replacing them.
+- **Orbit Branded MkDocs Theme, Logo & 1-Click `EN ↔ 中文` Toggle:** Added vector Orbit logo/favicon (`docs/assets/{logo,favicon}.svg`), custom `docs/stylesheets/orbit.css` (fast local system/monospace font stack with zero Google Fonts latency), and 1-click header language toggle (`overrides/partials/alternate.html`).
+
 ## [0.3.2] - 2026-12-26
 
 First-run CLI onboarding polish, resilient installer resolution, and bilingual MkDocs documentation site:

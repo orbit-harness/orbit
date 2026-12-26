@@ -33,10 +33,10 @@ In Orbit, you never dump your whole repo's history into every chat. Instead, eve
 Run the one-command installer — it verifies `SHA256SUMS`, installs `~/.local/bin/orbit`, and automatically launches the guided EN/ZH setup wizard on interactive terminals (pass `--no-setup` to install binary-only, or re-run `orbit install --global` anytime):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.2
+curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh -s -- --version v0.3.3
 ```
 
-*What you should see:* `✓ Orbit global install complete (v0.3.2)` with your installed harnesses and skills.
+*What you should see:* `✓ Orbit global install complete (v0.3.3)` with your installed harnesses and skills.
 
 Now reload skills/prompts in your harness so `/task` is available:
 
