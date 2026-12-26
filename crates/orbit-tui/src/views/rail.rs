@@ -51,7 +51,7 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                     section_band_item(
                         display_title,
                         &count,
-                        inner_w,
+                        content_w,
                         theme,
                         false,
                         false,
@@ -68,8 +68,7 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                     let is_selected_task = state.selected_task.as_deref() == Some(task_id.as_str());
                     let task_live = state.task_live.get(task_id);
                     let task_working = !*closed
-                        && (state_str == "running"
-                            || task_live.is_some_and(|s| s.is_working())
+                        && (task_live.is_some_and(|s| s.is_working())
                             || (is_selected_task && state.live_runtime.is_any_role_working()));
                     let icon = if task_working {
                         sym.working_spinner(state.anim_frame)
@@ -102,8 +101,8 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                     let fold_prefix = format!(" {fold_ic} ");
                     let state_prefix = format!("{icon} ");
                     let sep = if state.ascii {
-                        if inner_w < 22 { " " } else { " | " }
-                    } else if inner_w < 22 {
+                        if content_w < 22 { " " } else { " | " }
+                    } else if content_w < 22 {
                         " "
                     } else {
                         " · "
@@ -112,7 +111,7 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                     let lead_w = UnicodeWidthStr::width(fold_prefix.as_str())
                         + UnicodeWidthStr::width(state_prefix.as_str());
                     let suffix_w = UnicodeWidthStr::width(state_suffix.as_str());
-                    let name_budget = inner_w.saturating_sub(lead_w + suffix_w).max(1);
+                    let name_budget = content_w.saturating_sub(lead_w + suffix_w).max(1);
                     let name = truncate_display(task_id, name_budget, state.ascii);
 
                     let mut name_st =
@@ -141,7 +140,7 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                         && &state.active_doc == doc;
                     let mark = if active { sym.bullet } else { " " };
                     let text =
-                        truncate_display(&format!("   {mark} {label}"), inner_w, state.ascii);
+                        truncate_display(&format!("   {mark} {label}"), content_w, state.ascii);
                     let st = if active {
                         Style::default()
                             .fg(theme.accent)
@@ -186,7 +185,7 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                     let count_w = UnicodeWidthStr::width(count_str.as_str());
                     let left = truncate_display(
                         &format!("{indent}{ic} {label}"),
-                        inner_w.saturating_sub(count_w).max(4),
+                        content_w.saturating_sub(count_w).max(4),
                         state.ascii,
                     );
                     ListItem::new(Line::from(vec![
@@ -291,7 +290,7 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                     section_band_item(
                         state.lang.section_closed(),
                         &count_str,
-                        inner_w,
+                        content_w,
                         theme,
                         true,
                         !state.show_closed,
@@ -303,7 +302,7 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                     section_band_item(
                         state.lang.section_claims(),
                         &count_str,
-                        inner_w,
+                        content_w,
                         theme,
                         true,
                         !state.show_claims,
@@ -320,7 +319,7 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                         let res = c.resources.join(",");
                         let text = truncate_display(
                             &format!("  {stale_tag}{} {res}", c.task),
-                            inner_w,
+                            content_w,
                             state.ascii,
                         );
                         let color = if c.stale_hints.is_empty() {

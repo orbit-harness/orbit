@@ -10,8 +10,8 @@ Run only when explicitly invoked. Bare `/bind-task` is **recommended**. With a n
 
 ## Pre-flight (1 turn)
 
-1. Run **one** command: `orbit status --format text && orbit seats --format text && echo "TMUX=${TMUX_PANE:-}"` (fallback: `coord.py status --format text`), reading `~/.config/orbit/settings.json` in parallel.
-2. **Check current session binding first:** Match **only** by `$TMUX_PANE` or known Session ID (no PID trees). If **already bound** to `<old_task>/<old_role>`, ask: `Unbind <old_task>/<old_role> & rebind (Recommended)` vs. `Keep current`. Stop if kept.
+1. Run **one** command: `orbit status --format text && orbit seats --format text && echo "HERDR=${HERDR_PANE_ID:-} REX=${REX_BLOCK:-} TMUX=${TMUX_PANE:-}"` (fallback: `coord.py status --format text`), reading `~/.config/orbit/settings.json` in parallel.
+2. **Check current session binding first:** Match **only** by `$HERDR_PANE_ID`, `$REX_BLOCK`, `$TMUX_PANE`, or Session ID (no PID trees). If **already bound** to `<old_task>/<old_role>`, ask: `Unbind <old_task>/<old_role> & rebind (Recommended)` vs. `Keep current`. Stop if kept.
 
 ## Guided flow (skip answered steps)
 
@@ -22,17 +22,17 @@ Batch unanswered choices (one picker call / one numbered message):
    - `executor` — Delegated slices & tests.
    - `reviewer` — Diff/evidence audit.
    - `solo` — Single session end-to-end.
-3. **Transport** *(best `(Recommended)`: `default_transport` > `tmux_pane` if `$TMUX_PANE` set > `acp` > `external_card`)*:
-   - `tmux_pane` *(always list; sandbox may hide `$TMUX_PANE`)* — Live same-session tmux wake.
-   - `acp` *(if ACP-capable)* — Background JSON-RPC wake + `orbit tui` Live.
+3. **Transport** *(`(Recommended)` from `settings.json` `transport.default`/`fallback_order`, else live `rex_block`/`herdr_pane`/`tmux_pane` > `acp` > `external_card`)*:
+   - `rex_block`/`herdr_pane`/`tmux_pane` *(always list tmux; sandbox may hide env)* — Live same-session terminal wake.
+   - `acp` *(ACP-capable)* — Headless JSON-RPC wake + `orbit tui` Live.
    - `external_card` — Manual focus only; no daemon.
 
 ## Execute & load
 
 1. If rebinding, run `orbit unbind --task <old_task> --role <old_role> --session <old_session>` first.
-2. Auto-detect harness/`cwd`; never probe `--help` or `tmux display-message`:
+2. Auto-detect harness/`cwd`; never probe `--help` or multiplexer CLI:
    ```bash
    orbit bind --task <task_id> --role <role> --session <role>/<short_id> --harness <harness> --transport acp --latest [--replace]
    ```
-   *(Or `--transport tmux_pane` — auto-fills when `$TMUX_PANE` is set; if empty in sandbox, ask once for `--handle %N` — or `--transport external_card`. Pass `--acp-session <id>` when known, even for `tmux_pane`; never spawn processes; leave via `orbit unbind --task <task_id> --role <role> --session <id>`.)*
+   *(Or `--transport herdr_pane|rex_block|tmux_pane` — auto-fills from env; if empty in sandbox, ask once for `--handle` — or `external_card`. Pass `--acp-session <id>` when known; never spawn processes; leave via `orbit unbind --task <task_id> --role <role> --session <id>`.)*
 3. Read **only** `ORBIT.md`, `.orbit/tasks/<task_id>/state.md`, and active `stages/NN_*.md`. Report `task_id`, `role`, `transport`, `Next`, claims.

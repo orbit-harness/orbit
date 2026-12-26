@@ -482,6 +482,36 @@ fn dead_tmux_pid_never_shows_ghost_working() {
         "dead tmux PID must stay Exited and never show ghost Working"
     );
     assert!(!app.has_working_role());
+    // Even if task state is `running`, an exited seat must NOT render a ghost `working` spinner in Rail.
+    let mut rw = JsonlDirStorage::open(&repo.dir, OpenMode::ReadWrite).unwrap();
+    rw.apply_handoff(HandoffV5Request {
+        task_id: "dead_task".to_string(),
+        actor: "executor/dead-tmux".to_string(),
+        next: Some("executor/dead-tmux — crashed".to_string()),
+        state: Some(WorkState::Running),
+        stage: None,
+        msg: "Mark running with dead PID".to_string(),
+        blocked_by: None,
+        evidence: Vec::new(),
+        expected_revision: None,
+        op_id: None,
+        inbox_target_role: None,
+    })
+    .unwrap();
+    drop(rw);
+    let mut app_mut = app;
+    app_mut.reduce(AppEvent::TickLog);
+    assert!(!app_mut.has_working_role());
+    let rail_screen = render_text(&app_mut, 120, 32);
+    let dead_line = rail_screen
+        .lines()
+        .skip(3)
+        .find(|l| l.contains("dead_task"))
+        .expect("dead_task rail row");
+    assert!(
+        !dead_line.contains("working"),
+        "running task with exited seat must NOT show ghost working in Rail, got: {dead_line:?}"
+    );
 
     unsafe {
         if let Some(v) = prev_home {
@@ -732,7 +762,13 @@ fn scene10_review_task_moves_to_active_while_working_and_palette_row_removed() {
     assert!(att.iter().any(|t| t.task == "review_live"));
     assert!(!act.iter().any(|t| t.task == "review_live"));
 
-    // 2. Planner starts actively working -> moves from NEEDS YOU to ACTIVE!
+    // 2. Planner starts actively working -> moves from NEEDS YOU to ACTIVE, AND rail_cursor
+    // follows `review_live` seamlessly instead of jumping to a header or wrong row!
+    let cursor_before = app.build_rail_rows()[app.rail_cursor].clone();
+    assert!(matches!(
+        cursor_before,
+        orbit_tui::app::RailRow::Task { ref task_id, .. } if task_id == "review_live"
+    ));
     fs::write(
         agy_dir.join("transcript.jsonl"),
         "{\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"tool_calls\":[{\"name\":\"run_command\"}]}\n",
@@ -748,8 +784,15 @@ fn scene10_review_task_moves_to_active_while_working_and_palette_row_removed() {
         act.iter().any(|t| t.task == "review_live"),
         "live working review task must move into ACTIVE"
     );
+    assert!(
+        matches!(
+            app.build_rail_rows().get(app.rail_cursor),
+            Some(orbit_tui::app::RailRow::Task { task_id, .. }) if task_id == "review_live"
+        ),
+        "rail_cursor must follow review_live across NEEDS YOU -> ACTIVE move"
+    );
 
-    // 3. Planner returns to idle -> moves back to NEEDS YOU!
+    // 3. Planner returns to idle -> moves back to NEEDS YOU, cursor follows it back!
     fs::write(
         agy_dir.join("transcript.jsonl"),
         "{\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"tool_calls\":[]}\n",
@@ -759,6 +802,13 @@ fn scene10_review_task_moves_to_active_while_working_and_palette_row_removed() {
     let (att, act, _) = app.classified_tasks();
     assert!(att.iter().any(|t| t.task == "review_live"));
     assert!(!act.iter().any(|t| t.task == "review_live"));
+    assert!(
+        matches!(
+            app.build_rail_rows().get(app.rail_cursor),
+            Some(orbit_tui::app::RailRow::Task { task_id, .. }) if task_id == "review_live"
+        ),
+        "rail_cursor must follow review_live across ACTIVE -> NEEDS YOU move"
+    );
 
     // 4. Palette row is absent from Left Rail, while upgraded Ctrl-P palette includes mode/wake/tab items.
     let screen = render_text(&app, 120, 32);

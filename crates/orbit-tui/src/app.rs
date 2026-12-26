@@ -1522,6 +1522,7 @@ impl AppState {
     /// Synchronize live v5 state, bound seats, role activity, and stage badges across **every**
     /// task in `self.status.tasks` in one shared-I/O pass, keeping Board & Left Rail unified.
     pub fn sync_all_tasks_live_state(&mut self) -> bool {
+        let prev_cursor_row = self.build_rail_rows().get(self.rail_cursor).cloned();
         let (next_map, changed) =
             crate::board_model::sync_all_tasks_live(&self.root, &mut self.status, &self.task_live);
         self.task_live = next_map;
@@ -1541,7 +1542,30 @@ impl AppState {
                 );
             }
         }
+        if changed {
+            self.restore_rail_cursor_after_sync(prev_cursor_row.as_ref());
+        }
         changed
+    }
+
+    fn restore_rail_cursor_after_sync(&mut self, prev_row: Option<&RailRow>) {
+        let rows = self.build_rail_rows();
+        if rows.is_empty() {
+            self.rail_cursor = 0;
+            return;
+        }
+        if let Some(prev) = prev_row
+            && !matches!(prev, RailRow::SectionHeader(_) | RailRow::Spacer)
+            && let Some(pos) = rows.iter().position(|r| match (prev, r) {
+                // Follow the same task even if `needs_attention` flipped (NEEDS YOU <-> ACTIVE).
+                (RailRow::Task { task_id: a, .. }, RailRow::Task { task_id: b, .. }) => a == b,
+                _ => r == prev,
+            })
+        {
+            self.rail_cursor = pos;
+            return;
+        }
+        self.sync_rail_cursor_to_selected();
     }
 
     pub fn reload_active_doc(&mut self) {
@@ -1551,7 +1575,8 @@ impl AppState {
             self.selected_task_sessions.clear();
             self.doc_path = None;
             self.doc_content =
-                "# No Orbit tasks found\n\nRun `coord.py init-task` to create one.\n".to_string();
+                "# No Orbit tasks found\n\nRun `orbit init-task` or `/create-task` to create one.\n"
+                    .to_string();
             return;
         };
         self.sync_all_tasks_live_state();

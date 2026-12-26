@@ -2571,6 +2571,8 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                 ));
             }
             let bind_cwd = resolve_bind_cwd(&root, &task, cwd.as_deref())?;
+            #[cfg(feature = "daemon")]
+            let bind_transport_cfg = orbitd::TransportConfig::for_root(Some(&root));
             let (resolved_handle, resolved_pid, detected_terminal_cwd) =
                 if parsed_transport == TransportKind::TmuxPane {
                     let eff_handle = handle
@@ -2588,7 +2590,10 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                         && (eff_pid.is_none() || cwd.is_none())
                     {
                         #[cfg(feature = "daemon")]
-                        if let Some(meta) = orbitd::query_tmux_pane_meta_sync(pane, None) {
+                        if let Some(meta) = orbitd::query_tmux_pane_meta_sync(
+                            pane,
+                            bind_transport_cfg.tmux_bin.as_deref(),
+                        ) {
                             if eff_pid.is_none() {
                                 eff_pid = meta.pane_pid;
                             }
@@ -2621,7 +2626,10 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                         && (eff_pid.is_none() || cwd.is_none())
                     {
                         #[cfg(feature = "daemon")]
-                        if let Some(meta) = orbitd::query_rex_block_meta_sync(rex_handle, None) {
+                        if let Some(meta) = orbitd::query_rex_block_meta_sync(
+                            rex_handle,
+                            bind_transport_cfg.rex_bin.as_deref(),
+                        ) {
                             if eff_pid.is_none() {
                                 eff_pid = meta.pid;
                             }
@@ -2664,7 +2672,10 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                         && (eff_pid.is_none() || cwd.is_none())
                     {
                         #[cfg(feature = "daemon")]
-                        if let Some(meta) = orbitd::query_herdr_pane_meta_sync(herdr_handle, None) {
+                        if let Some(meta) = orbitd::query_herdr_pane_meta_sync(
+                            herdr_handle,
+                            bind_transport_cfg.herdr_bin.as_deref(),
+                        ) {
                             if eff_pid.is_none() {
                                 eff_pid = meta.pid;
                             }

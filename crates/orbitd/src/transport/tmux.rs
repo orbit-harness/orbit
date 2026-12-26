@@ -312,7 +312,8 @@ impl WakeTransport for TmuxPaneTransport {
                     payload: None,
                 };
             };
-            let tmux_bin = resolve_tmux_bin(None);
+            let cfg = TransportConfig::for_root(Some(&ctx.root));
+            let tmux_bin = resolve_tmux_bin(Some(&cfg));
             let tmux_timeout = Duration::from_secs_f64(ctx.timeout_secs.clamp(0.5, 15.0));
 
             // 1. Metadata preflight (pane_dead, copy-mode, bare-shell agent-exited guard)
@@ -510,7 +511,8 @@ impl WakeTransport for TmuxPaneTransport {
                     response_payload: None,
                 };
             };
-            let tmux_bin = resolve_tmux_bin(None);
+            let cfg = TransportConfig::for_root(Some(&ctx.root));
+            let tmux_bin = resolve_tmux_bin(Some(&cfg));
             let tmux_timeout = Duration::from_secs_f64(ctx.timeout_secs.clamp(0.5, 15.0));
             let submit_delay_ms = env_ms("ORBIT_TMUX_SUBMIT_DELAY_MS", 150, 2000);
             let verify_delay_ms = env_ms("ORBIT_TMUX_VERIFY_DELAY_MS", 250, 2000);

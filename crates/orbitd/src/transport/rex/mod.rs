@@ -821,7 +821,8 @@ impl WakeTransport for RexBlockTransport {
                 };
             };
 
-            let rex_bin = resolve_rex_bin(None);
+            let cfg = TransportConfig::for_root(Some(&ctx.root));
+            let rex_bin = resolve_rex_bin(Some(&cfg));
             let rex_timeout = Duration::from_secs_f64(ctx.timeout_secs.clamp(0.5, 15.0));
             let server = target.server.as_deref();
             let block_id = target.block_id.as_str();
@@ -1164,7 +1165,8 @@ impl WakeTransport for RexBlockTransport {
                 };
             };
 
-            let rex_bin = resolve_rex_bin(None);
+            let cfg = TransportConfig::for_root(Some(&ctx.root));
+            let rex_bin = resolve_rex_bin(Some(&cfg));
             let rex_timeout = Duration::from_secs_f64(ctx.timeout_secs.clamp(0.5, 15.0));
             let submit_delay_ms = env_ms("ORBIT_REX_SUBMIT_DELAY_MS", 150, 2000);
             let verify_delay_ms = env_ms("ORBIT_REX_VERIFY_DELAY_MS", 250, 2000);

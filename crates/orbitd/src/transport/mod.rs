@@ -132,6 +132,11 @@ pub struct TransportConfig {
 }
 
 impl TransportConfig {
+    pub fn for_root(root: Option<&Path>) -> Self {
+        let eff = resolve_effective_transport_settings(root);
+        Self::from_effective(&eff)
+    }
+
     pub fn from_effective(settings: &EffectiveTransportSettings) -> Self {
         Self {
             tmux_bin: settings
