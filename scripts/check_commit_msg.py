@@ -15,14 +15,14 @@ import subprocess
 import sys
 
 CC_TYPES = "feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert"
-CC_RE = re.compile(rf"^(?:{CC_TYPES})(?:\([a-z0-9_.,/-]+\))?!?: \S.+")
+CC_RE = re.compile(rf"^(?:{CC_TYPES})(?:\([A-Za-z0-9_.,/-]+\))?!?: \S.+")
 REVERT_RE = re.compile(r'^Revert ".+"')
 DCO_RE = re.compile(
     r"^Signed-off-by:\s+\S.*\s+<[^<>\s@]+@[^<>\s@]+\.[^<>\s@]+>$"
 )
 LABEL_RES = (
     re.compile(r"\b(?:Stage|Slice|Phase)\s*[-_:]?\s*\d+[A-Za-z]?\b", re.IGNORECASE),
-    re.compile(r"[\[(]\s*\d+[A-Za-z]\s*[\])]"),
+    re.compile(r"[\[(]\s*\d+[A-Ca-c]\s*[\])]"),
 )
 MERGE_PREFIXES = (
     "Merge pull request #",

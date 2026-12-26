@@ -11,13 +11,13 @@ Modes:
 from __future__ import annotations
 
 import argparse
+from html.parser import HTMLParser
 import re
 import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
-ATTR_RE = re.compile(r"""\b(?:src|href)\s*=\s*(?:"([^"]*)"|'([^']*)')""", re.IGNORECASE)
 SKIP_URL_PREFIXES = (
     "http:",
     "https:",
@@ -27,6 +27,53 @@ SKIP_URL_PREFIXES = (
     "#",
     "//",
 )
+IGNORED_HTML_TAGS = frozenset({"script", "style", "code", "pre", "template"})
+
+
+class _LocalRefParser(HTMLParser):
+    """Extract real src/href attributes while ignoring code/pre/script/style blocks."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.refs: list[str] = []
+        self._skip_depth = 0
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        t = tag.lower()
+        if t == "script":
+            if self._skip_depth == 0:
+                for k, v in attrs:
+                    if k.lower() == "src" and v is not None:
+                        self.refs.append(v)
+            self._skip_depth += 1
+            return
+        if t in IGNORED_HTML_TAGS:
+            self._skip_depth += 1
+            return
+        if self._skip_depth > 0:
+            return
+        for k, v in attrs:
+            if k.lower() in ("src", "href") and v is not None:
+                self.refs.append(v)
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        t = tag.lower()
+        if self._skip_depth > 0:
+            return
+        if t == "script":
+            for k, v in attrs:
+                if k.lower() == "src" and v is not None:
+                    self.refs.append(v)
+            return
+        if t in IGNORED_HTML_TAGS:
+            return
+        for k, v in attrs:
+            if k.lower() in ("src", "href") and v is not None:
+                self.refs.append(v)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag.lower() in IGNORED_HTML_TAGS and self._skip_depth > 0:
+            self._skip_depth -= 1
 
 
 def parse_mkdocs_text(text: str) -> dict:
@@ -244,8 +291,11 @@ def check_rendered(site_dir: Path, parsed: dict) -> tuple[list[str], int]:
             errors.append(f"rendered HTML missing <article> content: {label}")
         if "orbit-lang-toggle" not in html:
             errors.append(f"rendered HTML missing orbit-lang-toggle: {label}")
-        for match in ATTR_RE.finditer(html):
-            raw = (match.group(1) if match.group(1) is not None else match.group(2) or "").strip()
+        parser = _LocalRefParser()
+        parser.feed(html)
+        parser.close()
+        for raw_val in parser.refs:
+            raw = raw_val.strip()
             if not raw:
                 continue
             if raw.lower().startswith(SKIP_URL_PREFIXES):

@@ -222,6 +222,17 @@ class CheckDocsSiteScriptTests(unittest.TestCase):
             self.assertNotEqual(res3.returncode, 0)
             self.assertIn("missing.png", res3.stdout + res3.stderr)
 
+            # 4. Literal href/src inside <script>/<code>/<pre> must NOT false-fail
+            (site / "zh/guides/intro/index.html").write_text(
+                "<html><body><a class='orbit-lang-toggle'>EN</a>"
+                "<script>var demo = 'src=\"nonexistent.png\" href=\"nope.html\"';</script>"
+                "<pre><code><a href=\"example-missing.html\">demo</a></code></pre>"
+                "<article><h1>介绍</h1></article></body></html>",
+                encoding="utf-8",
+            )
+            res4 = self.run_check("--root", str(base), "--site-dir", str(site))
+            self.assertEqual(res4.returncode, 0, res4.stdout + res4.stderr)
+
     def test_diverged_arch_image_fails(self):
         with tempfile.TemporaryDirectory(prefix="orbit-docs-img-") as tmp:
             base = Path(tmp)
