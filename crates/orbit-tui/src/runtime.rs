@@ -89,7 +89,7 @@ async fn run_async(opts: TuiOptions) -> Result<(), OrbitError> {
         }
     });
 
-    let mut watch_tick = tokio::time::interval(Duration::from_millis(2500));
+    let mut watch_tick = tokio::time::interval(Duration::from_millis(1500));
     watch_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut log_tick = tokio::time::interval(Duration::from_millis(1000));
     log_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);

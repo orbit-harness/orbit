@@ -888,11 +888,13 @@ fn scenario_08_gpfs_watcher_focus_events_and_osc52_pickup() {
     board.push_str("- Note: changed while unfocused\n");
     fs::write(&board_path, &board).expect("write unfocused change");
     let actions = state.reduce(AppEvent::TickWatch);
-    assert!(
-        actions.is_empty(),
-        "TickWatch must stay silent when FocusLost"
+    assert_eq!(
+        actions.len(),
+        1,
+        "TickWatch must keep syncing changes while unfocused in side panes (Rex/tmux)"
     );
-    assert_eq!(state.last_watch_sig, sig_after_focus);
+    assert!(matches!(actions[0], AppAction::FetchStatus));
+    assert_ne!(state.last_watch_sig, sig_after_focus);
 
     let actions = state.reduce(AppEvent::FocusGained);
     assert_eq!(actions.len(), 1);

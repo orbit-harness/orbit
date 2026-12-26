@@ -78,13 +78,14 @@ class AssetTests(unittest.TestCase):
             "snake_case",
             "zero arguments",
             "natural language",
-            "one question per turn",
+            "one picker call",
             "one numbered message",
             "(Recommended)",
             "settings.json",
             "tmux_pane",
             "external_card",
             "already bound",
+            "--acp-session",
         ):
             self.assertIn(required, create_skill)
         self.assertIn(
@@ -110,7 +111,7 @@ class AssetTests(unittest.TestCase):
             "orbit unbind --task",
             "zero arguments",
             "natural language",
-            "one question per turn",
+            "one picker call",
             "one numbered message",
             "(Recommended)",
             "settings.json",
@@ -118,6 +119,7 @@ class AssetTests(unittest.TestCase):
             "external_card",
             "Check current session binding first",
             "already bound",
+            "--acp-session",
         ):
             self.assertIn(required, skill)
         openai_yaml = (SKILLS / "bind-task/agents/openai.yaml").read_text(encoding="utf-8")

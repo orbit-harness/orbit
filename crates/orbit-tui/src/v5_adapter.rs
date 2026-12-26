@@ -258,8 +258,63 @@ pub fn load_daemon_runtime_snapshot(root: &Path) -> DaemonRuntimeSnapshot {
     snap
 }
 
+/// Compute unclaimed-transcript fallback buckets that have **2 or more** live seats lacking
+/// an explicit `acp_session_id`. When a bucket is ambiguous, we must NOT broadcast a single
+/// newest unclaimed transcript's `working` state across multiple unrelated tasks/panes.
+pub fn compute_ambiguous_unclaimed_buckets(
+    all_sessions: &[SessionRecord],
+    fallback_root: Option<&Path>,
+) -> HashSet<String> {
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    for seat in all_sessions {
+        if seat.liveness != LivenessState::Live {
+            continue;
+        }
+        let has_sid = seat
+            .acp_session_id
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty());
+        if has_sid {
+            continue;
+        }
+        if let Some(bucket) = unclaimed_fallback_bucket(seat, fallback_root) {
+            *counts.entry(bucket).or_insert(0) += 1;
+        }
+    }
+    counts
+        .into_iter()
+        .filter_map(|(k, n)| (n > 1).then_some(k))
+        .collect()
+}
+
+fn unclaimed_fallback_bucket(seat: &SessionRecord, fallback_root: Option<&Path>) -> Option<String> {
+    let harness = seat
+        .harness
+        .as_deref()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let cwd = seat
+        .cwd
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| fallback_root.map(|r| r.to_string_lossy().to_string()))
+        .unwrap_or_default();
+    match harness.as_str() {
+        // Antigravity stores transcripts under `~/.gemini/antigravity-cli/brain/<id>` with no
+        // cwd slug in the path, so multiple unbound Antigravity seats share one global bucket.
+        "antigravity" | "agy" => Some("antigravity".to_string()),
+        "pi" => Some(format!("pi:{cwd}")),
+        "claude-code" | "claude" => Some(format!("claude:{cwd}")),
+        _ => None,
+    }
+}
+
 /// Strictly read-only live runtime probe (`<1ms`) for a single task, reusing a pre-loaded
-/// [`DaemonRuntimeSnapshot`] and repo-wide `all_claimed_sids`.
+/// [`DaemonRuntimeSnapshot`], repo-wide `all_claimed_sids`, and `ambiguous_unclaimed_buckets`.
 pub fn compute_task_live_runtime(
     root: &Path,
     task_id: Option<&str>,
@@ -267,6 +322,7 @@ pub fn compute_task_live_runtime(
     sessions: &[SessionRecord],
     daemon: &DaemonRuntimeSnapshot,
     all_claimed_sids: &HashSet<String>,
+    ambiguous_unclaimed_buckets: &HashSet<String>,
 ) -> LiveRuntimeState {
     let mut rt = LiveRuntimeState {
         daemon_running: daemon.daemon_running,
@@ -295,12 +351,16 @@ pub fn compute_task_live_runtime(
     }
 
     // Probe local harness session transcript files (Antigravity `transcript.jsonl`, Pi session
-    // `.jsonl`, Claude Code `.jsonl`) for bound live seats — both ACP seats (by exact
-    // `acp_session_id`) and `tmux_pane` / `orbit_pty` seats (falling back to the newest
-    // unclaimed local transcript for that harness & cwd).
+    // `.jsonl`, Claude Code `.jsonl`) for bound live seats — using exact `acp_session_id` when
+    // present, or unclaimed fallback only when unambiguous (<= 1 unbound live seat in bucket).
     for seat in sessions {
         if seat.liveness == LivenessState::Live
-            && probe_harness_session_working_with_claimed(seat, all_claimed_sids, Some(root))
+            && probe_harness_session_working_scoped(
+                seat,
+                all_claimed_sids,
+                ambiguous_unclaimed_buckets,
+                Some(root),
+            )
         {
             in_flight_roles.insert(seat.role.clone());
         }
@@ -381,14 +441,32 @@ pub fn load_live_runtime(
     sessions: &[SessionRecord],
 ) -> LiveRuntimeState {
     let daemon = load_daemon_runtime_snapshot(root);
-    let all_claimed_sids: HashSet<String> = load_all_sessions(root)
-        .into_iter()
-        .chain(sessions.iter().cloned())
-        .filter_map(|s| s.acp_session_id)
-        .map(|s| s.trim().to_string())
+    let mut all_sessions = load_all_sessions(root);
+    for s in sessions {
+        if !all_sessions
+            .iter()
+            .any(|e| e.task_id == s.task_id && e.role == s.role && e.session_id == s.session_id)
+        {
+            all_sessions.push(s.clone());
+        }
+    }
+    let all_claimed_sids: HashSet<String> = all_sessions
+        .iter()
+        .filter_map(|s| s.acp_session_id.as_deref())
+        .map(str::trim)
         .filter(|s| !s.is_empty())
+        .map(str::to_string)
         .collect();
-    compute_task_live_runtime(root, task_id, v5, sessions, &daemon, &all_claimed_sids)
+    let ambiguous_buckets = compute_ambiguous_unclaimed_buckets(&all_sessions, Some(root));
+    compute_task_live_runtime(
+        root,
+        task_id,
+        v5,
+        sessions,
+        &daemon,
+        &all_claimed_sids,
+        &ambiguous_buckets,
+    )
 }
 
 fn last_handoff_actor_role(root: &Path, task_id: &str) -> Option<String> {
@@ -707,6 +785,17 @@ pub fn probe_harness_session_working_with_claimed(
     claimed_sids: &HashSet<String>,
     fallback_root: Option<&Path>,
 ) -> bool {
+    probe_harness_session_working_scoped(seat, claimed_sids, &HashSet::new(), fallback_root)
+}
+
+/// Multi-seat ambiguity-guarded transcript probe: refuses unclaimed fallback when `ambiguous_buckets`
+/// marks this seat's `(harness, cwd)` bucket as shared by 2+ unbound live seats.
+pub fn probe_harness_session_working_scoped(
+    seat: &SessionRecord,
+    claimed_sids: &HashSet<String>,
+    ambiguous_buckets: &HashSet<String>,
+    fallback_root: Option<&Path>,
+) -> bool {
     let Some(home) = std::env::var_os("ORBIT_HOME")
         .filter(|v| !v.is_empty())
         .or_else(|| std::env::var_os("HOME").filter(|v| !v.is_empty()))
@@ -732,6 +821,11 @@ pub fn probe_harness_session_working_with_claimed(
             "claude-code" | "claude" => probe_claude_session(&home, sid),
             _ => false,
         };
+    }
+    if let Some(bucket) = unclaimed_fallback_bucket(seat, fallback_root)
+        && ambiguous_buckets.contains(&bucket)
+    {
+        return false;
     }
     let effective_cwd: Option<String> = seat
         .cwd
@@ -799,6 +893,17 @@ fn read_tail_json_lines(path: &Path, initial_bytes: u64) -> Vec<Value> {
     Vec::new()
 }
 
+fn antigravity_tool_call_name(tc: &Value) -> &str {
+    tc.get("name")
+        .and_then(Value::as_str)
+        .or_else(|| {
+            tc.get("function")
+                .and_then(|f| f.get("name"))
+                .and_then(Value::as_str)
+        })
+        .unwrap_or("")
+}
+
 fn is_antigravity_transcript_working(path: &Path, max_age: Duration) -> bool {
     if !file_mtime_within(path, max_age) {
         return false;
@@ -809,14 +914,28 @@ fn is_antigravity_transcript_working(path: &Path, max_age: Duration) -> bool {
     };
     let ty = last.get("type").and_then(Value::as_str).unwrap_or("");
     let status = last.get("status").and_then(Value::as_str).unwrap_or("");
-    let has_tool_calls = last
-        .get("tool_calls")
-        .and_then(Value::as_array)
-        .is_some_and(|a| !a.is_empty());
+    let tool_calls = last.get("tool_calls").and_then(Value::as_array);
+    let has_active_tool_calls = tool_calls.is_some_and(|calls| {
+        !calls.is_empty()
+            && !calls.iter().all(|tc| {
+                matches!(
+                    antigravity_tool_call_name(tc).to_ascii_lowercase().as_str(),
+                    "ask_question" | "askuserquestion"
+                )
+            })
+    });
     if !status.is_empty() && !status.eq_ignore_ascii_case("DONE") {
         return true;
     }
-    matches!(ty, "USER_INPUT" | "GENERIC") || (ty == "PLANNER_RESPONSE" && has_tool_calls)
+    match ty {
+        "USER_INPUT" => true,
+        // `GENERIC` with `status: "DONE"` is emitted right after tool results before the next
+        // `PLANNER_RESPONSE` (usually <10s), or occasionally as a trailing idle event. Cap its
+        // working window to 15s so finished turns flip promptly back to `idle`.
+        "GENERIC" => file_mtime_within(path, Duration::from_secs(15)),
+        "PLANNER_RESPONSE" => has_active_tool_calls,
+        _ => false,
+    }
 }
 
 fn probe_antigravity_transcript(home: &Path, sid: &str) -> bool {

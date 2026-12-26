@@ -1830,11 +1830,9 @@ impl AppState {
                         toast.remaining_ticks -= 1;
                     }
                 }
-                if !self.focused {
-                    return Vec::new();
-                }
-                // Live role/daemon liveness poll across ALL tasks (detects dead PIDs, stopped
-                // orbitd, or background task transitions even when no watch reload fired).
+                // Always keep syncing even when unfocused (`!self.focused`): `orbit tui` runs as
+                // a live companion cockpit in a side pane (Rex/tmux) while the user types in the
+                // agent CLI pane, so new tasks, state transitions, and claims must appear live.
                 if self.sync_all_tasks_live_state() {
                     if let Some(tid) = self.selected_task.as_deref()
                         && matches!(self.active_doc, BoardDocKind::State)
@@ -1880,18 +1878,19 @@ impl AppState {
                         self.dirty = true;
                     }
                 }
-                if self.active_mode == ViewMode::Board {
-                    // Refresh live v5 state, sessions, role activity, and stage badges across ALL
-                    // tasks on TickLog — even when unfocused and for unselected background tasks!
-                    if self.sync_all_tasks_live_state() {
-                        if let Some(tid) = self.selected_task.as_deref()
-                            && matches!(self.active_doc, BoardDocKind::State)
-                        {
-                            let path = self.root.join(format!(".orbit/tasks/{tid}/state.md"));
-                            self.doc_content = read_doc_content_safe(&path);
-                        }
-                        self.dirty = true;
+                // Always keep multi-task live runtime synced on TickLog across tabs (including
+                // while unfocused in Rex/tmux side panes), so Board, Rail, and Live indicators
+                // stay fresh immediately.
+                if self.sync_all_tasks_live_state() {
+                    if let Some(tid) = self.selected_task.as_deref()
+                        && matches!(self.active_doc, BoardDocKind::State)
+                    {
+                        let path = self.root.join(format!(".orbit/tasks/{tid}/state.md"));
+                        self.doc_content = read_doc_content_safe(&path);
                     }
+                    self.dirty = true;
+                }
+                if self.active_mode == ViewMode::Board {
                     let prev_running = self.live.has_running_role();
                     self.refresh_live_state();
                     if self.live.has_running_role() != prev_running {

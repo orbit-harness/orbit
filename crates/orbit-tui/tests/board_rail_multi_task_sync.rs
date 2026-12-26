@@ -11,6 +11,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use orbit_core::storage::{
@@ -18,15 +19,16 @@ use orbit_core::storage::{
 };
 use orbit_core::v5::schema::WorkState;
 use orbit_core::v5::sessions::{BindRoleRequest, TransportKind, bind_role};
-use orbit_tui::app::{AppEvent, AppState};
+use orbit_tui::app::{AppAction, AppEvent, AppState};
 use orbit_tui::i18n::UiLang;
 use orbit_tui::symbols::SymbolSet;
-use orbit_tui::v5_adapter::{RoleActivity, load_status_auto};
+use orbit_tui::v5_adapter::{RoleActivity, compute_watch_signature, load_status_auto};
 use orbit_tui::views;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
+static ENV_LOCK: Mutex<()> = Mutex::new(());
 
 struct TempRepo {
     dir: PathBuf,
@@ -83,6 +85,7 @@ fn pi_slug(cwd: &Path) -> String {
 
 #[test]
 fn unselected_background_task_syncs_working_triage_buckets_and_large_transcripts() {
+    let _env_guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let repo = TempRepo::new("unselected_bg");
     let fake_home = repo.dir.join("home");
     let pi_dir = fake_home
@@ -400,6 +403,7 @@ fn unselected_background_task_syncs_working_triage_buckets_and_large_transcripts
 
 #[test]
 fn dead_tmux_pid_never_shows_ghost_working() {
+    let _env_guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let repo = TempRepo::new("dead_pid");
     let fake_home = repo.dir.join("home");
     let pi_dir = fake_home
@@ -476,6 +480,172 @@ fn dead_tmux_pid_never_shows_ghost_working() {
         "dead tmux PID must stay Exited and never show ghost Working"
     );
     assert!(!app.has_working_role());
+
+    unsafe {
+        if let Some(v) = prev_home {
+            std::env::set_var("ORBIT_HOME", v);
+        } else {
+            std::env::remove_var("ORBIT_HOME");
+        }
+    }
+}
+
+#[test]
+fn scene8_and_scene9_multi_seat_ambiguity_guard_ask_question_and_unfocused_new_task() {
+    let _env_guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let repo = TempRepo::new("scene89");
+    let fake_home = repo.dir.join("_fake_home");
+    let agy_a_dir = fake_home.join(".gemini/antigravity-cli/brain/conv-a/.system_generated/logs");
+    let agy_b_dir = fake_home.join(".gemini/antigravity-cli/brain/conv-b/.system_generated/logs");
+    fs::create_dir_all(&agy_a_dir).unwrap();
+    fs::create_dir_all(&agy_b_dir).unwrap();
+
+    let mut rw = JsonlDirStorage::open(&repo.dir, OpenMode::ReadWrite).unwrap();
+    for tid in ["task_ci", "task_tr"] {
+        let mut req = CreateTaskRequest::simple(tid, format!("Goal for {tid}"), "planner/agy-tmux");
+        req.workspace = repo.dir.display().to_string();
+        rw.create_task(req).unwrap();
+    }
+    drop(rw);
+
+    // Bind BOTH tasks to Antigravity `tmux_pane` seats WITHOUT `acp_session_id`.
+    for (tid, pane) in [("task_ci", "%11"), ("task_tr", "%13")] {
+        bind_role(
+            &repo.dir,
+            BindRoleRequest {
+                task_id: tid.to_string(),
+                role: "planner".to_string(),
+                session_id: "planner/agy-tmux".to_string(),
+                harness: Some("antigravity".to_string()),
+                transport: TransportKind::TmuxPane,
+                handle: Some(pane.to_string()),
+                acp_session_id: None,
+                cwd: Some(repo.dir.display().to_string()),
+                model: None,
+                thinking: None,
+                host: None,
+                pid: Some(std::process::id()),
+                replace: true,
+                liveness_override: None,
+            },
+            2.0,
+        )
+        .unwrap();
+    }
+
+    let prev_home = std::env::var_os("ORBIT_HOME");
+    unsafe {
+        std::env::set_var("ORBIT_HOME", &fake_home);
+    }
+
+    // Write an active Antigravity transcript (`conv-b`). Because TWO unbound Antigravity seats
+    // exist, the unclaimed fallback is ambiguous and MUST NOT broadcast `working` to both tasks.
+    fs::write(
+        agy_b_dir.join("transcript.jsonl"),
+        "{\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"tool_calls\":[{\"name\":\"run_command\"}]}\n",
+    )
+    .unwrap();
+
+    let status = load_status_auto(&repo.dir).unwrap();
+    let mut app = AppState::new(
+        repo.dir.clone(),
+        status,
+        Some("task_ci".into()),
+        false,
+        false,
+        (120, 32),
+    );
+    app.last_watch_sig = compute_watch_signature(&repo.dir);
+
+    assert_eq!(
+        app.task_live["task_ci"]
+            .runtime
+            .role_activity
+            .get("planner")
+            .copied(),
+        Some(RoleActivity::Idle),
+        "ambiguous unbound Antigravity seats must NOT cross-contaminate working state"
+    );
+    assert_eq!(
+        app.task_live["task_tr"]
+            .runtime
+            .role_activity
+            .get("planner")
+            .copied(),
+        Some(RoleActivity::Idle),
+        "ambiguous unbound Antigravity seats must NOT cross-contaminate working state"
+    );
+
+    // Now bind `acp_session_id` on `task_tr` (`conv-b`) and `task_ci` (`conv-a`), where `conv-a`
+    // is waiting for human input on `ask_question` -> `task_tr` is Working, `task_ci` stays Idle!
+    fs::write(
+        agy_a_dir.join("transcript.jsonl"),
+        "{\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"tool_calls\":[{\"name\":\"ask_question\"}]}\n",
+    )
+    .unwrap();
+    for (tid, pane, sid) in [("task_ci", "%11", "conv-a"), ("task_tr", "%13", "conv-b")] {
+        bind_role(
+            &repo.dir,
+            BindRoleRequest {
+                task_id: tid.to_string(),
+                role: "planner".to_string(),
+                session_id: "planner/agy-tmux".to_string(),
+                harness: Some("antigravity".to_string()),
+                transport: TransportKind::TmuxPane,
+                handle: Some(pane.to_string()),
+                acp_session_id: Some(sid.to_string()),
+                cwd: Some(repo.dir.display().to_string()),
+                model: None,
+                thinking: None,
+                host: None,
+                pid: Some(std::process::id()),
+                replace: true,
+                liveness_override: None,
+            },
+            2.0,
+        )
+        .unwrap();
+    }
+
+    app.reduce(AppEvent::TickLog);
+    assert_eq!(
+        app.task_live["task_tr"]
+            .runtime
+            .role_activity
+            .get("planner")
+            .copied(),
+        Some(RoleActivity::Working),
+        "exact acp_session_id on tmux_pane must report Working for active conv-b"
+    );
+    assert_eq!(
+        app.task_live["task_ci"]
+            .runtime
+            .role_activity
+            .get("planner")
+            .copied(),
+        Some(RoleActivity::Idle),
+        "ask_question tool_call waits for user input and must report Idle"
+    );
+
+    // Scene 9: While UNFOCUSED (`FocusLost`), creating a brand-new task on disk must trigger
+    // `AppAction::FetchStatus` on `TickWatch` without requiring the user to click/focus the TUI.
+    app.reduce(AppEvent::FocusLost);
+    app.last_watch_sig = compute_watch_signature(&repo.dir);
+    let mut rw = JsonlDirStorage::open(&repo.dir, OpenMode::ReadWrite).unwrap();
+    let mut req = CreateTaskRequest::simple(
+        "task_new_unfocused",
+        "Created while TUI unfocused",
+        "planner/agy-tmux",
+    );
+    req.workspace = repo.dir.display().to_string();
+    rw.create_task(req).unwrap();
+    drop(rw);
+
+    let actions = app.reduce(AppEvent::TickWatch);
+    assert!(
+        actions.iter().any(|a| matches!(a, AppAction::FetchStatus)),
+        "new task created while TUI is unfocused must trigger FetchStatus on TickWatch"
+    );
 
     unsafe {
         if let Some(v) = prev_home {

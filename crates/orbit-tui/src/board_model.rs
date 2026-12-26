@@ -15,8 +15,9 @@ use orbit_core::v5::sessions::SessionRecord;
 
 use crate::i18n::UiLang;
 use crate::v5_adapter::{
-    LiveRuntimeState, RoleActivity, compute_stage_progress_for_path, compute_task_live_runtime,
-    load_all_sessions, load_daemon_runtime_snapshot, load_v5_task_detail, parse_stage_file_header,
+    LiveRuntimeState, RoleActivity, compute_ambiguous_unclaimed_buckets,
+    compute_stage_progress_for_path, compute_task_live_runtime, load_all_sessions,
+    load_daemon_runtime_snapshot, load_v5_task_detail, parse_stage_file_header,
     stage_is_completed_with_progress_and_header, stage_number_from_stem,
 };
 
@@ -185,6 +186,7 @@ pub fn sync_all_tasks_live(
         .filter(|s| !s.is_empty())
         .map(str::to_string)
         .collect();
+    let ambiguous_buckets = compute_ambiguous_unclaimed_buckets(&all_sessions, Some(root));
 
     let mut sessions_by_task: BTreeMap<String, Vec<SessionRecord>> = BTreeMap::new();
     for s in all_sessions {
@@ -222,6 +224,7 @@ pub fn sync_all_tasks_live(
             &task_sessions,
             &daemon,
             &all_claimed_sids,
+            &ambiguous_buckets,
         );
         let stage_badges = compute_task_stage_badges(root, &tid, fresh_v5.as_ref(), Some(summary));
         let snap = TaskLiveSnapshot {
