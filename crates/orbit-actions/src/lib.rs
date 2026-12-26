@@ -240,8 +240,10 @@ pub fn handoff(
         WakeTriggerPolicy::NoWake => WakeOutcome::SkippedNoWake,
         WakeTriggerPolicy::AutoAlwaysOn => {
             let auto_target = if cur.execution_mode == ExecutionMode::AlwaysOn
-                && matches!(cur.state, WorkState::Ready | WorkState::Review)
-            {
+                && matches!(
+                    cur.state,
+                    WorkState::Ready | WorkState::Running | WorkState::Review
+                ) {
                 inferred_role.filter(|target| caller_role.as_deref() != Some(target.as_str()))
             } else {
                 None
@@ -816,6 +818,85 @@ mod tests {
             .unwrap();
         assert_eq!(inbox_b.len(), 1);
         assert_eq!(inbox_b[0].summary, "Execute slice 1");
+
+        // 5b. AutoAlwaysOn cross-role handoff in `running` state also enqueues wake,
+        // while same-role `running` progress updates never self-wake.
+        let self_running = handoff(
+            &root_b,
+            HandoffAction {
+                task_id: "parity_task".into(),
+                actor: "planner/p1".into(),
+                msg: "Still drafting plan".into(),
+                expected_revision: None,
+                state: Some(WorkState::Running),
+                stage: None,
+                next: Some("planner/p1 — finish draft".into()),
+                blocked_by: None,
+                decisions: Vec::new(),
+                op_id: None,
+                inbox_target_role: None,
+                wake_policy: WakeTriggerPolicy::AutoAlwaysOn,
+                next_role: None,
+                trust_file: Some(trust_b.clone()),
+            },
+            2.0,
+        )
+        .unwrap();
+        assert_eq!(self_running.wake, WakeOutcome::NotEvaluated);
+
+        let running_delegate = handoff(
+            &root_b,
+            HandoffAction {
+                task_id: "parity_task".into(),
+                actor: "planner/p1".into(),
+                msg: "Delegate while running".into(),
+                expected_revision: None,
+                state: Some(WorkState::Running),
+                stage: None,
+                next: Some("executor/e1 — implement tests".into()),
+                blocked_by: None,
+                decisions: Vec::new(),
+                op_id: None,
+                inbox_target_role: None,
+                wake_policy: WakeTriggerPolicy::AutoAlwaysOn,
+                next_role: None,
+                trust_file: Some(trust_b.clone()),
+            },
+            2.0,
+        )
+        .unwrap();
+        assert!(matches!(
+            running_delegate.wake,
+            WakeOutcome::Enqueued {
+                ref target_role,
+                ref session_id,
+                hop_count: 2,
+                ..
+            } if target_role == "executor" && session_id == "executor/e1"
+        ));
+
+        let blocked_no_auto = handoff(
+            &root_b,
+            HandoffAction {
+                task_id: "parity_task".into(),
+                actor: "planner/p1".into(),
+                msg: "Waiting on human decision".into(),
+                expected_revision: None,
+                state: Some(WorkState::Blocked),
+                stage: None,
+                next: Some("executor/e1 — resume after unblock".into()),
+                blocked_by: Some("human approval".into()),
+                decisions: Vec::new(),
+                op_id: None,
+                inbox_target_role: None,
+                wake_policy: WakeTriggerPolicy::AutoAlwaysOn,
+                next_role: None,
+                trust_file: Some(trust_b.clone()),
+            },
+            2.0,
+        )
+        .unwrap();
+        assert_eq!(blocked_no_auto.wake, WakeOutcome::NotEvaluated);
 
         // 6. Explicit wake_role shares the exact same policy and enqueues cleanly.
         let wake_a = wake_role(
