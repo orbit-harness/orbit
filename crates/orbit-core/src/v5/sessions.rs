@@ -25,6 +25,7 @@ use crate::v5::{evaluate_pid_liveness, now_board_timestamp};
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum TransportKind {
+    NativeTermd,
     PiRpc,
     Acp,
     OrbitPty,
@@ -39,6 +40,7 @@ pub enum TransportKind {
 impl TransportKind {
     pub fn as_str(&self) -> &'static str {
         match self {
+            Self::NativeTermd => "native_termd",
             Self::PiRpc => "pi_rpc",
             Self::Acp => "acp",
             Self::OrbitPty => "orbit_pty",
@@ -52,6 +54,7 @@ impl TransportKind {
 
     pub fn parse_str(value: &str) -> Result<Self, OrbitError> {
         match value.trim().to_ascii_lowercase().as_str() {
+            "native_termd" | "native-termd" | "native" | "termd" => Ok(Self::NativeTermd),
             "pi_rpc" | "pi-rpc" | "rpc" => Ok(Self::PiRpc),
             "acp" => Ok(Self::Acp),
             "orbit_pty" | "orbit-pty" | "pty" => Ok(Self::OrbitPty),
@@ -61,7 +64,7 @@ impl TransportKind {
             "cold_resume" | "cold-resume" | "resume" => Ok(Self::ColdResume),
             "external_card" | "external-card" | "card" => Ok(Self::ExternalCard),
             other => Err(OrbitError::invalid(format!(
-                "invalid transport '{other}'; expected pi_rpc, acp, orbit_pty, tmux_pane, rex_block, herdr_pane, cold_resume, or external_card"
+                "invalid transport '{other}'; expected native_termd, herdr_pane, rex_block, tmux_pane, acp, pi_rpc, orbit_pty, cold_resume, or external_card"
             ))),
         }
     }

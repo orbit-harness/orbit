@@ -202,6 +202,7 @@ pub struct GuidedInstallOutcome {
     pub enable_global_router: bool,
     pub enable_local_index: bool,
     pub save_acp_harnesses: bool,
+    pub default_transport: String,
     pub dry_run: bool,
 }
 
@@ -215,6 +216,7 @@ pub struct ExistingInstallSnapshot {
     pub enable_tui_popup: bool,
     pub enable_global_router: bool,
     pub enable_local_index: bool,
+    pub default_transport: String,
 }
 
 #[derive(Debug, Clone)]
@@ -223,6 +225,7 @@ pub struct GuidedInstallDefaults {
     pub default_harnesses: Vec<String>,
     pub default_tui_popup: bool,
     pub default_local_index: bool,
+    pub default_transport: String,
     pub initial_lang: UiLang,
     pub ascii: bool,
     pub existing: Option<ExistingInstallSnapshot>,
@@ -544,10 +547,156 @@ pub fn build_ui_picker(lang: UiLang, default_popup: bool) -> SingleSelectState {
     }
 }
 
+pub fn build_transport_picker(lang: UiLang, default_transport: &str) -> SingleSelectState {
+    let norm = default_transport.trim().to_ascii_lowercase();
+    let default_idx = match norm.as_str() {
+        "auto" => 0,
+        "herdr_pane" | "herdr" => 1,
+        "rex_block" | "rex" => 2,
+        "tmux_pane" | "tmux" => 3,
+        "native_termd" | "native" | "termd" => 4,
+        "acp" => 5,
+        "external_card" | "card" => 6,
+        _ => 0,
+    };
+    match lang {
+        UiLang::En => SingleSelectState::new(
+            "5/6  Default Wake Transport (reconfigurable in ~/.config/orbit/settings.json)",
+            vec![
+                ChoiceItem {
+                    id: "auto".into(),
+                    label: "Auto fallback".into(),
+                    badge: Some("Recommended".into()),
+                    description: Some(
+                        "native_termd > herdr_pane > rex_block > tmux_pane > acp > external_card"
+                            .into(),
+                    ),
+                },
+                ChoiceItem {
+                    id: "herdr_pane".into(),
+                    label: "Herdr (herdr_pane)".into(),
+                    badge: Some("Interactive Terminal seat".into()),
+                    description: Some(
+                        "Live same-session watching in Herdr; native agent_status & scrollback guards"
+                            .into(),
+                    ),
+                },
+                ChoiceItem {
+                    id: "rex_block".into(),
+                    label: "Rex (rex_block)".into(),
+                    badge: Some("Interactive Terminal seat".into()),
+                    description: Some(
+                        "Live same-session watching in Rex app/CLI; native OSC 7501 program_status"
+                            .into(),
+                    ),
+                },
+                ChoiceItem {
+                    id: "tmux_pane".into(),
+                    label: "tmux (tmux_pane)".into(),
+                    badge: Some("Interactive Terminal seat".into()),
+                    description: Some(
+                        "Live same-session attach/switch in tmux; hardened draft_wait & copy-mode guards"
+                            .into(),
+                    ),
+                },
+                ChoiceItem {
+                    id: "native_termd".into(),
+                    label: "Orbit Native termd (native_termd)".into(),
+                    badge: Some("Interactive Terminal seat".into()),
+                    description: Some(
+                        "Native orbit-protocol endpoint for Orbit TUI & future Orbit-App"
+                            .into(),
+                    ),
+                },
+                ChoiceItem {
+                    id: "acp".into(),
+                    label: "ACP v1 stdio (acp)".into(),
+                    badge: Some("Headless ACP seat".into()),
+                    description: Some(
+                        "Headless JSON-RPC — cannot attach a terminal window; monitor in `orbit tui` Live"
+                            .into(),
+                    ),
+                },
+                ChoiceItem {
+                    id: "external_card".into(),
+                    label: "Manual Attention Cards (external_card)".into(),
+                    badge: Some("Manual fallback".into()),
+                    description: Some(
+                        "Zero auto-injection; raises Human Gate Decision Cards only".into(),
+                    ),
+                },
+            ],
+            default_idx,
+        ),
+        UiLang::Zh => SingleSelectState::new(
+            "5/6  默认唤醒传输后端（可随时在 ~/.config/orbit/settings.json 或 orbit transport 修改）",
+            vec![
+                ChoiceItem {
+                    id: "auto".into(),
+                    label: "自动按优先级回退".into(),
+                    badge: Some("推荐".into()),
+                    description: Some(
+                        "native_termd > herdr_pane > rex_block > tmux_pane > acp > external_card"
+                            .into(),
+                    ),
+                },
+                ChoiceItem {
+                    id: "herdr_pane".into(),
+                    label: "Herdr (herdr_pane)".into(),
+                    badge: Some("交互式终端 seat".into()),
+                    description: Some(
+                        "支持在 Herdr 同会话实时查看；内置 agent_status 与滚屏保护".into(),
+                    ),
+                },
+                ChoiceItem {
+                    id: "rex_block".into(),
+                    label: "Rex (rex_block)".into(),
+                    badge: Some("交互式终端 seat".into()),
+                    description: Some(
+                        "支持在 Rex 客户端/CLI 同会话实时查看；原生 OSC 7501 状态识别".into(),
+                    ),
+                },
+                ChoiceItem {
+                    id: "tmux_pane".into(),
+                    label: "tmux (tmux_pane)".into(),
+                    badge: Some("交互式终端 seat".into()),
+                    description: Some(
+                        "支持在 tmux 同会话 attach/切换查看；支持草稿等待与复制模式保护".into(),
+                    ),
+                },
+                ChoiceItem {
+                    id: "native_termd".into(),
+                    label: "Orbit 原生 termd (native_termd)".into(),
+                    badge: Some("交互式终端 seat".into()),
+                    description: Some(
+                        "面向 Orbit TUI 与未来 Orbit-App 的原生 orbit-protocol 协议端点".into(),
+                    ),
+                },
+                ChoiceItem {
+                    id: "acp".into(),
+                    label: "ACP v1 stdio (acp)".into(),
+                    badge: Some("Headless ACP seat".into()),
+                    description: Some(
+                        "无终端窗口（不可直接 attach 终端）；在 `orbit tui` Live 页实时监控"
+                            .into(),
+                    ),
+                },
+                ChoiceItem {
+                    id: "external_card".into(),
+                    label: "纯人工确认卡片 (external_card)".into(),
+                    badge: Some("手动回退".into()),
+                    description: Some("不自动注入按键，仅生成人工决策卡片".into()),
+                },
+            ],
+            default_idx,
+        ),
+    }
+}
+
 pub fn build_confirm_picker(lang: UiLang) -> SingleSelectState {
     match lang {
         UiLang::En => SingleSelectState::new(
-            "5/5  Confirm Installation",
+            "6/6  Confirm Installation",
             vec![
                 ChoiceItem {
                     id: "install".into(),
@@ -577,7 +726,7 @@ pub fn build_confirm_picker(lang: UiLang) -> SingleSelectState {
             0,
         ),
         UiLang::Zh => SingleSelectState::new(
-            "5/5  确认安装",
+            "6/6  确认安装",
             vec![
                 ChoiceItem {
                     id: "install".into(),
@@ -660,6 +809,7 @@ pub fn run_guided_install_wizard(
                     enable_global_router: ex.enable_global_router,
                     enable_local_index: ex.enable_local_index,
                     save_acp_harnesses: false,
+                    default_transport: ex.default_transport.clone(),
                     dry_run: false,
                 });
             }
@@ -733,6 +883,13 @@ pub fn run_guided_install_wizard(
         let ui_choice = ui_picker.selected_id().unwrap_or("tui");
         let enable_tui_popup = ui_choice == "tui_popup";
 
+        // Step 5: Default Wake Transport (Single-Choice)
+        let mut tr_picker = build_transport_picker(lang, &defaults.default_transport);
+        if !run_single_select_tty(&mut tr_picker, lang, ascii)? {
+            return Err(OrbitError::invalid(cancel_msg(lang)));
+        }
+        let default_transport = tr_picker.selected_id().unwrap_or("auto").to_string();
+
         // Always-on defaults per product contract:
         // - Conditional global router (~28 words, active only when ORBIT.md exists): always ON
         // - Save selected harnesses as default ACP config (`acp_harnesses`): always ON
@@ -740,7 +897,7 @@ pub fn run_guided_install_wizard(
         let save_acp_harnesses = true;
         let enable_local_index = defaults.default_local_index;
 
-        // Compact summary before Step 5 confirm
+        // Compact summary before Step 6 confirm
         writeln!(err)?;
         print_summary(
             &mut err,
@@ -749,11 +906,12 @@ pub fn run_guided_install_wizard(
             &harnesses,
             &skills,
             ui_choice,
+            &default_transport,
             enable_local_index,
             ascii,
         )?;
 
-        // Step 5: Confirm (Single-Choice)
+        // Step 6: Confirm (Single-Choice)
         let mut confirm = build_confirm_picker(lang);
         if !run_single_select_tty(&mut confirm, lang, ascii)? {
             return Err(OrbitError::invalid(cancel_msg(lang)));
@@ -769,6 +927,7 @@ pub fn run_guided_install_wizard(
                     enable_global_router,
                     enable_local_index,
                     save_acp_harnesses,
+                    default_transport,
                     dry_run: false,
                 });
             }
@@ -782,6 +941,7 @@ pub fn run_guided_install_wizard(
                     enable_global_router,
                     enable_local_index,
                     save_acp_harnesses,
+                    default_transport,
                     dry_run: true,
                 });
             }
@@ -806,6 +966,7 @@ fn print_summary(
     harnesses: &[String],
     skills: &[String],
     ui_choice: &str,
+    default_transport: &str,
     local_index: bool,
     ascii: bool,
 ) -> io::Result<()> {
@@ -836,6 +997,7 @@ fn print_summary(
                 }
             )?;
             writeln!(out, "  UI / TUI:      {ui_choice}")?;
+            writeln!(out, "  Transport:     {default_transport}")?;
             writeln!(
                 out,
                 "  Auto-enabled:  conditional global router (on), ACP defaults (on), local SQLite index ({})",
@@ -862,6 +1024,7 @@ fn print_summary(
                 }
             )?;
             writeln!(out, "  TUI 控制台：   {ui_choice}")?;
+            writeln!(out, "  默认传输：     {default_transport}")?;
             writeln!(
                 out,
                 "  默认启用：     条件式全局路由 (开)、默认 ACP 工具配置 (开)、本地 SQLite 索引 ({})",
@@ -1281,5 +1444,44 @@ mod tests {
             assert_eq!(p.selected_id(), Some("reconfigure"));
             assert_eq!(p.handle_key(press(KeyCode::Enter)), PickerAction::Confirm);
         }
+    }
+
+    #[test]
+    fn transport_picker_distinguishes_interactive_terminal_vs_headless_acp() {
+        let p_en = build_transport_picker(UiLang::En, "rex_block");
+        assert_eq!(p_en.selected_id(), Some("rex_block"));
+        let acp_en = p_en
+            .items
+            .iter()
+            .find(|i| i.id == "acp")
+            .expect("acp option");
+        assert_eq!(acp_en.badge.as_deref(), Some("Headless ACP seat"));
+        assert!(
+            acp_en
+                .description
+                .as_deref()
+                .is_some_and(|d| d.contains("cannot attach a terminal window"))
+        );
+        let rex_en = p_en
+            .items
+            .iter()
+            .find(|i| i.id == "rex_block")
+            .expect("rex option");
+        assert_eq!(rex_en.badge.as_deref(), Some("Interactive Terminal seat"));
+
+        let p_zh = build_transport_picker(UiLang::Zh, "auto");
+        assert_eq!(p_zh.selected_id(), Some("auto"));
+        let acp_zh = p_zh
+            .items
+            .iter()
+            .find(|i| i.id == "acp")
+            .expect("acp zh option");
+        assert_eq!(acp_zh.badge.as_deref(), Some("Headless ACP seat"));
+        assert!(
+            acp_zh
+                .description
+                .as_deref()
+                .is_some_and(|d| d.contains("无终端窗口"))
+        );
     }
 }

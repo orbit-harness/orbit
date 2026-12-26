@@ -1,15 +1,27 @@
-//! Modular `WakeTransport` architecture and concrete backend implementations:
-//! - Tier 1A: `PiRpcTransport` (`pi_rpc.rs`)
-//! - Tier 1B: `AcpTransport` (`acp.rs`, Headless ACP seat)
-//! - Tier 2A: `TmuxPaneTransport` (`tmux.rs`, Interactive Terminal seat)
-//! - Tier 2B: `OrbitPtyTransport` + `PtySession` (`orbit_pty.rs`)
-//! - Tier 3:  `ColdResumeTransport` (`cold_resume.rs`) & `ExternalCardTransport` (`external_card.rs`)
+//! Modular `WakeTransport` architecture and concrete backend implementations.
+//!
+//! **Frozen Core Trait Contract (RFC 0004 §5.1 — frozen prior to `crates/orbit-protocol`):**
+//! - `WakeTransport::{kind, probe, discover_seats, check_readiness, deliver, deliver_verified, watch_target}`
+//! - `WatchTarget::{NativeProtocolEndpoint, ExternalCommand, NotSupported}`
+//! - `SeatModel::{InteractiveTerminal, HeadlessAcp, HeadlessRpc, ManualFallback}`
+//! - All external transport drivers stay strictly inside `crates/orbitd/src/transport/`
+//!   (NEVER inside `orbit-tui` or `orbit-app`).
+//!
+//! Backends:
+//! - Tier 1  (Native): `NativeTermdTransport` (`native_termd.rs`, Interactive Terminal seat)
+//! - Tier 1A (Headless RPC): `PiRpcTransport` (`pi_rpc.rs`)
+//! - Tier 1B (Headless ACP): `AcpTransport` (`acp.rs`)
+//! - Tier 2A (Interactive Terminal Multiplexers): `HerdrPaneTransport` (`herdr/`),
+//!   `RexBlockTransport` (`rex/`), `TmuxPaneTransport` (`tmux.rs`)
+//! - Tier 2B (Managed PTY): `OrbitPtyTransport` + `PtySession` (`orbit_pty.rs`)
+//! - Tier 3  (Manual Fallback): `ColdResumeTransport` (`cold_resume.rs`) & `ExternalCardTransport` (`external_card.rs`)
 //! - Telemetry: OSC 7501 rev 0.4 + OSC 7577 + harness-aware TUI heuristics (`osc.rs`)
 
 pub mod acp;
 pub mod cold_resume;
 pub mod external_card;
 pub mod herdr;
+pub mod native_termd;
 pub mod orbit_pty;
 pub mod osc;
 pub mod pi_rpc;
@@ -17,10 +29,11 @@ pub mod rex;
 pub mod tmux;
 
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
 
+use orbit_core::install::{EffectiveTransportSettings, resolve_effective_transport_settings};
 use orbit_core::v5::schema::{AcpPermissionPolicy, InboxMessage};
 use orbit_core::v5::sessions::{SessionRecord, TransportKind};
 use serde::{Deserialize, Serialize};
@@ -34,6 +47,7 @@ pub use herdr::{
     HerdrProcessEntry, HerdrProcessInfo, HerdrScrollInfo, format_herdr_handle, parse_herdr_handle,
     query_herdr_pane_meta_sync,
 };
+pub use native_termd::{NativeTermdTransport, parse_termd_handle, resolve_termd_socket};
 pub use orbit_pty::{OrbitPtyTransport, PtySession};
 pub use osc::{
     OSC_7501_CAPABILITY_REPLY, OSC_7501_MAX_RECORDS, OSC_7501_MAX_SEQ_BYTES, Osc7501BlockedKind,
@@ -113,6 +127,61 @@ pub struct TransportConfig {
     pub rex_bin: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub herdr_bin: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub termd_socket: Option<String>,
+}
+
+impl TransportConfig {
+    pub fn from_effective(settings: &EffectiveTransportSettings) -> Self {
+        Self {
+            tmux_bin: settings
+                .backends
+                .get("tmux_pane")
+                .and_then(|b| b.bin.clone()),
+            rex_bin: settings
+                .backends
+                .get("rex_block")
+                .and_then(|b| b.bin.clone()),
+            herdr_bin: settings
+                .backends
+                .get("herdr_pane")
+                .and_then(|b| b.bin.clone()),
+            termd_socket: settings
+                .backends
+                .get("native_termd")
+                .and_then(|b| b.socket.clone()),
+        }
+    }
+}
+
+/// Fixed UX boundary copy distinguishing Interactive Terminal seats from Headless ACP seats.
+pub const SEAT_MODEL_BOUNDARY_NOTE: &str = "Seat model boundary: Interactive Terminal seats (native_termd, herdr_pane, rex_block, tmux_pane) support live same-session window watching via `orbit watch`. Headless ACP seats (acp) run over stdio JSON-RPC and CANNOT attach a terminal window — monitor them in `orbit tui` Live tab or resume manually via the harness CLI.";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TransportDoctorEntry {
+    pub transport: TransportKind,
+    pub seat_model: SeatModel,
+    pub seat_model_label: String,
+    pub enabled: bool,
+    pub available: bool,
+    pub selected: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TransportDoctorReport {
+    pub configured_default: String,
+    pub default_source: String,
+    pub fallback_order: Vec<String>,
+    pub fallback_source: String,
+    pub selected_transport: String,
+    pub selected_seat_model: SeatModel,
+    pub selected_seat_model_label: String,
+    pub selection_reason: String,
+    pub seat_model_guidance: String,
+    pub entries: Vec<TransportDoctorEntry>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -243,13 +312,179 @@ pub trait WakeTransport: Send + Sync {
 
 pub fn seat_model_for(kind: TransportKind) -> SeatModel {
     match kind {
-        TransportKind::TmuxPane
+        TransportKind::NativeTermd
+        | TransportKind::TmuxPane
         | TransportKind::RexBlock
         | TransportKind::HerdrPane
         | TransportKind::OrbitPty => SeatModel::InteractiveTerminal,
         TransportKind::Acp => SeatModel::HeadlessAcp,
         TransportKind::PiRpc => SeatModel::HeadlessRpc,
         TransportKind::ColdResume | TransportKind::ExternalCard => SeatModel::ManualFallback,
+    }
+}
+
+/// Probe configured wake transports in `fallback_order` and explain why the active backend
+/// is selected (RFC 0004 §5.2 — used by `orbit transport doctor` and `orbit transport list`).
+pub async fn diagnose_transports(root: Option<&Path>) -> TransportDoctorReport {
+    let eff = resolve_effective_transport_settings(root);
+    let cfg = TransportConfig::from_effective(&eff);
+
+    // Ensure every backend in `fallback_order` (plus any explicit default) is probed.
+    let mut order_kinds: Vec<TransportKind> = Vec::new();
+    let mut push_unique = |kind: TransportKind| {
+        if !order_kinds.contains(&kind) {
+            order_kinds.push(kind);
+        }
+    };
+    for name in &eff.fallback_order {
+        if let Ok(kind) = TransportKind::parse_str(name) {
+            push_unique(kind);
+        }
+    }
+    if eff.default != "auto"
+        && let Ok(kind) = TransportKind::parse_str(&eff.default)
+    {
+        push_unique(kind);
+    }
+
+    let mut entries = Vec::new();
+    for kind in order_kinds {
+        let enabled = eff
+            .backends
+            .get(kind.as_str())
+            .and_then(|b| b.enabled)
+            .unwrap_or(true);
+        let seat_model = seat_model_for(kind);
+        if !enabled {
+            entries.push(TransportDoctorEntry {
+                transport: kind,
+                seat_model,
+                seat_model_label: seat_model.display_label().to_string(),
+                enabled: false,
+                available: false,
+                selected: false,
+                version: None,
+                detail: format!(
+                    "{} — disabled in transport settings",
+                    seat_model.display_label()
+                ),
+            });
+            continue;
+        }
+        let backend = default_transport_for(kind);
+        let probe = backend.probe(&cfg).await;
+        entries.push(TransportDoctorEntry {
+            transport: kind,
+            seat_model: probe.seat_model,
+            seat_model_label: probe.seat_model.display_label().to_string(),
+            enabled: true,
+            available: probe.available,
+            selected: false,
+            version: probe.version,
+            detail: probe.detail,
+        });
+    }
+
+    // Decide selected backend and synthesize human-readable explanation.
+    let (selected_kind, selection_reason) = if eff.default != "auto" {
+        let pinned = TransportKind::parse_str(&eff.default).unwrap_or(TransportKind::ExternalCard);
+        if let Some(entry) = entries.iter().find(|e| e.transport == pinned) {
+            let reason = if !entry.enabled {
+                format!(
+                    "Pinned to '{}' ({}) via {}, but it is disabled in settings ({})",
+                    pinned.as_str(),
+                    entry.seat_model_label,
+                    eff.default_source,
+                    entry.detail
+                )
+            } else if entry.available {
+                format!(
+                    "Pinned to '{}' ({}) via {} — {}",
+                    pinned.as_str(),
+                    entry.seat_model_label,
+                    eff.default_source,
+                    entry.detail
+                )
+            } else {
+                format!(
+                    "Pinned to '{}' ({}) via {}, currently unavailable ({}); switch via `orbit transport use auto` or start its server",
+                    pinned.as_str(),
+                    entry.seat_model_label,
+                    eff.default_source,
+                    entry.detail
+                )
+            };
+            (pinned, reason)
+        } else {
+            (
+                pinned,
+                format!("Pinned to '{}' via {}", pinned.as_str(), eff.default_source),
+            )
+        }
+    } else {
+        let mut skipped: Vec<String> = Vec::new();
+        let mut winner: Option<&TransportDoctorEntry> = None;
+        for entry in &entries {
+            if entry.enabled && entry.available {
+                winner = Some(entry);
+                break;
+            }
+            let why = if !entry.enabled {
+                "disabled"
+            } else {
+                "unavailable"
+            };
+            skipped.push(format!("{} ({why})", entry.transport.as_str()));
+        }
+        if let Some(win) = winner {
+            let reason = if skipped.is_empty() {
+                format!(
+                    "Auto-selected '{}' ({}) as first available in fallback_order ({}) — {}",
+                    win.transport.as_str(),
+                    win.seat_model_label,
+                    eff.fallback_source,
+                    win.detail
+                )
+            } else {
+                format!(
+                    "Auto-selected '{}' ({}) from fallback_order ({}); skipped earlier backends: {} — {}",
+                    win.transport.as_str(),
+                    win.seat_model_label,
+                    eff.fallback_source,
+                    skipped.join(", "),
+                    win.detail
+                )
+            };
+            (win.transport, reason)
+        } else {
+            (
+                TransportKind::ExternalCard,
+                format!(
+                    "No configured backend in fallback_order ({}) reported available; falling back to 'external_card' (Manual fallback seat)",
+                    eff.fallback_source
+                ),
+            )
+        }
+    };
+
+    for entry in &mut entries {
+        if entry.transport == selected_kind {
+            entry.selected = true;
+        }
+    }
+
+    let selected_seat_model = seat_model_for(selected_kind);
+    TransportDoctorReport {
+        configured_default: eff.default,
+        default_source: eff.default_source,
+        fallback_order: eff.fallback_order,
+        fallback_source: eff.fallback_source,
+        selected_transport: selected_kind.as_str().to_string(),
+        selected_seat_model,
+        selected_seat_model_label: selected_seat_model.display_label().to_string(),
+        selection_reason,
+        seat_model_guidance: SEAT_MODEL_BOUNDARY_NOTE.to_string(),
+        entries,
     }
 }
 
@@ -337,6 +572,7 @@ pub fn split_shell_words(input: &str) -> Vec<String> {
 
 pub fn default_transport_for(kind: TransportKind) -> Arc<dyn WakeTransport> {
     match kind {
+        TransportKind::NativeTermd => Arc::new(NativeTermdTransport),
         TransportKind::PiRpc => Arc::new(PiRpcTransport),
         TransportKind::Acp => Arc::new(AcpTransport),
         TransportKind::TmuxPane => Arc::new(TmuxPaneTransport),

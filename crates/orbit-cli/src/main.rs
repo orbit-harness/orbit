@@ -15,12 +15,14 @@ use orbit_actions::{
 use orbit_core::bundle::{EMBEDDED_SKILLS, SUPPORTED_HARNESSES, skills_for_profile};
 use orbit_core::install::{
     InitRepoReport, InitRepoRequest, InstallGlobalReport, InstallGlobalRequest, OrbitGlobalPaths,
-    UninstallGlobalReport, UninstallGlobalRequest, UninstallRepoReport, UninstallRepoRequest,
-    UpdateGlobalRequest, detect_harnesses, init_repo, install_global, load_global_settings,
-    migrate_saved_skills, normalize_harnesses, normalize_skills, resolve_acp_profile,
-    resolve_all_acp_profiles, resolve_configured_acp_harnesses, resolve_live_display_config,
-    resolve_ui_language, save_acp_harnesses, save_acp_profile, save_live_display_config,
-    uninstall_global, uninstall_repo, update_global, verify_sha256sums,
+    TransportSettingsV5, UninstallGlobalReport, UninstallGlobalRequest, UninstallRepoReport,
+    UninstallRepoRequest, UpdateGlobalRequest, detect_harnesses, init_repo, install_global,
+    load_global_settings, load_repo_settings, migrate_saved_skills, normalize_harnesses,
+    normalize_skills, normalize_transport_fallback_order, normalize_transport_setting,
+    resolve_acp_profile, resolve_all_acp_profiles, resolve_configured_acp_harnesses,
+    resolve_effective_transport_settings, resolve_live_display_config, resolve_ui_language,
+    save_acp_harnesses, save_acp_profile, save_live_display_config, save_transport_default,
+    save_transport_settings, uninstall_global, uninstall_repo, update_global, verify_sha256sums,
 };
 use orbit_core::storage::{
     CreateTaskRequest, JsonlDirStorage, OpenCardRequest, OpenMode, SetStateV5Request, Storage,
@@ -294,6 +296,11 @@ enum Commands {
         #[command(subcommand)]
         action: AcpCommands,
     },
+    /// Inspect, diagnose, and configure wake transport backends (native_termd, herdr, rex, tmux, acp)
+    Transport {
+        #[command(subcommand)]
+        action: TransportCommands,
+    },
     /// Manage the disposable local-SSD SQLite query cache (`~/.cache/orbit/index.sqlite`)
     Index {
         #[command(subcommand)]
@@ -479,6 +486,9 @@ enum Commands {
         /// Preferred UI & guided-setup language: en | zh
         #[arg(long)]
         lang: Option<String>,
+        /// Preferred default wake transport: auto | native_termd | herdr_pane | rex_block | tmux_pane | acp | external_card
+        #[arg(long)]
+        transport: Option<String>,
         /// Override destination bin directory (defaults to ~/.local/bin)
         #[arg(long)]
         bin_dir: Option<PathBuf>,
@@ -779,6 +789,59 @@ enum DaemonCommands {
     },
     /// Stop a locally running orbitd daemon process cleanly
     Stop,
+}
+
+#[derive(Debug, Subcommand)]
+enum TransportCommands {
+    /// List available wake transport backends grouped by Interactive Terminal vs. Headless ACP seat
+    List {
+        #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+        format: OutputFormat,
+    },
+    /// Probe transports in fallback_order and explain why the active backend is selected
+    Doctor {
+        #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+        format: OutputFormat,
+    },
+    /// Set the default wake transport (`auto`, `native_termd`, `herdr_pane`, `rex_block`, `tmux_pane`, `acp`, `external_card`)
+    Use {
+        /// Transport name or alias (`auto`, `herdr`, `rex`, `tmux`, `native_termd`, `acp`, `external_card`)
+        backend: Option<String>,
+        /// Save to repo-local `.orbit/settings.json` instead of `~/.config/orbit/settings.json`
+        #[arg(long)]
+        local: bool,
+        /// Clear explicit `transport.default` override (reverts to `auto`)
+        #[arg(long)]
+        clear: bool,
+        #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
+        format: OutputFormat,
+    },
+    /// View or update `transport` settings (`fallback_order`, per-backend binary/socket/enabled overrides)
+    Config {
+        /// Comma-separated fallback priority list (e.g. `native_termd,herdr_pane,rex_block,tmux_pane,acp,external_card`)
+        #[arg(long)]
+        fallback: Option<String>,
+        /// Override a backend executable path (`<backend>=<path>`, e.g. `rex=/opt/homebrew/bin/rex`)
+        #[arg(long)]
+        bin: Vec<String>,
+        /// Override `native_termd` Unix socket path
+        #[arg(long = "termd-socket")]
+        termd_socket: Option<String>,
+        /// Explicitly enable a backend (`herdr`, `rex`, `tmux`, `native_termd`, `acp`, ...)
+        #[arg(long)]
+        enable: Vec<String>,
+        /// Explicitly disable a backend (`herdr`, `rex`, `tmux`, `native_termd`, `acp`, ...)
+        #[arg(long)]
+        disable: Vec<String>,
+        /// Save to repo-local `.orbit/settings.json` instead of `~/.config/orbit/settings.json`
+        #[arg(long)]
+        local: bool,
+        /// Clear all saved `transport` settings at the chosen scope
+        #[arg(long)]
+        clear: bool,
+        #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
+        format: OutputFormat,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -1186,6 +1249,9 @@ fn print_install_text_report(report: &InstallGlobalReport) {
         println!("  配置文件：{}", settings_path.display());
         println!("  目标工具：{}", report.harnesses.join(", "));
         println!("  已装技能：{}", report.skills.join(", "));
+        if let Some(tr) = &report.default_transport {
+            println!("  默认传输：{tr}");
+        }
         println!(
             "  已启模块：tui_popup={} · global_router={} · local_index={}",
             report.enable_tui_popup, report.enable_global_router, report.enable_local_index
@@ -2457,6 +2523,7 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
             let root = resolve_root(cli.root.as_deref(), None)?;
             handle_acp_command(&root, action, acp_timeout)
         }
+        Commands::Transport { action } => handle_transport_command(cli.root.as_deref(), action),
         Commands::Index { action } => {
             let root = resolve_root(cli.root.as_deref(), None)?;
             handle_index_command(&root, action)?;
@@ -3021,6 +3088,7 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
             tui_popup,
             no_local_index,
             lang,
+            transport,
             bin_dir,
             dry_run,
             format,
@@ -3084,12 +3152,20 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                     None
                 }
             });
+            let mut chosen_transport = match transport {
+                Some(raw) => Some(normalize_transport_setting(&raw)?),
+                None if refresh => existing_settings
+                    .as_ref()
+                    .and_then(|ex| ex.transport.default.clone()),
+                None => None,
+            };
             let mut effective_dry_run = dry_run;
 
             let auto_interactive = !yes
                 && !refresh
                 && harnesses.is_empty()
                 && skills.is_empty()
+                && chosen_transport.is_none()
                 && io::stdin().is_terminal()
                 && io::stdout().is_terminal();
             let used_interactive = interactive || auto_interactive;
@@ -3101,6 +3177,10 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                         .as_deref()
                         .map(orbit_tui::i18n::UiLang::from_code)
                         .unwrap_or_else(|| orbit_tui::i18n::UiLang::resolve(None));
+                    let existing_default_transport = existing_settings
+                        .as_ref()
+                        .and_then(|ex| ex.transport.default.clone())
+                        .unwrap_or_else(|| "auto".to_string());
                     let existing_snapshot = existing_settings.as_ref().map(|ex| {
                         orbit_tui::wizard::ExistingInstallSnapshot {
                             version: ex.orbit_version.clone(),
@@ -3115,6 +3195,7 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                             enable_tui_popup: ex.enable_tui_popup,
                             enable_global_router: ex.enable_global_router,
                             enable_local_index: ex.enable_local_index,
+                            default_transport: existing_default_transport.clone(),
                         }
                     });
                     let outcome = orbit_tui::wizard::run_guided_install_wizard(
@@ -3123,6 +3204,9 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                             default_harnesses: chosen_harnesses.clone(),
                             default_tui_popup: chosen_tui_popup,
                             default_local_index: chosen_local_index,
+                            default_transport: chosen_transport
+                                .clone()
+                                .unwrap_or(existing_default_transport),
                             initial_lang,
                             ascii: false,
                             existing: existing_snapshot,
@@ -3135,6 +3219,7 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                     chosen_global_router = outcome.enable_global_router;
                     chosen_local_index = outcome.enable_local_index;
                     chosen_save_acp_harnesses = outcome.save_acp_harnesses;
+                    chosen_transport = Some(outcome.default_transport);
                     effective_dry_run = effective_dry_run || outcome.dry_run;
                 } else {
                     let guided = prompt_guided_install(
@@ -3195,6 +3280,7 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                 enable_local_index: chosen_local_index,
                 save_acp_harnesses: chosen_save_acp_harnesses,
                 language: chosen_lang,
+                default_transport: chosen_transport,
                 orbit_version: env!("CARGO_PKG_VERSION").to_string(),
                 dry_run: effective_dry_run,
             });
@@ -5201,7 +5287,8 @@ fn handle_watch_command(
 
     #[cfg(feature = "daemon")]
     {
-        let cfg = orbitd::TransportConfig::default();
+        let eff_transport = resolve_effective_transport_settings(Some(root));
+        let cfg = orbitd::TransportConfig::from_effective(&eff_transport);
         let target = orbitd::resolve_watch_target(&seat, &cfg);
         let seat_model = orbitd::seat_model_for(seat.transport);
 
@@ -5281,6 +5368,231 @@ fn handle_watch_command(
         Err(OrbitError::invalid(
             "orbit watch requires the `daemon` feature enabled at compile time",
         ))
+    }
+}
+
+fn handle_transport_command(
+    explicit_root: Option<&Path>,
+    action: TransportCommands,
+) -> Result<i32, OrbitError> {
+    let repo_root = resolve_root(explicit_root, None).ok();
+    match action {
+        TransportCommands::List { format } | TransportCommands::Doctor { format } => {
+            #[cfg(feature = "daemon")]
+            {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(|e| OrbitError::invalid(format!("init tokio runtime: {e}")))?;
+                let report = rt.block_on(orbitd::diagnose_transports(repo_root.as_deref()));
+                match format {
+                    OutputFormat::Json => print_json(&report)?,
+                    OutputFormat::Text => {
+                        println!(
+                            "Default transport: {} (source: {})",
+                            report.configured_default, report.default_source
+                        );
+                        println!(
+                            "Fallback order:    {} (source: {})",
+                            report.fallback_order.join(" > "),
+                            report.fallback_source
+                        );
+                        println!(
+                            "Selected backend:  {} ({})",
+                            report.selected_transport, report.selected_seat_model_label
+                        );
+                        println!("Selection reason:  {}", report.selection_reason);
+                        println!();
+                        println!("Backends:");
+                        for e in &report.entries {
+                            let mark = if e.selected { "*" } else { " " };
+                            let status = if !e.enabled {
+                                "disabled"
+                            } else if e.available {
+                                "available"
+                            } else {
+                                "unavailable"
+                            };
+                            let ver = e
+                                .version
+                                .as_deref()
+                                .map(|v| format!(" [{v}]"))
+                                .unwrap_or_default();
+                            println!(
+                                "  {mark} {:<14} [{:<11}] ({}){ver} — {}",
+                                e.transport.as_str(),
+                                status,
+                                e.seat_model_label,
+                                e.detail
+                            );
+                        }
+                        println!();
+                        println!("{}", report.seat_model_guidance);
+                    }
+                }
+                Ok(0)
+            }
+            #[cfg(not(feature = "daemon"))]
+            {
+                let _ = (format, repo_root);
+                Err(OrbitError::invalid(
+                    "orbit transport list/doctor requires the `daemon` feature enabled at compile time",
+                ))
+            }
+        }
+        TransportCommands::Use {
+            backend,
+            local,
+            clear,
+            format,
+        } => {
+            let scope_root = if local {
+                Some(resolve_root(explicit_root, None)?)
+            } else {
+                None
+            };
+            let next_default = if clear {
+                None
+            } else {
+                let raw = backend.ok_or_else(|| {
+                    OrbitError::invalid(
+                        "pass a transport backend (`auto`, `native_termd`, `herdr_pane`, `rex_block`, `tmux_pane`, `acp`, `external_card`) or `--clear`",
+                    )
+                })?;
+                Some(normalize_transport_setting(&raw)?)
+            };
+            let saved_path = save_transport_default(next_default.clone(), scope_root.as_deref())?;
+            let effective = resolve_effective_transport_settings(repo_root.as_deref());
+            match format {
+                OutputFormat::Json => print_json(&json!({
+                    "scope": if local { "repo" } else { "global" },
+                    "settings_path": saved_path.display().to_string(),
+                    "saved_default": next_default,
+                    "effective": effective,
+                }))?,
+                OutputFormat::Text => {
+                    println!(
+                        "Updated {} transport.default = {} ({})",
+                        if local { "repo" } else { "global" },
+                        next_default.as_deref().unwrap_or("(cleared -> auto)"),
+                        saved_path.display()
+                    );
+                    println!(
+                        "Effective default: {} (source: {})",
+                        effective.default, effective.default_source
+                    );
+                }
+            }
+            Ok(0)
+        }
+        TransportCommands::Config {
+            fallback,
+            bin,
+            termd_socket,
+            enable,
+            disable,
+            local,
+            clear,
+            format,
+        } => {
+            let is_write = clear
+                || fallback.is_some()
+                || !bin.is_empty()
+                || termd_socket.is_some()
+                || !enable.is_empty()
+                || !disable.is_empty();
+            let mut saved_path: Option<PathBuf> = None;
+            if is_write {
+                let scope_root = if local {
+                    Some(resolve_root(explicit_root, None)?)
+                } else {
+                    None
+                };
+                let mut current = if clear {
+                    TransportSettingsV5::default()
+                } else if let Some(ref r) = scope_root {
+                    load_repo_settings(r)
+                        .map(|s| s.transport)
+                        .unwrap_or_default()
+                } else {
+                    load_global_settings()
+                        .map(|s| s.transport)
+                        .unwrap_or_default()
+                };
+                if let Some(raw_fb) = fallback {
+                    current.fallback_order = normalize_transport_fallback_order(&[raw_fb])?;
+                }
+                for spec in bin {
+                    let (raw_k, raw_v) = spec.split_once('=').ok_or_else(|| {
+                        OrbitError::invalid(format!(
+                            "invalid --bin '{spec}'; expected <backend>=<path> (e.g. rex=/opt/homebrew/bin/rex)"
+                        ))
+                    })?;
+                    let canon = TransportKind::parse_str(raw_k)?.as_str().to_string();
+                    let val = raw_v.trim();
+                    let entry = current.backends.entry(canon).or_default();
+                    entry.bin = if val.is_empty() {
+                        None
+                    } else {
+                        Some(val.to_string())
+                    };
+                }
+                if let Some(sock) = termd_socket {
+                    let entry = current
+                        .backends
+                        .entry("native_termd".to_string())
+                        .or_default();
+                    let trimmed = sock.trim();
+                    entry.socket = if trimmed.is_empty() {
+                        None
+                    } else {
+                        Some(trimmed.to_string())
+                    };
+                }
+                for raw_en in enable {
+                    let canon = TransportKind::parse_str(&raw_en)?.as_str().to_string();
+                    current.backends.entry(canon).or_default().enabled = Some(true);
+                }
+                for raw_dis in disable {
+                    let canon = TransportKind::parse_str(&raw_dis)?.as_str().to_string();
+                    current.backends.entry(canon).or_default().enabled = Some(false);
+                }
+                current.backends.retain(|_, v| !v.is_empty());
+                saved_path = Some(save_transport_settings(current, scope_root.as_deref())?);
+            }
+            let effective = resolve_effective_transport_settings(repo_root.as_deref());
+            match format {
+                OutputFormat::Json => print_json(&json!({
+                    "scope": if local { "repo" } else { "global" },
+                    "settings_path": saved_path.as_ref().map(|p| p.display().to_string()),
+                    "effective": effective,
+                }))?,
+                OutputFormat::Text => {
+                    if let Some(path) = saved_path {
+                        println!("Saved transport settings to {}", path.display());
+                    }
+                    println!(
+                        "Default:        {} (source: {})",
+                        effective.default, effective.default_source
+                    );
+                    println!(
+                        "Fallback order: {} (source: {})",
+                        effective.fallback_order.join(" > "),
+                        effective.fallback_source
+                    );
+                    if !effective.backends.is_empty() {
+                        println!("Backend overrides:");
+                        for (k, v) in &effective.backends {
+                            println!(
+                                "  {k}: enabled={:?} bin={:?} socket={:?}",
+                                v.enabled, v.bin, v.socket
+                            );
+                        }
+                    }
+                }
+            }
+            Ok(0)
+        }
     }
 }
 

@@ -218,6 +218,103 @@ impl Default for LiveDisplayConfig {
     }
 }
 
+/// Recommended default transport fallback priority (RFC 0004 §5.2):
+/// `native_termd > herdr_pane > rex_block > tmux_pane > acp > external_card`.
+pub const DEFAULT_TRANSPORT_FALLBACK_ORDER: [&str; 6] = [
+    "native_termd",
+    "herdr_pane",
+    "rex_block",
+    "tmux_pane",
+    "acp",
+    "external_card",
+];
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TransportBackendOverride {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bin: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub socket: Option<String>,
+}
+
+impl TransportBackendOverride {
+    pub fn is_empty(&self) -> bool {
+        self.enabled.is_none() && self.bin.is_none() && self.socket.is_none()
+    }
+}
+
+/// Declarative wake transport configuration stored in `~/.config/orbit/settings.json`
+/// and optionally overridden in `<root>/.orbit/settings.json`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TransportSettingsV5 {
+    /// Preferred default transport (`"auto"` or canonical transport name such as `"rex_block"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<String>,
+    /// Ordered preference list consulted when `default == "auto"` (and by `orbit transport doctor`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fallback_order: Vec<String>,
+    /// Per-backend binary/socket/enabled overrides keyed by canonical transport name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub backends: BTreeMap<String, TransportBackendOverride>,
+}
+
+impl TransportSettingsV5 {
+    pub fn is_empty(&self) -> bool {
+        self.default.is_none() && self.fallback_order.is_empty() && self.backends.is_empty()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EffectiveTransportSettings {
+    pub default: String,
+    pub default_source: String,
+    pub fallback_order: Vec<String>,
+    pub fallback_source: String,
+    pub backends: BTreeMap<String, TransportBackendOverride>,
+}
+
+/// Normalize a transport preference (`"auto"` or any valid `TransportKind` alias).
+pub fn normalize_transport_setting(raw: &str) -> Result<String, OrbitError> {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    if trimmed == "auto" {
+        return Ok("auto".to_string());
+    }
+    let kind = crate::v5::sessions::TransportKind::parse_str(&trimmed)?;
+    Ok(kind.as_str().to_string())
+}
+
+/// Normalize and deduplicate a fallback priority list (rejects `"auto"`).
+pub fn normalize_transport_fallback_order(raw: &[String]) -> Result<Vec<String>, OrbitError> {
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+    for item in raw {
+        for part in item.split(',') {
+            let trimmed = part.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if trimmed.eq_ignore_ascii_case("auto") {
+                return Err(OrbitError::invalid(
+                    "fallback_order cannot contain 'auto'; list concrete backends such as native_termd,herdr_pane,rex_block,tmux_pane,acp,external_card",
+                ));
+            }
+            let kind = crate::v5::sessions::TransportKind::parse_str(trimmed)?;
+            let canon = kind.as_str().to_string();
+            if seen.insert(canon.clone()) {
+                out.push(canon);
+            }
+        }
+    }
+    if out.is_empty() {
+        return Err(OrbitError::invalid(
+            "fallback_order must include at least one valid transport backend",
+        ));
+    }
+    Ok(out)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct GlobalSettingsV5 {
     pub schema_version: u32,
@@ -229,6 +326,9 @@ pub struct GlobalSettingsV5 {
     /// Optional per-harness default ACP model & thinking profiles.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub acp_profiles: BTreeMap<String, AcpHarnessProfile>,
+    /// Optional global wake transport defaults, fallback order, and per-backend overrides.
+    #[serde(default, skip_serializing_if = "TransportSettingsV5::is_empty")]
+    pub transport: TransportSettingsV5,
     /// Optional max lines retained in the `Live` TUI viewport (default `500`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live_history_lines: Option<usize>,
@@ -288,6 +388,9 @@ pub struct RepoSettingsV5 {
     /// Optional repo-local per-harness ACP model & thinking overrides.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub acp_profiles: BTreeMap<String, AcpHarnessProfile>,
+    /// Optional repo-local wake transport overrides (takes precedence over global `transport`).
+    #[serde(default, skip_serializing_if = "TransportSettingsV5::is_empty")]
+    pub transport: TransportSettingsV5,
     /// Optional repo-local `Live` history line cap override.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live_history_lines: Option<usize>,
@@ -308,6 +411,7 @@ impl Default for RepoSettingsV5 {
             skills: Vec::new(),
             acp_harnesses: Vec::new(),
             acp_profiles: BTreeMap::new(),
+            transport: TransportSettingsV5::default(),
             live_history_lines: None,
             live_show_thoughts: None,
             language: None,
@@ -408,6 +512,7 @@ pub fn save_acp_harnesses(
         harnesses: Vec::new(),
         acp_harnesses: Vec::new(),
         acp_profiles: BTreeMap::new(),
+        transport: TransportSettingsV5::default(),
         live_history_lines: None,
         live_show_thoughts: None,
         language: None,
@@ -492,6 +597,7 @@ pub fn save_acp_profile(
         harnesses: Vec::new(),
         acp_harnesses: Vec::new(),
         acp_profiles: BTreeMap::new(),
+        transport: TransportSettingsV5::default(),
         live_history_lines: None,
         live_show_thoughts: None,
         language: None,
@@ -578,6 +684,7 @@ pub fn save_live_display_config(
         harnesses: Vec::new(),
         acp_harnesses: Vec::new(),
         acp_profiles: BTreeMap::new(),
+        transport: TransportSettingsV5::default(),
         live_history_lines: None,
         live_show_thoughts: None,
         language: None,
@@ -593,6 +700,183 @@ pub fn save_live_display_config(
     if let Some(s) = show_thoughts {
         settings.live_show_thoughts = s;
     }
+    settings.updated_at = now_board_timestamp();
+    write_atomic_json(&paths.settings_file, &settings)?;
+    Ok(paths.settings_file)
+}
+
+/// Resolve effective wake transport settings with precedence:
+/// `env (ORBIT_TRANSPORT / ORBIT_*_BIN / ORBIT_TERMD_SOCKET) > .orbit/settings.json > ~/.config/orbit/settings.json > defaults`.
+pub fn resolve_effective_transport_settings(root: Option<&Path>) -> EffectiveTransportSettings {
+    let global = load_global_settings().map(|g| g.transport);
+    let repo = root.and_then(load_repo_settings).map(|r| r.transport);
+
+    let (default, default_source) = if let Ok(env_val) = std::env::var("ORBIT_TRANSPORT")
+        && let Ok(norm) = normalize_transport_setting(&env_val)
+    {
+        (norm, "env:ORBIT_TRANSPORT".to_string())
+    } else if let Some(ref r) = repo
+        && let Some(ref d) = r.default
+        && let Ok(norm) = normalize_transport_setting(d)
+    {
+        (norm, "repo:.orbit/settings.json".to_string())
+    } else if let Some(ref g) = global
+        && let Some(ref d) = g.default
+        && let Ok(norm) = normalize_transport_setting(d)
+    {
+        (norm, "global:~/.config/orbit/settings.json".to_string())
+    } else {
+        ("auto".to_string(), "default".to_string())
+    };
+
+    let (fallback_order, fallback_source) = if let Some(ref r) = repo
+        && !r.fallback_order.is_empty()
+        && let Ok(norm) = normalize_transport_fallback_order(&r.fallback_order)
+    {
+        (norm, "repo:.orbit/settings.json".to_string())
+    } else if let Some(ref g) = global
+        && !g.fallback_order.is_empty()
+        && let Ok(norm) = normalize_transport_fallback_order(&g.fallback_order)
+    {
+        (norm, "global:~/.config/orbit/settings.json".to_string())
+    } else {
+        (
+            DEFAULT_TRANSPORT_FALLBACK_ORDER
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect(),
+            "default".to_string(),
+        )
+    };
+
+    let mut backends: BTreeMap<String, TransportBackendOverride> = BTreeMap::new();
+    let merge_map = |dst: &mut BTreeMap<String, TransportBackendOverride>,
+                     src: &BTreeMap<String, TransportBackendOverride>| {
+        for (raw_key, over) in src {
+            let key = crate::v5::sessions::TransportKind::parse_str(raw_key)
+                .map(|k| k.as_str().to_string())
+                .unwrap_or_else(|_| raw_key.trim().to_ascii_lowercase());
+            let entry = dst.entry(key).or_default();
+            if over.enabled.is_some() {
+                entry.enabled = over.enabled;
+            }
+            if over.bin.is_some() {
+                entry.bin = over.bin.clone();
+            }
+            if over.socket.is_some() {
+                entry.socket = over.socket.clone();
+            }
+        }
+    };
+    if let Some(ref g) = global {
+        merge_map(&mut backends, &g.backends);
+    }
+    if let Some(ref r) = repo {
+        merge_map(&mut backends, &r.backends);
+    }
+
+    for (key, var) in [
+        ("tmux_pane", "ORBIT_TMUX_BIN"),
+        ("rex_block", "ORBIT_REX_BIN"),
+        ("herdr_pane", "ORBIT_HERDR_BIN"),
+    ] {
+        if let Ok(val) = std::env::var(var)
+            && !val.trim().is_empty()
+        {
+            backends.entry(key.to_string()).or_default().bin = Some(val.trim().to_string());
+        }
+    }
+    if let Ok(sock) = std::env::var("ORBIT_TERMD_SOCKET")
+        && !sock.trim().is_empty()
+    {
+        backends
+            .entry("native_termd".to_string())
+            .or_default()
+            .socket = Some(sock.trim().to_string());
+    }
+
+    EffectiveTransportSettings {
+        default,
+        default_source,
+        fallback_order,
+        fallback_source,
+        backends,
+    }
+}
+
+/// Update `transport.default` in `<root>/.orbit/settings.json` (`repo_root = Some`) or
+/// `~/.config/orbit/settings.json` (`repo_root = None`), preserving all other settings.
+pub fn save_transport_default(
+    default_transport: Option<String>,
+    repo_root: Option<&Path>,
+) -> Result<PathBuf, OrbitError> {
+    let normalized = match default_transport {
+        Some(raw) => Some(normalize_transport_setting(&raw)?),
+        None => None,
+    };
+    if let Some(root) = repo_root {
+        let canonical = validate_canonical_root(root)?;
+        let path = canonical.join(".orbit").join("settings.json");
+        let mut settings = load_repo_settings(&canonical).unwrap_or_default();
+        settings.transport.default = normalized;
+        write_atomic_json(&path, &settings)?;
+        return Ok(path);
+    }
+    let paths = OrbitGlobalPaths::resolve(None);
+    let mut settings = load_global_settings().unwrap_or_else(|| GlobalSettingsV5 {
+        schema_version: 1,
+        orbit_version: env!("CARGO_PKG_VERSION").to_string(),
+        harnesses: Vec::new(),
+        acp_harnesses: Vec::new(),
+        acp_profiles: BTreeMap::new(),
+        transport: TransportSettingsV5::default(),
+        live_history_lines: None,
+        live_show_thoughts: None,
+        language: None,
+        skills: Vec::new(),
+        enable_tui_popup: false,
+        enable_global_router: false,
+        enable_local_index: true,
+        updated_at: now_board_timestamp(),
+    });
+    settings.transport.default = normalized;
+    settings.updated_at = now_board_timestamp();
+    write_atomic_json(&paths.settings_file, &settings)?;
+    Ok(paths.settings_file)
+}
+
+/// Persist full `TransportSettingsV5` into `<root>/.orbit/settings.json` (`repo_root = Some`)
+/// or `~/.config/orbit/settings.json` (`repo_root = None`), preserving all other fields.
+pub fn save_transport_settings(
+    transport: TransportSettingsV5,
+    repo_root: Option<&Path>,
+) -> Result<PathBuf, OrbitError> {
+    if let Some(root) = repo_root {
+        let canonical = validate_canonical_root(root)?;
+        let path = canonical.join(".orbit").join("settings.json");
+        let mut settings = load_repo_settings(&canonical).unwrap_or_default();
+        settings.transport = transport;
+        write_atomic_json(&path, &settings)?;
+        return Ok(path);
+    }
+    let paths = OrbitGlobalPaths::resolve(None);
+    let mut settings = load_global_settings().unwrap_or_else(|| GlobalSettingsV5 {
+        schema_version: 1,
+        orbit_version: env!("CARGO_PKG_VERSION").to_string(),
+        harnesses: Vec::new(),
+        acp_harnesses: Vec::new(),
+        acp_profiles: BTreeMap::new(),
+        transport: TransportSettingsV5::default(),
+        live_history_lines: None,
+        live_show_thoughts: None,
+        language: None,
+        skills: Vec::new(),
+        enable_tui_popup: false,
+        enable_global_router: false,
+        enable_local_index: true,
+        updated_at: now_board_timestamp(),
+    });
+    settings.transport = transport;
     settings.updated_at = now_board_timestamp();
     write_atomic_json(&paths.settings_file, &settings)?;
     Ok(paths.settings_file)
@@ -638,6 +922,8 @@ pub struct InstallGlobalRequest {
     pub save_acp_harnesses: bool,
     /// Optional preferred UI/guide language (`"en"` or `"zh"`).
     pub language: Option<String>,
+    /// Optional preferred default wake transport (`"auto"` or concrete backend name).
+    pub default_transport: Option<String>,
     pub orbit_version: String,
     pub dry_run: bool,
 }
@@ -655,6 +941,8 @@ pub struct InstallGlobalReport {
     pub enable_local_index: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_transport: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tmux_popup_snippet: Option<String>,
     pub written_paths: Vec<String>,
@@ -782,6 +1070,14 @@ pub fn install_global(req: InstallGlobalRequest) -> Result<InstallGlobalReport, 
         .as_ref()
         .map(|g| g.acp_profiles.clone())
         .unwrap_or_default();
+    let mut resolved_transport = existing_global
+        .as_ref()
+        .map(|g| g.transport.clone())
+        .unwrap_or_default();
+    if let Some(ref raw_tr) = req.default_transport {
+        resolved_transport.default = Some(normalize_transport_setting(raw_tr)?);
+    }
+    let effective_default_transport = resolved_transport.default.clone();
     let preserved_live_history = existing_global.as_ref().and_then(|g| g.live_history_lines);
     let preserved_live_thoughts = existing_global.as_ref().and_then(|g| g.live_show_thoughts);
     let resolved_lang = match req.language.as_deref() {
@@ -794,6 +1090,7 @@ pub fn install_global(req: InstallGlobalRequest) -> Result<InstallGlobalReport, 
         harnesses: harnesses.clone(),
         acp_harnesses,
         acp_profiles: preserved_acp_profiles,
+        transport: resolved_transport,
         live_history_lines: preserved_live_history,
         live_show_thoughts: preserved_live_thoughts,
         language: resolved_lang.clone(),
@@ -827,6 +1124,7 @@ pub fn install_global(req: InstallGlobalRequest) -> Result<InstallGlobalReport, 
         enable_global_router: req.enable_global_router,
         enable_local_index: req.enable_local_index,
         language: resolved_lang,
+        default_transport: effective_default_transport,
         tmux_popup_snippet,
         written_paths,
     })
@@ -1238,6 +1536,7 @@ pub fn update_global(req: UpdateGlobalRequest) -> Result<UpdateGlobalReport, Orb
         enable_local_index,
         save_acp_harnesses: false,
         language: prev_lang,
+        default_transport: None,
         orbit_version: req.target_version.clone(),
         dry_run: !req.apply,
     })?;
