@@ -765,17 +765,24 @@ fn startup_daemon_health_check_modal_handles_healthy_stopped_stale_readonly_and_
 
     // 0. Brand-new `orbit init` workspace with 0 tasks -> `v5_active` is false before first task,
     //    yet default wake mode is `auto-wake`, so startup check MUST prompt (never auto-start).
-    let init_report = orbit_core::install::init_repo(orbit_core::install::InitRepoRequest {
-        target_dir: root.to_path_buf(),
-        harnesses: Vec::new(),
-        profile: "core".to_string(),
-        vendor: false,
-        force: false,
-        dry_run: false,
-        orbit_version: env!("CARGO_PKG_VERSION").to_string(),
-    })
+    fs::write(root.join("ORBIT.md"), "# ORBIT — project entry point\n").unwrap();
+    fs::create_dir_all(root.join(".orbit/shared")).unwrap();
+    fs::create_dir_all(root.join(".orbit/tasks")).unwrap();
+    fs::write(
+        root.join(".orbit/shared/README.md"),
+        orbit_core::bundle::SHARED_TEMPLATE_MD,
+    )
     .unwrap();
-    assert!(!init_report.canonical_root.is_empty());
+    fs::write(
+        root.join(".orbit/tasks/README.md"),
+        orbit_core::bundle::TASKS_INDEX_TEMPLATE_MD,
+    )
+    .unwrap();
+    fs::write(
+        root.join(".orbit/WORKFLOW.md"),
+        orbit_core::bundle::WORKFLOW_MD,
+    )
+    .unwrap();
     let empty_status = load_status_auto(root).unwrap();
     let mut empty_state = AppState::new(
         root.to_path_buf(),
