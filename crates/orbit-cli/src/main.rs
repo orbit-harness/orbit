@@ -2739,16 +2739,17 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                                 .map(|v| v.trim().to_string())
                                 .filter(|v| !v.is_empty())
                         });
-                    let mut eff_pid = pid;
-                    let mut detected_cwd: Option<String> = None;
-                    if let Some(ref pane) = eff_handle
-                        && (eff_pid.is_none() || cwd.is_none())
-                    {
-                        #[cfg(feature = "daemon")]
-                        if let Some(meta) = orbitd::query_tmux_pane_meta_sync(
-                            pane,
-                            bind_transport_cfg.tmux_bin.as_deref(),
-                        ) {
+                    #[cfg(feature = "daemon")]
+                    let (eff_pid, detected_cwd) = {
+                        let mut eff_pid = pid;
+                        let mut detected_cwd: Option<String> = None;
+                        if let Some(ref pane) = eff_handle
+                            && (eff_pid.is_none() || cwd.is_none())
+                            && let Some(meta) = orbitd::query_tmux_pane_meta_sync(
+                                pane,
+                                bind_transport_cfg.tmux_bin.as_deref(),
+                            )
+                        {
                             if eff_pid.is_none() {
                                 eff_pid = meta.pane_pid;
                             }
@@ -2756,7 +2757,10 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                                 detected_cwd = meta.current_path;
                             }
                         }
-                    }
+                        (eff_pid, detected_cwd)
+                    };
+                    #[cfg(not(feature = "daemon"))]
+                    let (eff_pid, detected_cwd) = (pid, None);
                     (eff_handle, eff_pid, detected_cwd)
                 } else if parsed_transport == TransportKind::RexBlock {
                     let raw_handle = handle
@@ -2775,16 +2779,17 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                             format!("rex://{h}")
                         }
                     });
-                    let mut eff_pid = pid;
-                    let mut detected_cwd: Option<String> = None;
-                    if let Some(ref rex_handle) = eff_handle
-                        && (eff_pid.is_none() || cwd.is_none())
-                    {
-                        #[cfg(feature = "daemon")]
-                        if let Some(meta) = orbitd::query_rex_block_meta_sync(
-                            rex_handle,
-                            bind_transport_cfg.rex_bin.as_deref(),
-                        ) {
+                    #[cfg(feature = "daemon")]
+                    let (eff_pid, detected_cwd) = {
+                        let mut eff_pid = pid;
+                        let mut detected_cwd: Option<String> = None;
+                        if let Some(ref rex_handle) = eff_handle
+                            && (eff_pid.is_none() || cwd.is_none())
+                            && let Some(meta) = orbitd::query_rex_block_meta_sync(
+                                rex_handle,
+                                bind_transport_cfg.rex_bin.as_deref(),
+                            )
+                        {
                             if eff_pid.is_none() {
                                 eff_pid = meta.pid;
                             }
@@ -2792,7 +2797,10 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                                 detected_cwd = meta.cwd;
                             }
                         }
-                    }
+                        (eff_pid, detected_cwd)
+                    };
+                    #[cfg(not(feature = "daemon"))]
+                    let (eff_pid, detected_cwd) = (pid, None);
                     (eff_handle, eff_pid, detected_cwd)
                 } else if parsed_transport == TransportKind::HerdrPane {
                     let raw_handle = handle
@@ -2821,16 +2829,17 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                             format!("herdr://{h}")
                         }
                     });
-                    let mut eff_pid = pid;
-                    let mut detected_cwd: Option<String> = None;
-                    if let Some(ref herdr_handle) = eff_handle
-                        && (eff_pid.is_none() || cwd.is_none())
-                    {
-                        #[cfg(feature = "daemon")]
-                        if let Some(meta) = orbitd::query_herdr_pane_meta_sync(
-                            herdr_handle,
-                            bind_transport_cfg.herdr_bin.as_deref(),
-                        ) {
+                    #[cfg(feature = "daemon")]
+                    let (eff_pid, detected_cwd) = {
+                        let mut eff_pid = pid;
+                        let mut detected_cwd: Option<String> = None;
+                        if let Some(ref herdr_handle) = eff_handle
+                            && (eff_pid.is_none() || cwd.is_none())
+                            && let Some(meta) = orbitd::query_herdr_pane_meta_sync(
+                                herdr_handle,
+                                bind_transport_cfg.herdr_bin.as_deref(),
+                            )
+                        {
                             if eff_pid.is_none() {
                                 eff_pid = meta.pid;
                             }
@@ -2838,7 +2847,10 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                                 detected_cwd = meta.cwd;
                             }
                         }
-                    }
+                        (eff_pid, detected_cwd)
+                    };
+                    #[cfg(not(feature = "daemon"))]
+                    let (eff_pid, detected_cwd) = (pid, None);
                     (eff_handle, eff_pid, detected_cwd)
                 } else {
                     (handle, pid, None)
@@ -3427,7 +3439,9 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
             } else {
                 !no_local_index
             };
+            #[cfg_attr(not(feature = "tui"), allow(unused_mut))]
             let mut chosen_save_acp_harnesses = false;
+            #[cfg_attr(not(feature = "tui"), allow(unused_mut))]
             let mut chosen_lang = lang.or_else(|| {
                 if refresh {
                     existing_settings
@@ -3437,6 +3451,7 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                     None
                 }
             });
+            #[cfg_attr(not(feature = "tui"), allow(unused_mut))]
             let mut chosen_transport = match transport {
                 Some(raw) => Some(normalize_transport_setting(&raw)?),
                 None if refresh => existing_settings
@@ -3444,6 +3459,7 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                     .and_then(|ex| ex.transport.default.clone()),
                 None => None,
             };
+            #[cfg_attr(not(feature = "tui"), allow(unused_mut))]
             let mut effective_dry_run = dry_run;
 
             let auto_interactive = !yes
@@ -5225,6 +5241,7 @@ fn handle_acp_sessions(
     ))
 }
 
+#[cfg(feature = "daemon")]
 fn acp_cwd_matches(session_cwd: Option<&str>, target: &std::path::Path) -> bool {
     let Some(raw) = session_cwd else {
         return true;

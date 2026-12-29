@@ -1,15 +1,55 @@
 //! Phase 1 NDJSON bootstrap & fail-closed handshake negotiation (RFC 0004 §3.2).
 //!
-//! Extends `orbit_core::v5::wire::WireCapabilities` so mixed-version clients and remote
-//! SSH/WSL sessions negotiate explicit protocol versions and capabilities without ever
-//! silently downgrading remote authority to local execution (`fallback_allowed: false`).
+//! Keeps `WireCapabilities` wire-compatible with `orbit_core::v5::wire::WireCapabilities`
+//! without depending on `orbit-core`, so mixed-version clients and remote SSH/WSL sessions
+//! negotiate explicit protocol versions and capabilities without ever silently downgrading
+//! remote authority to local execution (`fallback_allowed: false`).
 
-use orbit_core::v5::wire::WireCapabilities;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{
     ERR_CODE_WIRE_CAPABILITY_MISSING, ERR_CODE_WIRE_VERSION_MISMATCH, ProtocolError,
 };
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WireCapabilities {
+    pub transports: Vec<String>,
+    pub supports_decision_cards: bool,
+    pub supports_remote_pty: bool,
+    pub supports_draft_wait: bool,
+    pub supports_hooks: bool,
+}
+
+impl Default for WireCapabilities {
+    fn default() -> Self {
+        Self {
+            transports: vec![
+                "pi_rpc".to_string(),
+                "acp".to_string(),
+                "orbit_pty".to_string(),
+                "tmux_pane".to_string(),
+                "cold_resume".to_string(),
+                "external_card".to_string(),
+            ],
+            supports_decision_cards: true,
+            supports_remote_pty: true,
+            supports_draft_wait: true,
+            supports_hooks: true,
+        }
+    }
+}
+
+impl WireCapabilities {
+    pub fn has_capability(&self, name: &str) -> bool {
+        match name {
+            "decision_cards" => self.supports_decision_cards,
+            "remote_pty" => self.supports_remote_pty,
+            "draft_wait" => self.supports_draft_wait,
+            "hooks" => self.supports_hooks,
+            other => self.transports.iter().any(|t| t == other),
+        }
+    }
+}
 
 pub const TERMD_PROTOCOL_VERSION: u32 = 2;
 pub const MIN_TERMD_PROTOCOL_VERSION: u32 = 2;

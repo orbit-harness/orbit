@@ -59,6 +59,14 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Check formatting
         run: cargo fmt --check
+      - name: Enforce crate dependency boundaries
+        run: python3 scripts/check_crate_deps.py
+      - name: Check orbit-cli feature matrix builds
+        run: |
+          cargo clippy -p orbit-cli --no-default-features -- -D warnings
+          cargo clippy -p orbit-cli --no-default-features --features tui -- -D warnings
+          cargo clippy -p orbit-cli --no-default-features --features daemon -- -D warnings
+          cargo clippy -p orbit-cli --no-default-features --features index -- -D warnings
       - name: Lint with clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Run Rust workspace tests

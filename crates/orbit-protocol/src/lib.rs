@@ -27,8 +27,8 @@ pub use handshake::{
     CAP_AUTOMATIC_INPUT, CAP_CREDIT_FLOW_CONTROL, CAP_FRAMED_MUX_V1, CAP_NATIVE_TERMD,
     CAP_OBSERVER_MODE, CAP_OSC_7501_V04, CAP_OSC_7577, ClientRole, HelloParams, HelloResult,
     MIN_TERMD_PROTOCOL_VERSION, PHASE1_MAX_LINE_BYTES, ProtocolCapabilities,
-    TERMD_PROTOCOL_VERSION, decode_ndjson_line, encode_ndjson_line, negotiate_termd_hello,
-    verify_server_hello,
+    TERMD_PROTOCOL_VERSION, WireCapabilities, decode_ndjson_line, encode_ndjson_line,
+    negotiate_termd_hello, verify_server_hello,
 };
 pub use rpc::{
     EVENT_FACTS_CHANGED, EVENT_LEADER_CHANGED, EVENT_SESSION_CREATED, EVENT_SESSION_EXITED,

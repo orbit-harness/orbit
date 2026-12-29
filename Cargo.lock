@@ -1013,7 +1013,6 @@ dependencies = [
 name = "orbit-protocol"
 version = "0.3.7-rc.1"
 dependencies = [
- "orbit-core",
  "serde",
  "serde_json",
  "thiserror 2.0.24",
@@ -1045,6 +1044,7 @@ dependencies = [
  "chrono",
  "orbit-actions",
  "orbit-core",
+ "orbit-protocol",
  "portable-pty",
  "serde",
  "serde_json",

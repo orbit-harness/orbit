@@ -8,7 +8,6 @@ repository.workspace = true
 description = "Pure-Rust wire protocol, 9-byte binary mux codec, fail-closed handshake, and multi-client arbitration for Orbit termd"
 
 [dependencies]
-orbit-core = { path = "../orbit-core" }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

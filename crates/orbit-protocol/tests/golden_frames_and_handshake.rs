@@ -10,7 +10,6 @@
 //!   (`wire_version_mismatch`, `wire_capability_missing`, `fallback_allowed = false`).
 //! - Exhaustive `role_allows_method` matrix across all 10 control methods + unknowns.
 
-use orbit_core::v5::wire::WireCapabilities;
 use orbit_protocol::frame::MAX_DECODER_BUFFER_BYTES;
 use orbit_protocol::handshake::CAP_REMOTE_PTY;
 use orbit_protocol::{
@@ -24,8 +23,8 @@ use orbit_protocol::{
     METHOD_SESSION_LIST, METHOD_SESSION_TERMINATE, MIN_TERMD_PROTOCOL_VERSION, Osc7501StatusRecord,
     PHASE1_MAX_LINE_BYTES, ProtocolCapabilities, ProtocolError, ResizePayload, RpcRequest,
     SessionFacts, SizeControlAction, SizeControlPayload, TERMD_PROTOCOL_VERSION, TermLiveness,
-    decode_ndjson_line, encode_ndjson_line, negotiate_termd_hello, role_allows_method,
-    verify_server_hello,
+    WireCapabilities, decode_ndjson_line, encode_ndjson_line, negotiate_termd_hello,
+    role_allows_method, verify_server_hello,
 };
 use serde_json::json;
 
