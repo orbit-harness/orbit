@@ -4,6 +4,7 @@
 //! (`runtime`, `terminal`, `popup`) so all views, breakpoints, modals, and CAS flows
 //! are deterministically testable via `ratatui::backend::TestBackend`.
 
+pub mod adapter;
 pub mod app;
 pub mod board_model;
 pub mod graphics;
@@ -16,7 +17,7 @@ pub mod runtime;
 pub mod symbols;
 pub mod terminal;
 pub mod theme;
-pub mod v5_adapter;
+pub use adapter as v5_adapter;
 pub mod views;
 pub mod wizard;
 

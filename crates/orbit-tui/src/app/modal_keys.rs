@@ -1,0 +1,760 @@
+use super::*;
+
+impl AppState {
+    pub(super) fn reduce_modal_key(&mut self, key: KeyEvent) -> Vec<AppAction> {
+        let Some(modal) = self.modal.take() else {
+            return Vec::new();
+        };
+        match modal {
+            ModalState::Help { mut scroll } => {
+                match key.code {
+                    KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('?') => {}
+                    KeyCode::Char('j') | KeyCode::Down => {
+                        scroll = scroll.saturating_add(1);
+                        self.modal = Some(ModalState::Help { scroll });
+                    }
+                    KeyCode::Char('k') | KeyCode::Up => {
+                        scroll = scroll.saturating_sub(1);
+                        self.modal = Some(ModalState::Help { scroll });
+                    }
+                    _ => self.modal = Some(ModalState::Help { scroll }),
+                }
+                Vec::new()
+            }
+            ModalState::ConfirmRelease { claim } => match key.code {
+                KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('q') => Vec::new(),
+                KeyCode::Char('y') | KeyCode::Enter => {
+                    vec![AppAction::RunRelease(ReleaseRequest {
+                        task: claim.task,
+                        session: claim.session,
+                        claim: claim.claim,
+                    })]
+                }
+                _ => {
+                    self.modal = Some(ModalState::ConfirmRelease { claim });
+                    Vec::new()
+                }
+            },
+            ModalState::CommandPalette {
+                mut query,
+                mut selected,
+            } => match key.code {
+                KeyCode::Esc => Vec::new(),
+                KeyCode::Up => {
+                    selected = selected.saturating_sub(1);
+                    self.modal = Some(ModalState::CommandPalette { query, selected });
+                    Vec::new()
+                }
+                KeyCode::Down => {
+                    let count = self.palette_items(&query).len();
+                    if count > 0 {
+                        selected = (selected + 1).min(count - 1);
+                    }
+                    self.modal = Some(ModalState::CommandPalette { query, selected });
+                    Vec::new()
+                }
+                KeyCode::Backspace => {
+                    query.pop();
+                    selected = 0;
+                    self.modal = Some(ModalState::CommandPalette { query, selected });
+                    Vec::new()
+                }
+                KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    query.push(c);
+                    selected = 0;
+                    self.modal = Some(ModalState::CommandPalette { query, selected });
+                    Vec::new()
+                }
+                KeyCode::Enter => {
+                    let items = self.palette_items(&query);
+                    let chosen = items.get(selected).cloned();
+                    if let Some(item) = chosen {
+                        return self.execute_palette_item(&item.id);
+                    }
+                    Vec::new()
+                }
+                _ => {
+                    self.modal = Some(ModalState::CommandPalette { query, selected });
+                    Vec::new()
+                }
+            },
+            ModalState::FuzzyFiles {
+                mut query,
+                mut selected,
+            } => match key.code {
+                KeyCode::Esc => Vec::new(),
+                KeyCode::Up => {
+                    selected = selected.saturating_sub(1);
+                    self.modal = Some(ModalState::FuzzyFiles { query, selected });
+                    Vec::new()
+                }
+                KeyCode::Down => {
+                    let count = fuzzy_filter_files(&self.files.entries, &query).len();
+                    if count > 0 {
+                        selected = (selected + 1).min(count - 1);
+                    }
+                    self.modal = Some(ModalState::FuzzyFiles { query, selected });
+                    Vec::new()
+                }
+                KeyCode::Backspace => {
+                    query.pop();
+                    selected = 0;
+                    self.modal = Some(ModalState::FuzzyFiles { query, selected });
+                    Vec::new()
+                }
+                KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    query.push(c);
+                    selected = 0;
+                    self.modal = Some(ModalState::FuzzyFiles { query, selected });
+                    Vec::new()
+                }
+                KeyCode::Enter => {
+                    let matches = fuzzy_filter_files(&self.files.entries, &query);
+                    if let Some(rel) = matches.get(selected).cloned() {
+                        self.active_mode = ViewMode::Files;
+                        self.focus = FocusPane::Main;
+                        self.files.open_file(&rel, 0);
+                        self.files.focus_code = true;
+                    }
+                    Vec::new()
+                }
+                _ => {
+                    self.modal = Some(ModalState::FuzzyFiles { query, selected });
+                    Vec::new()
+                }
+            },
+            ModalState::LiveGrep {
+                mut query,
+                mut hits,
+                mut selected,
+                mut executed,
+            } => match key.code {
+                KeyCode::Esc => Vec::new(),
+                KeyCode::Up => {
+                    selected = selected.saturating_sub(1);
+                    self.modal = Some(ModalState::LiveGrep {
+                        query,
+                        hits,
+                        selected,
+                        executed,
+                    });
+                    Vec::new()
+                }
+                KeyCode::Down => {
+                    if !hits.is_empty() {
+                        selected = (selected + 1).min(hits.len() - 1);
+                    }
+                    self.modal = Some(ModalState::LiveGrep {
+                        query,
+                        hits,
+                        selected,
+                        executed,
+                    });
+                    Vec::new()
+                }
+                KeyCode::Backspace => {
+                    query.pop();
+                    executed = false;
+                    hits.clear();
+                    selected = 0;
+                    self.modal = Some(ModalState::LiveGrep {
+                        query,
+                        hits,
+                        selected,
+                        executed,
+                    });
+                    Vec::new()
+                }
+                KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    query.push(c);
+                    executed = false;
+                    hits.clear();
+                    selected = 0;
+                    self.modal = Some(ModalState::LiveGrep {
+                        query,
+                        hits,
+                        selected,
+                        executed,
+                    });
+                    Vec::new()
+                }
+                KeyCode::Enter => {
+                    if !executed {
+                        let ws = self.active_workspace_dir();
+                        hits = grep_workspace(&ws, &query);
+                        executed = true;
+                        selected = 0;
+                        self.modal = Some(ModalState::LiveGrep {
+                            query,
+                            hits,
+                            selected,
+                            executed,
+                        });
+                    } else if let Some(hit) = hits.get(selected).cloned() {
+                        self.active_mode = ViewMode::Files;
+                        self.focus = FocusPane::Main;
+                        self.files
+                            .open_file(&hit.rel_path, hit.line_num.saturating_sub(1));
+                        self.files.focus_code = true;
+                    }
+                    Vec::new()
+                }
+                _ => {
+                    self.modal = Some(ModalState::LiveGrep {
+                        query,
+                        hits,
+                        selected,
+                        executed,
+                    });
+                    Vec::new()
+                }
+            },
+            ModalState::Handoff {
+                task,
+                expected_rev,
+                mut state_idx,
+                mut next_input,
+                mut msg,
+                mut active_field,
+                mut error,
+            } => {
+                if key.code == KeyCode::Esc {
+                    return Vec::new();
+                }
+                if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('s') {
+                    match msg.normalized_single_line() {
+                        Ok(text) => {
+                            let state = if state_idx == 0 {
+                                None
+                            } else {
+                                Some(HANDOFF_STATES[state_idx].to_string())
+                            };
+                            let next = if next_input.trim().is_empty() {
+                                None
+                            } else {
+                                Some(next_input.trim().to_string())
+                            };
+                            let req = HandoffRequest {
+                                task: task.clone(),
+                                by: "user/orbit-tui".to_string(),
+                                msg: text,
+                                state,
+                                stage: None,
+                                next,
+                                blocker: None,
+                                expected: (!expected_rev.is_empty())
+                                    .then_some(expected_rev.clone()),
+                                op_id: None,
+                                decisions: Vec::new(),
+                                print_prompt: false,
+                            };
+                            self.modal = Some(ModalState::Handoff {
+                                task,
+                                expected_rev,
+                                state_idx,
+                                next_input,
+                                msg,
+                                active_field,
+                                error: None,
+                            });
+                            return vec![AppAction::RunHandoff(req)];
+                        }
+                        Err(e) => error = Some(e),
+                    }
+                } else if key.code == KeyCode::Tab {
+                    active_field = match active_field {
+                        ComposerField::StateOrKind => ComposerField::Next,
+                        ComposerField::Next => ComposerField::Message,
+                        ComposerField::Message => ComposerField::StateOrKind,
+                    };
+                } else {
+                    error = None;
+                    match active_field {
+                        ComposerField::StateOrKind => match key.code {
+                            KeyCode::Left => {
+                                state_idx =
+                                    (state_idx + HANDOFF_STATES.len() - 1) % HANDOFF_STATES.len();
+                            }
+                            KeyCode::Right | KeyCode::Char(' ') => {
+                                state_idx = (state_idx + 1) % HANDOFF_STATES.len();
+                            }
+                            _ => {}
+                        },
+                        ComposerField::Next => match key.code {
+                            KeyCode::Backspace => {
+                                next_input.pop();
+                            }
+                            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                                next_input.push(c);
+                            }
+                            _ => {}
+                        },
+                        ComposerField::Message => msg.handle_key(key),
+                    }
+                }
+                self.modal = Some(ModalState::Handoff {
+                    task,
+                    expected_rev,
+                    state_idx,
+                    next_input,
+                    msg,
+                    active_field,
+                    error,
+                });
+                Vec::new()
+            }
+            ModalState::Decide {
+                task,
+                expected_rev,
+                mut kind_idx,
+                mut msg,
+                mut active_field,
+                mut error,
+            } => {
+                if key.code == KeyCode::Esc {
+                    return Vec::new();
+                }
+                if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('s') {
+                    match msg.normalized_single_line() {
+                        Ok(text) => {
+                            let req = DecideRequest {
+                                task: task.clone(),
+                                by: "user/orbit-tui".to_string(),
+                                msg: text,
+                                kind: Some(DECIDE_KINDS[kind_idx].to_string()),
+                                expected: (!expected_rev.is_empty())
+                                    .then_some(expected_rev.clone()),
+                                op_id: None,
+                            };
+                            self.modal = Some(ModalState::Decide {
+                                task,
+                                expected_rev,
+                                kind_idx,
+                                msg,
+                                active_field,
+                                error: None,
+                            });
+                            return vec![AppAction::RunDecide(req)];
+                        }
+                        Err(e) => error = Some(e),
+                    }
+                } else if key.code == KeyCode::Tab {
+                    active_field = match active_field {
+                        ComposerField::StateOrKind => ComposerField::Message,
+                        _ => ComposerField::StateOrKind,
+                    };
+                } else {
+                    error = None;
+                    match active_field {
+                        ComposerField::StateOrKind => {
+                            if matches!(
+                                key.code,
+                                KeyCode::Left | KeyCode::Right | KeyCode::Char(' ')
+                            ) {
+                                kind_idx = (kind_idx + 1) % DECIDE_KINDS.len();
+                            }
+                        }
+                        _ => msg.handle_key(key),
+                    }
+                }
+                self.modal = Some(ModalState::Decide {
+                    task,
+                    expected_rev,
+                    kind_idx,
+                    msg,
+                    active_field,
+                    error,
+                });
+                Vec::new()
+            }
+            ModalState::SetState {
+                task,
+                expected_rev,
+                mut state_idx,
+                mut next_input,
+                mut msg,
+                mut active_field,
+                mut error,
+            } => {
+                if key.code == KeyCode::Esc {
+                    return Vec::new();
+                }
+                if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('s') {
+                    let chosen_state = SET_STATES[state_idx].to_string();
+                    let note = match msg.normalized_single_line() {
+                        Ok(t) => t,
+                        Err(_) => format!("set state to {chosen_state} via orbit-tui"),
+                    };
+                    let next = if next_input.trim().is_empty() {
+                        None
+                    } else {
+                        Some(next_input.trim().to_string())
+                    };
+                    let req = HandoffRequest {
+                        task: task.clone(),
+                        by: "user/orbit-tui".to_string(),
+                        msg: note,
+                        state: Some(chosen_state),
+                        stage: None,
+                        next,
+                        blocker: None,
+                        expected: (!expected_rev.is_empty()).then_some(expected_rev.clone()),
+                        op_id: None,
+                        decisions: Vec::new(),
+                        print_prompt: false,
+                    };
+                    self.modal = Some(ModalState::SetState {
+                        task,
+                        expected_rev,
+                        state_idx,
+                        next_input,
+                        msg,
+                        active_field,
+                        error: None,
+                    });
+                    return vec![AppAction::RunHandoff(req)];
+                } else if key.code == KeyCode::Tab {
+                    active_field = match active_field {
+                        ComposerField::StateOrKind => ComposerField::Next,
+                        ComposerField::Next => ComposerField::Message,
+                        ComposerField::Message => ComposerField::StateOrKind,
+                    };
+                } else {
+                    error = None;
+                    match active_field {
+                        ComposerField::StateOrKind => match key.code {
+                            KeyCode::Left => {
+                                state_idx = (state_idx + SET_STATES.len() - 1) % SET_STATES.len();
+                            }
+                            KeyCode::Right | KeyCode::Char(' ') => {
+                                state_idx = (state_idx + 1) % SET_STATES.len();
+                            }
+                            _ => {}
+                        },
+                        ComposerField::Next => match key.code {
+                            KeyCode::Backspace => {
+                                next_input.pop();
+                            }
+                            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                                next_input.push(c);
+                            }
+                            _ => {}
+                        },
+                        ComposerField::Message => msg.handle_key(key),
+                    }
+                }
+                self.modal = Some(ModalState::SetState {
+                    task,
+                    expected_rev,
+                    state_idx,
+                    next_input,
+                    msg,
+                    active_field,
+                    error,
+                });
+                Vec::new()
+            }
+            ModalState::AnswerCard(mut cm) => {
+                if key.code == KeyCode::Esc {
+                    return Vec::new();
+                }
+                if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('d') {
+                    let action = CardAnswerAction {
+                        task_id: cm.task_id.clone(),
+                        card_id: cm.card.id.clone(),
+                        actor: "solo/orbit-tui".to_string(),
+                        status: CardStatus::Dismissed,
+                        value: Value::Null,
+                        note: Some("dismissed via orbit-tui".to_string()),
+                    };
+                    self.modal = Some(ModalState::AnswerCard(cm));
+                    return vec![AppAction::RunAnswerCard(action)];
+                }
+
+                let ctrl_s =
+                    key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('s');
+
+                match &cm.card.kind {
+                    DecisionCardKind::Select { options, multi, .. } => {
+                        let opt_len = options.len();
+                        let is_multi = *multi;
+                        if ctrl_s || key.code == KeyCode::Enter {
+                            if is_multi {
+                                if cm.multi_selected.is_empty() {
+                                    if let Some(opt) = options.get(cm.selected_idx) {
+                                        cm.multi_selected.push(opt.id.clone());
+                                    } else {
+                                        cm.error = Some("select at least one option".to_string());
+                                        self.modal = Some(ModalState::AnswerCard(cm));
+                                        return Vec::new();
+                                    }
+                                }
+                                let val = Value::Array(
+                                    cm.multi_selected
+                                        .iter()
+                                        .cloned()
+                                        .map(Value::String)
+                                        .collect(),
+                                );
+                                let action = CardAnswerAction {
+                                    task_id: cm.task_id.clone(),
+                                    card_id: cm.card.id.clone(),
+                                    actor: "solo/orbit-tui".to_string(),
+                                    status: CardStatus::Answered,
+                                    value: val,
+                                    note: None,
+                                };
+                                self.modal = Some(ModalState::AnswerCard(cm));
+                                return vec![AppAction::RunAnswerCard(action)];
+                            } else if let Some(opt) = options.get(cm.selected_idx) {
+                                let action = CardAnswerAction {
+                                    task_id: cm.task_id.clone(),
+                                    card_id: cm.card.id.clone(),
+                                    actor: "solo/orbit-tui".to_string(),
+                                    status: CardStatus::Answered,
+                                    value: Value::String(opt.id.clone()),
+                                    note: None,
+                                };
+                                self.modal = Some(ModalState::AnswerCard(cm));
+                                return vec![AppAction::RunAnswerCard(action)];
+                            }
+                        } else {
+                            cm.error = None;
+                            match key.code {
+                                KeyCode::Char('j') | KeyCode::Down if opt_len > 0 => {
+                                    cm.selected_idx = (cm.selected_idx + 1).min(opt_len - 1);
+                                }
+                                KeyCode::Char('k') | KeyCode::Up => {
+                                    cm.selected_idx = cm.selected_idx.saturating_sub(1);
+                                }
+                                KeyCode::Char(' ') if is_multi => {
+                                    if let Some(opt) = options.get(cm.selected_idx) {
+                                        if let Some(pos) =
+                                            cm.multi_selected.iter().position(|id| id == &opt.id)
+                                        {
+                                            cm.multi_selected.remove(pos);
+                                        } else {
+                                            cm.multi_selected.push(opt.id.clone());
+                                        }
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    DecisionCardKind::Confirm { .. } => {
+                        if ctrl_s || key.code == KeyCode::Enter {
+                            let action = CardAnswerAction {
+                                task_id: cm.task_id.clone(),
+                                card_id: cm.card.id.clone(),
+                                actor: "solo/orbit-tui".to_string(),
+                                status: CardStatus::Answered,
+                                value: Value::Bool(cm.confirm_value),
+                                note: None,
+                            };
+                            self.modal = Some(ModalState::AnswerCard(cm));
+                            return vec![AppAction::RunAnswerCard(action)];
+                        }
+                        cm.error = None;
+                        match key.code {
+                            KeyCode::Left | KeyCode::Right | KeyCode::Tab | KeyCode::Char(' ') => {
+                                cm.confirm_value = !cm.confirm_value;
+                            }
+                            KeyCode::Char('y') | KeyCode::Char('Y') => cm.confirm_value = true,
+                            KeyCode::Char('n') | KeyCode::Char('N') => cm.confirm_value = false,
+                            _ => {}
+                        }
+                    }
+                    DecisionCardKind::Input { max_len, .. } => {
+                        let limit = *max_len;
+                        if ctrl_s || key.code == KeyCode::Enter {
+                            let len = cm.input_text.chars().count();
+                            if let Some(max) = limit
+                                && len > max
+                            {
+                                cm.error =
+                                    Some(format!("input exceeds max_len {max} ({len}/{max})"));
+                            } else {
+                                let action = CardAnswerAction {
+                                    task_id: cm.task_id.clone(),
+                                    card_id: cm.card.id.clone(),
+                                    actor: "solo/orbit-tui".to_string(),
+                                    status: CardStatus::Answered,
+                                    value: Value::String(cm.input_text.clone()),
+                                    note: None,
+                                };
+                                self.modal = Some(ModalState::AnswerCard(cm));
+                                return vec![AppAction::RunAnswerCard(action)];
+                            }
+                        } else {
+                            cm.error = None;
+                            match key.code {
+                                KeyCode::Backspace => {
+                                    cm.input_text.pop();
+                                }
+                                KeyCode::Char(c)
+                                    if !key.modifiers.contains(KeyModifiers::CONTROL) =>
+                                {
+                                    cm.input_text.push(c);
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    DecisionCardKind::Editor { .. } => {
+                        if ctrl_s {
+                            let action = CardAnswerAction {
+                                task_id: cm.task_id.clone(),
+                                card_id: cm.card.id.clone(),
+                                actor: "solo/orbit-tui".to_string(),
+                                status: CardStatus::Answered,
+                                value: Value::String(cm.editor.lines.join("\n")),
+                                note: None,
+                            };
+                            self.modal = Some(ModalState::AnswerCard(cm));
+                            return vec![AppAction::RunAnswerCard(action)];
+                        }
+                        cm.error = None;
+                        cm.editor.handle_key(key);
+                    }
+                }
+                self.modal = Some(ModalState::AnswerCard(cm));
+                Vec::new()
+            }
+            ModalState::ConfirmWake {
+                task_id,
+                roles,
+                mut selected_idx,
+                mut summary,
+            } => {
+                if key.code == KeyCode::Esc {
+                    return Vec::new();
+                }
+                match key.code {
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        selected_idx = selected_idx.saturating_sub(1);
+                    }
+                    KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => {
+                        if !roles.is_empty() {
+                            selected_idx = (selected_idx + 1) % roles.len();
+                        }
+                    }
+                    KeyCode::Backspace => {
+                        summary.pop();
+                    }
+                    KeyCode::Enter => {
+                        let role = roles
+                            .get(selected_idx)
+                            .cloned()
+                            .unwrap_or_else(|| "executor".to_string());
+                        let msg = if summary.trim().is_empty() {
+                            format!("wake {role} from orbit-tui")
+                        } else {
+                            summary.trim().to_string()
+                        };
+                        return vec![AppAction::RunWakeRole(WakeRoleAction {
+                            task_id,
+                            role,
+                            summary: msg,
+                        })];
+                    }
+                    KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        summary.push(c);
+                    }
+                    _ => {}
+                }
+                self.modal = Some(ModalState::ConfirmWake {
+                    task_id,
+                    roles,
+                    selected_idx,
+                    summary,
+                });
+                Vec::new()
+            }
+            ModalState::ConfirmUnbind {
+                task_id,
+                seats,
+                mut selected_idx,
+            } => {
+                if key.code == KeyCode::Esc || key.code == KeyCode::Char('n') {
+                    return Vec::new();
+                }
+                match key.code {
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        selected_idx = selected_idx.saturating_sub(1);
+                    }
+                    KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => {
+                        if !seats.is_empty() {
+                            selected_idx = (selected_idx + 1) % seats.len();
+                        }
+                    }
+                    KeyCode::Enter | KeyCode::Char('y') => {
+                        if let Some(seat) = seats.get(selected_idx) {
+                            return vec![AppAction::RunUnbindSeat(UnbindSeatAction {
+                                task_id,
+                                role: seat.role.clone(),
+                                session_id: seat.session_id.clone(),
+                            })];
+                        }
+                        return Vec::new();
+                    }
+                    _ => {}
+                }
+                self.modal = Some(ModalState::ConfirmUnbind {
+                    task_id,
+                    seats,
+                    selected_idx,
+                });
+                Vec::new()
+            }
+            ModalState::DaemonHealthCheck {
+                stale_pid,
+                always_on_tasks,
+                queued_wakes,
+                deferred_wakes,
+                mut selected_idx,
+            } => {
+                match key.code {
+                    KeyCode::Esc => {
+                        return Vec::new();
+                    }
+                    KeyCode::Char('1')
+                    | KeyCode::Char('s')
+                    | KeyCode::Char('S')
+                    | KeyCode::Char('y')
+                    | KeyCode::Char('Y') => {
+                        return self.apply_daemon_health_choice(0);
+                    }
+                    KeyCode::Char('2') | KeyCode::Char('a') | KeyCode::Char('A') => {
+                        return self.apply_daemon_health_choice(1);
+                    }
+                    KeyCode::Char('3')
+                    | KeyCode::Char('d')
+                    | KeyCode::Char('D')
+                    | KeyCode::Char('n')
+                    | KeyCode::Char('N') => {
+                        return self.apply_daemon_health_choice(2);
+                    }
+                    KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab => {
+                        selected_idx = (selected_idx + 2) % 3;
+                    }
+                    KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => {
+                        selected_idx = (selected_idx + 1) % 3;
+                    }
+                    KeyCode::Enter => {
+                        return self.apply_daemon_health_choice(selected_idx);
+                    }
+                    _ => {}
+                }
+                self.modal = Some(ModalState::DaemonHealthCheck {
+                    stale_pid,
+                    always_on_tasks,
+                    queued_wakes,
+                    deferred_wakes,
+                    selected_idx,
+                });
+                Vec::new()
+            }
+        }
+    }
+}

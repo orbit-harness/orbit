@@ -1,0 +1,412 @@
+use super::files::find_newest_log_file;
+use super::*;
+
+impl AppState {
+    pub fn enter_live_mode(&mut self) {
+        self.active_mode = ViewMode::Live;
+        self.focus = FocusPane::Main;
+        self.clear_search();
+        self.refresh_live_state();
+        self.sync_live_viewport_scroll();
+    }
+
+    pub fn enter_live_mode_for_role(&mut self, role: &str) {
+        self.enter_live_mode();
+        if self.live.roles.iter().any(|r| r.role == role) {
+            self.live.select_role(role);
+        } else {
+            self.live.selected_role = Some(role.to_string());
+            self.live.selected_run_idx = None;
+            self.live.loaded_path = None;
+            self.live.loaded_offset = 0;
+            self.live.events.clear();
+            self.live.blocks.clear();
+            self.live.scroll = 0;
+            self.live.follow = true;
+        }
+        self.live.focus = LiveFocus::Transcript;
+        self.sync_live_viewport_scroll();
+    }
+
+    pub(super) fn live_transcript_content_width(&self, ui: &UiLayout) -> usize {
+        let area = ui.live_transcript_area.unwrap_or(ui.main_area);
+        let inner = pane_inner_rect(area, ui.bordered);
+        (inner.width as usize).saturating_sub(1).max(16)
+    }
+
+    pub(super) fn live_transcript_query(&self) -> Option<&str> {
+        if self.search.pane == Some(SearchPane::Live) && !self.search.query.is_empty() {
+            Some(self.search.query.as_str())
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn live_transcript_line_at_row(&self, ui: &UiLayout, row: u16) -> Option<usize> {
+        let area = ui.live_transcript_area.unwrap_or(ui.main_area);
+        let inner = pane_inner_rect(area, ui.bordered);
+        let search_open = self.search.open && self.search.pane == Some(SearchPane::Live);
+        let body = split_transcript_inner(inner, search_open).body;
+        if row < body.y || row >= body.bottom() {
+            return None;
+        }
+        let content_w = self.live_transcript_content_width(ui);
+        let sym = crate::symbols::SymbolSet::for_ascii(self.ascii);
+        let lines = self.live.build_transcript_lines(
+            &self.theme,
+            &sym,
+            self.ascii,
+            content_w,
+            self.live_transcript_query(),
+        );
+        let total = lines.len();
+        let vp = body.height as usize;
+        let max_scroll = total.saturating_sub(vp);
+        let scroll = if self.live.follow {
+            max_scroll
+        } else {
+            self.live.scroll.min(max_scroll)
+        };
+        let idx = scroll + (row - body.y) as usize;
+        (idx < total).then_some(idx)
+    }
+
+    pub(super) fn toggle_live_tool_key(&mut self, key: &str) {
+        if !self.live.collapsed_tools.remove(key) {
+            self.live.collapsed_tools.insert(key.to_string());
+        }
+        self.sync_live_viewport_scroll();
+    }
+
+    pub(super) fn toggle_live_tool_at_cursor(&mut self) {
+        let ui = compute_layout(
+            self,
+            Rect::new(0, 0, self.terminal_size.0, self.terminal_size.1),
+        );
+        let content_w = self.live_transcript_content_width(&ui);
+        let sym = crate::symbols::SymbolSet::for_ascii(self.ascii);
+        let (lines, tools) = self.live.build_transcript_lines_with_tools(
+            &self.theme,
+            &sym,
+            self.ascii,
+            content_w,
+            self.live_transcript_query(),
+        );
+        if lines.is_empty() {
+            return;
+        }
+        let cur = self.live.transcript_cursor.min(lines.len() - 1);
+        let found = (cur..tools.len())
+            .find_map(|i| tools[i].as_ref().map(|k| (i, k.clone())))
+            .or_else(|| {
+                (0..cur)
+                    .rev()
+                    .find_map(|i| tools[i].as_ref().map(|k| (i, k.clone())))
+            });
+        if let Some((idx, key)) = found {
+            self.live.transcript_cursor = idx;
+            self.toggle_live_tool_key(&key);
+        }
+    }
+
+    pub(super) fn live_pending_perm_card(&self) -> Option<DecisionCard> {
+        let cid = self.live.pending_perm_card_id()?;
+        let v5 = self.selected_v5_task.as_ref()?;
+        v5.cards
+            .iter()
+            .find(|c| c.id == cid && c.status == CardStatus::Pending)
+            .cloned()
+    }
+
+    pub(super) fn submit_live_perm_decision(&mut self, allow: bool) -> Vec<AppAction> {
+        let Some(v5) = self.selected_v5_task.as_ref() else {
+            return Vec::new();
+        };
+        let Some(card) = self.live_pending_perm_card() else {
+            self.set_toast(
+                ToastLevel::Info,
+                "No pending ACP permission card for the selected role",
+            );
+            return Vec::new();
+        };
+        let value = if allow {
+            match &card.kind {
+                DecisionCardKind::Select { options, .. } => options
+                    .iter()
+                    .find(|o| {
+                        let label = o.label.to_ascii_lowercase();
+                        o.id == "allow_once"
+                            || label.contains("allow_once")
+                            || label.contains("allow once")
+                    })
+                    .map(|o| o.id.clone())
+                    .unwrap_or_else(|| "allow_once".to_string()),
+                _ => "allow_once".to_string(),
+            }
+        } else {
+            "cancel".to_string()
+        };
+        let action = CardAnswerAction {
+            task_id: v5.task_id.clone(),
+            card_id: card.id.clone(),
+            actor: "solo/orbit-tui".to_string(),
+            status: CardStatus::Answered,
+            value: Value::String(value),
+            note: Some(if allow {
+                "live quick allow once".to_string()
+            } else {
+                "live quick cancel".to_string()
+            }),
+        };
+        vec![AppAction::RunAnswerCard(action)]
+    }
+
+    pub fn refresh_live_state(&mut self) {
+        let mut task_ids: Vec<String> = self
+            .status
+            .tasks
+            .iter()
+            .filter(|t| {
+                !t.archived_only.unwrap_or(false)
+                    && !matches!(t.state.as_str(), "done" | "cancelled")
+            })
+            .map(|t| t.task.clone())
+            .collect();
+        if let Some(sel) = self.selected_task.as_ref()
+            && !task_ids.iter().any(|t| t == sel)
+        {
+            task_ids.insert(0, sel.clone());
+        }
+        let mut all_sessions = load_all_sessions(&self.root);
+        if all_sessions.is_empty() && !self.selected_task_sessions.is_empty() {
+            all_sessions = self.selected_task_sessions.clone();
+        }
+        self.live.refresh_multi(
+            &self.root,
+            self.selected_task.as_deref(),
+            &task_ids,
+            &all_sessions,
+            &self.live_runtime,
+        );
+    }
+
+    pub(super) fn live_transcript_metrics(&self, ui: &UiLayout) -> (usize, usize) {
+        let inner = ui
+            .live_transcript_area
+            .map(|r| pane_inner_rect(r, ui.bordered))
+            .unwrap_or(ui.main_inner);
+        let search_open = self.search.open && self.search.pane == Some(SearchPane::Live);
+        let body = split_transcript_inner(inner, search_open).body;
+        let vp = body.height as usize;
+        let content_w = (body.width as usize).saturating_sub(1).max(16);
+        let sym = crate::symbols::SymbolSet::for_ascii(self.ascii);
+        let total = self
+            .live
+            .build_transcript_lines(&self.theme, &sym, self.ascii, content_w, None)
+            .len();
+        (total, vp)
+    }
+
+    pub(super) fn sync_live_viewport_scroll(&mut self) {
+        let ui = compute_layout(
+            self,
+            Rect::new(0, 0, self.terminal_size.0, self.terminal_size.1),
+        );
+        let (total, vp) = self.live_transcript_metrics(&ui);
+        let max_scroll = total.saturating_sub(vp);
+        self.live.rendered_lines = total;
+        self.live.viewport_height = vp.max(1);
+        self.live.max_scroll = max_scroll;
+        self.live.transcript_cursor = self.live.transcript_cursor.min(total.saturating_sub(1));
+        if self.live.follow {
+            self.live.scroll = max_scroll;
+        } else {
+            self.live.scroll = self.live.scroll.min(max_scroll);
+        }
+    }
+
+    pub(super) fn scroll_live_transcript_by(&mut self, delta: isize) {
+        let ui = compute_layout(
+            self,
+            Rect::new(0, 0, self.terminal_size.0, self.terminal_size.1),
+        );
+        let (total, vp) = self.live_transcript_metrics(&ui);
+        let max_scroll = total.saturating_sub(vp);
+        self.live.rendered_lines = total;
+        self.live.viewport_height = vp.max(1);
+        self.live.max_scroll = max_scroll;
+        if max_scroll == 0 {
+            self.live.scroll = 0;
+            self.live.follow = true;
+            self.live.new_while_paused = 0;
+            return;
+        }
+        if delta < 0 {
+            self.live.follow = false;
+            self.live.scroll = self.live.scroll.saturating_sub(delta.unsigned_abs());
+        } else {
+            let next = self
+                .live
+                .scroll
+                .saturating_add(delta as usize)
+                .min(max_scroll);
+            self.live.scroll = next;
+            if next >= max_scroll {
+                self.live.follow = true;
+                self.live.new_while_paused = 0;
+            }
+        }
+    }
+
+    pub fn select_task(&mut self, tid: String) {
+        self.selected_task = Some(tid.clone());
+        self.ensure_tab(&tid);
+        self.expanded_tasks.insert(tid.clone());
+        self.expanded_stages.insert(tid);
+        self.active_doc = BoardDocKind::State;
+        self.main_scroll = 0;
+        self.main_h_scroll = 0;
+        self.clear_search();
+        self.reload_active_doc();
+        if self.active_mode == ViewMode::Files {
+            self.ensure_files_loaded();
+        } else if self.active_mode == ViewMode::Diff {
+            self.diff.sync_auto_layout(self.terminal_size.0);
+            let ws = self.active_workspace_dir();
+            self.diff.load_smart(ws);
+        }
+        if self.logs.visible {
+            self.refresh_log_target();
+        }
+    }
+
+    /// Look up cached `TaskStateV5` for any task (selected task first, then multi-task live map).
+    pub fn v5_task(&self, task_id: &str) -> Option<&TaskStateV5> {
+        if let Some(sel) = self
+            .selected_v5_task
+            .as_ref()
+            .filter(|v5| v5.task_id == task_id)
+        {
+            return Some(sel);
+        }
+        self.task_live.get(task_id).and_then(|s| s.v5.as_ref())
+    }
+
+    /// Synchronize live v5 state, bound seats, role activity, and stage badges across **every**
+    /// task in `self.status.tasks` in one shared-I/O pass, keeping Board & Left Rail unified.
+    pub fn sync_all_tasks_live_state(&mut self) -> bool {
+        let prev_cursor_row = self.build_rail_rows().get(self.rail_cursor).cloned();
+        let prev_daemon_running = self.live_runtime.daemon_running;
+        let prev_daemon_pid = self.live_runtime.daemon_pid;
+        let (next_map, mut changed) =
+            crate::board_model::sync_all_tasks_live(&self.root, &mut self.status, &self.task_live);
+        self.task_live = next_map;
+        if let Some(tid) = self.selected_task.as_deref() {
+            if let Some(snap) = self.task_live.get(tid) {
+                self.selected_v5_task = snap.v5.clone();
+                self.selected_task_sessions = snap.sessions.clone();
+                self.live_runtime = snap.runtime.clone();
+            } else {
+                self.selected_v5_task = load_v5_task_detail(&self.root, tid);
+                self.selected_task_sessions = load_task_sessions(&self.root, tid);
+                self.live_runtime = load_live_runtime(
+                    &self.root,
+                    Some(tid),
+                    self.selected_v5_task.as_ref(),
+                    &self.selected_task_sessions,
+                );
+            }
+        } else {
+            self.live_runtime = load_live_runtime(&self.root, None, None, &[]);
+        }
+        if self.live_runtime.daemon_running != prev_daemon_running
+            || self.live_runtime.daemon_pid != prev_daemon_pid
+        {
+            changed = true;
+        }
+        if changed {
+            self.restore_rail_cursor_after_sync(prev_cursor_row.as_ref());
+        }
+        changed
+    }
+
+    pub(super) fn restore_rail_cursor_after_sync(&mut self, prev_row: Option<&RailRow>) {
+        let rows = self.build_rail_rows();
+        if rows.is_empty() {
+            self.rail_cursor = 0;
+            return;
+        }
+        if let Some(prev) = prev_row
+            && !matches!(prev, RailRow::SectionHeader(_) | RailRow::Spacer)
+            && let Some(pos) = rows.iter().position(|r| match (prev, r) {
+                // Follow the same task even if `needs_attention` flipped (NEEDS YOU <-> ACTIVE).
+                (RailRow::Task { task_id: a, .. }, RailRow::Task { task_id: b, .. }) => a == b,
+                _ => r == prev,
+            })
+        {
+            self.rail_cursor = pos;
+            return;
+        }
+        self.sync_rail_cursor_to_selected();
+    }
+
+    pub fn refresh_log_target(&mut self) {
+        let Some(tid) = self.selected_task.as_deref() else {
+            self.logs.path = None;
+            self.logs.lines.clear();
+            self.logs.offset = 0;
+            return;
+        };
+        let runs_dir = self.root.join(format!(".orbit/tasks/{tid}/runs"));
+        let newest = find_newest_log_file(&runs_dir);
+        if newest != self.logs.path {
+            self.logs.path = newest;
+            self.logs.offset = 0;
+            self.logs.lines.clear();
+            self.logs.scroll = 0;
+            self.logs.follow = true;
+        }
+        self.poll_log_append();
+    }
+
+    /// Incrementally read newly appended bytes from `self.logs.path` without re-reading the entire file.
+    pub fn poll_log_append(&mut self) {
+        let Some(ref path) = self.logs.path else {
+            return;
+        };
+        let Ok(meta) = fs::metadata(path) else {
+            return;
+        };
+        let len = meta.len();
+        if len < self.logs.offset {
+            // File truncated or rotated; reset from start.
+            self.logs.offset = 0;
+            self.logs.lines.clear();
+        }
+        if len == self.logs.offset {
+            return;
+        }
+        let Ok(mut file) = File::open(path) else {
+            return;
+        };
+        if file.seek(SeekFrom::Start(self.logs.offset)).is_err() {
+            return;
+        }
+        let mut buf = Vec::new();
+        if file.read_to_end(&mut buf).is_err() {
+            return;
+        }
+        self.logs.offset += buf.len() as u64;
+        let chunk = String::from_utf8_lossy(&buf);
+        for line in chunk.lines() {
+            self.logs.lines.push(line.to_string());
+        }
+        if self.logs.lines.len() > 5000 {
+            let drain = self.logs.lines.len() - 5000;
+            self.logs.lines.drain(0..drain);
+        }
+        if self.logs.follow {
+            self.logs.scroll = self.logs.lines.len().saturating_sub(1);
+        }
+    }
+}

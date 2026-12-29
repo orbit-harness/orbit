@@ -1,0 +1,300 @@
+use super::*;
+
+impl AppState {
+    pub(super) fn apply_daemon_health_choice(&mut self, choice: usize) -> Vec<AppAction> {
+        match choice {
+            0 => self.trigger_start_daemon(),
+            1 => {
+                if let Err(e) = orbit_core::install::save_global_daemon_auto_start(true) {
+                    self.set_toast(
+                        ToastLevel::Warn,
+                        format!("Starting orbitd (could not save preference: {})", e.message),
+                    );
+                }
+                self.trigger_start_daemon()
+            }
+            2 => {
+                match orbit_core::install::save_repo_daemon_prompt(&self.root, "never") {
+                    Ok(_) => self.set_toast(
+                        ToastLevel::Info,
+                        "Won't prompt to start orbitd for this project (click bottom bar anytime)",
+                    ),
+                    Err(e) => self.set_toast(
+                        ToastLevel::Warn,
+                        format!("Could not save project preference: {}", e.message),
+                    ),
+                }
+                Vec::new()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Startup `<1ms` read-only `orbitd` health scan.
+    ///
+    /// - Respects per-project `daemon_prompt` (`"never"` skips; `"always"` or global
+    ///   `daemon_auto_start: true` auto-starts immediately after prior explicit consent).
+    /// - Otherwise opens the 3-option `DaemonHealthCheck` modal whenever `orbitd` is stopped/stale
+    ///   and either the initialized workspace's default mode is `auto-wake` (even at 0 tasks) or
+    ///   there are active `auto-wake` tasks, a stale PID, or pending/deferred wakes.
+    /// - Never auto-starts without explicit prior consent; never nags in `--readonly`, non-v5,
+    ///   healthy-daemon, or pure `manual` workspaces.
+    pub fn check_startup_daemon_health(&mut self) -> Vec<AppAction> {
+        let workspace_initialized =
+            self.root.join("ORBIT.md").exists() || self.root.join(".orbit").is_dir();
+        let legacy_v4_only = !self.v5_active && !self.status.tasks.is_empty();
+        if !workspace_initialized || legacy_v4_only || self.readonly {
+            return Vec::new();
+        }
+        let snap = load_daemon_runtime_snapshot(&self.root);
+        self.live_runtime.daemon_running = snap.daemon_running;
+        self.live_runtime.daemon_pid = snap.daemon_pid;
+        if snap.daemon_running {
+            return Vec::new();
+        }
+        let policy = orbit_core::install::resolve_daemon_startup_policy(&self.root);
+        if policy == orbit_core::install::DaemonStartupPolicy::Never {
+            return Vec::new();
+        }
+
+        let stale_pid = snap.daemon_pid;
+        let queued_wakes: usize = snap.pending_by_task_role.values().sum();
+        let deferred_wakes = snap.deferred_by_ticket.len();
+        let active_tasks = self
+            .status
+            .tasks
+            .iter()
+            .filter(|t| !matches!(t.state.as_str(), "done" | "cancelled" | "archived"))
+            .count();
+        let always_on_tasks = self
+            .status
+            .tasks
+            .iter()
+            .filter(|t| !matches!(t.state.as_str(), "done" | "cancelled" | "archived"))
+            .filter(|t| {
+                self.task_live
+                    .get(&t.task)
+                    .and_then(|s| s.v5.as_ref())
+                    .is_some_and(|v5| v5.execution_mode == ExecutionMode::AlwaysOn)
+            })
+            .count();
+        let default_mode = orbit_core::install::resolve_default_execution_mode(Some(&self.root));
+        let wants_auto_wake =
+            always_on_tasks > 0 || (active_tasks == 0 && default_mode == ExecutionMode::AlwaysOn);
+
+        if !wants_auto_wake && stale_pid.is_none() && queued_wakes == 0 && deferred_wakes == 0 {
+            return Vec::new();
+        }
+
+        if policy == orbit_core::install::DaemonStartupPolicy::Always {
+            return self.trigger_start_daemon();
+        }
+
+        self.modal = Some(ModalState::DaemonHealthCheck {
+            stale_pid,
+            always_on_tasks,
+            queued_wakes,
+            deferred_wakes,
+            selected_idx: 0,
+        });
+        self.dirty = true;
+        Vec::new()
+    }
+
+    pub fn handle_daemon_chip_click(&mut self) -> Vec<AppAction> {
+        if self.live_runtime.daemon_running {
+            let msg = match self.live_runtime.daemon_pid {
+                Some(pid) => format!("orbitd running (pid {pid}) — use Ctrl-P to stop"),
+                None => "orbitd running — use Ctrl-P to stop".to_string(),
+            };
+            self.set_toast(ToastLevel::Info, msg);
+            return Vec::new();
+        }
+        self.trigger_start_daemon()
+    }
+
+    pub fn trigger_start_daemon(&mut self) -> Vec<AppAction> {
+        if self.readonly {
+            self.set_toast(
+                ToastLevel::Warn,
+                "orbit: --readonly mode blocks starting orbitd",
+            );
+            return Vec::new();
+        }
+        self.set_toast(ToastLevel::Info, "Starting orbitd in background...");
+        vec![AppAction::StartDaemon]
+    }
+
+    pub fn trigger_stop_daemon(&mut self) -> Vec<AppAction> {
+        if self.readonly {
+            self.set_toast(
+                ToastLevel::Warn,
+                "orbit: --readonly mode blocks stopping orbitd",
+            );
+            return Vec::new();
+        }
+        self.set_toast(ToastLevel::Info, "Stopping orbitd...");
+        vec![AppAction::StopDaemon]
+    }
+
+    pub fn trigger_toggle_mode(&mut self) -> Vec<AppAction> {
+        if self.readonly {
+            self.set_toast(
+                ToastLevel::Warn,
+                "orbit: --readonly mode blocks toggling execution mode",
+            );
+            return Vec::new();
+        }
+        let Some(v5) = self.selected_v5_task.as_ref() else {
+            self.set_toast(ToastLevel::Info, "Execution mode toggle requires a v5 task");
+            return Vec::new();
+        };
+        let target_mode = match v5.execution_mode {
+            ExecutionMode::Manual => ExecutionMode::AlwaysOn,
+            ExecutionMode::AlwaysOn => ExecutionMode::Manual,
+        };
+        vec![AppAction::RunToggleMode(ToggleModeAction {
+            task_id: v5.task_id.clone(),
+            target_mode,
+        })]
+    }
+
+    pub fn open_confirm_wake_modal(&mut self) {
+        if self.readonly {
+            self.set_toast(
+                ToastLevel::Warn,
+                "orbit: --readonly mode blocks waking role seats",
+            );
+            return;
+        }
+        let Some(v5) = self.selected_v5_task.as_ref() else {
+            self.set_toast(ToastLevel::Info, "Confirm & Wake requires a v5 task");
+            return;
+        };
+        let roles = vec![
+            "executor".to_string(),
+            "planner".to_string(),
+            "reviewer".to_string(),
+            "solo".to_string(),
+        ];
+        let inferred = v5
+            .next
+            .split_whitespace()
+            .next()
+            .and_then(|tok| tok.split('/').next())
+            .map(str::to_ascii_lowercase);
+        let selected_idx = inferred
+            .as_deref()
+            .and_then(|r| roles.iter().position(|x| x == r))
+            .or_else(|| {
+                self.selected_task_sessions
+                    .first()
+                    .and_then(|s| roles.iter().position(|x| x == &s.role))
+            })
+            .unwrap_or(0);
+        self.modal = Some(ModalState::ConfirmWake {
+            task_id: v5.task_id.clone(),
+            roles,
+            selected_idx,
+            summary: format!("wake from orbit-tui on {}", v5.task_id),
+        });
+    }
+
+    pub fn open_confirm_unbind_modal(&mut self) {
+        if self.readonly {
+            self.set_toast(
+                ToastLevel::Warn,
+                "orbit: --readonly mode blocks unbinding role seats",
+            );
+            return;
+        }
+        let Some(v5) = self.selected_v5_task.as_ref() else {
+            self.set_toast(ToastLevel::Info, "Unbind seat requires a v5 task");
+            return;
+        };
+        if self.selected_task_sessions.is_empty() {
+            self.set_toast(ToastLevel::Info, "No bound role seats on this task");
+            return;
+        }
+        self.modal = Some(ModalState::ConfirmUnbind {
+            task_id: v5.task_id.clone(),
+            seats: self.selected_task_sessions.clone(),
+            selected_idx: 0,
+        });
+    }
+
+    pub(super) fn execute_palette_item(&mut self, id: &str) -> Vec<AppAction> {
+        if let Some(tid) = id.strip_prefix("task:") {
+            self.select_task(tid.to_string());
+            return Vec::new();
+        }
+        match id {
+            "act:mode" => self.trigger_toggle_mode(),
+            "act:wake" => {
+                self.open_confirm_wake_modal();
+                Vec::new()
+            }
+            "act:unbind" => {
+                self.open_confirm_unbind_modal();
+                Vec::new()
+            }
+            "act:daemon_start" => self.trigger_start_daemon(),
+            "act:daemon_stop" => self.trigger_stop_daemon(),
+            "act:tab_board" => {
+                self.switch_view_mode(ViewMode::Board);
+                Vec::new()
+            }
+            "act:tab_live" => {
+                self.switch_view_mode(ViewMode::Live);
+                Vec::new()
+            }
+            "act:tab_files" => {
+                self.switch_view_mode(ViewMode::Files);
+                Vec::new()
+            }
+            "act:tab_diff" => {
+                self.switch_view_mode(ViewMode::Diff);
+                Vec::new()
+            }
+            "act:theme" => {
+                self.cycle_theme();
+                Vec::new()
+            }
+            "act:handoff" => {
+                self.open_handoff_modal();
+                Vec::new()
+            }
+            "act:decide" => {
+                self.open_decide_modal();
+                Vec::new()
+            }
+            "act:state" => {
+                self.open_set_state_modal();
+                Vec::new()
+            }
+            "act:answer_card" => {
+                self.open_answer_card_modal();
+                Vec::new()
+            }
+            "act:copy" => self.trigger_copy_pickup(),
+            "act:logs" => {
+                self.logs.visible = !self.logs.visible;
+                if self.logs.visible {
+                    self.refresh_log_target();
+                }
+                Vec::new()
+            }
+            "act:editor" => self.trigger_open_editor(),
+            "act:refresh" => vec![AppAction::FetchStatus],
+            "act:help" => {
+                self.modal = Some(ModalState::Help { scroll: 0 });
+                Vec::new()
+            }
+            "act:quit" => {
+                self.should_quit = true;
+                vec![AppAction::Quit]
+            }
+            _ => Vec::new(),
+        }
+    }
+}
