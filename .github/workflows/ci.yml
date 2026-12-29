@@ -66,7 +66,6 @@ jobs:
           cargo clippy -p orbit-cli --no-default-features -- -D warnings
           cargo clippy -p orbit-cli --no-default-features --features tui -- -D warnings
           cargo clippy -p orbit-cli --no-default-features --features daemon -- -D warnings
-          cargo clippy -p orbit-cli --no-default-features --features index -- -D warnings
       - name: Lint with clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Run Rust workspace tests

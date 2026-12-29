@@ -117,7 +117,7 @@ Use this if the `orbit` binary is already missing or broken:
 | `~/.local/bin/orbit` | Removed | Removed | Preserved | Preserved |
 | Orbit-owned global skills (`~/.agents/skills/`, `~/.pi/agent/skills/`, `~/.claude/skills/`) | Removed | Removed | Preserved | Preserved |
 | Non-Orbit user skills & custom `AGENTS.md` rules | **Preserved** | **Preserved** | **Preserved** | **Preserved** |
-| `~/.cache/orbit/` (disposable SQLite index) | Removed | Removed | Preserved | Preserved |
+| `~/.cache/orbit/` (legacy cache dir from the removed SQLite index) | Removed | Removed | Preserved | Preserved |
 | `~/.config/orbit/{settings,repos}.json` | **Preserved** | Removed | Preserved (cleans repo entry) | Preserved (cleans repo entry) |
 | Repo `.orbit/WORKFLOW.md`, `.orbit/settings.json`, Orbit router markers | **Preserved** | **Preserved** | Removed | Removed |
 | Repo `.orbit/tasks/` & `ORBIT.md` | **Preserved** | **Preserved** | **Preserved** | Removed |

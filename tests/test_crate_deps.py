@@ -102,6 +102,23 @@ class CrateDependencyGuardTest(unittest.TestCase):
                     f"expected forbidden dependency {crate_name} -> {bad_dep} to fail",
                 )
 
+    def test_rejects_removed_sqlite_dependencies(self) -> None:
+        base = _synthetic_metadata()
+        self.assertEqual(CHECK_CRATE_DEPS.check_metadata(base), [])
+        for forbidden in ("rusqlite", "orbit-index"):
+            for kind in (None, "dev", "build"):
+                with self.subTest(dep=forbidden, kind=kind):
+                    mutated = copy.deepcopy(base)
+                    pkg = next(
+                        p for p in mutated["packages"] if p["name"] == "orbit-cli"
+                    )
+                    pkg["dependencies"].append({"name": forbidden, "kind": kind})
+                    errors = CHECK_CRATE_DEPS.check_metadata(mutated)
+                    self.assertTrue(
+                        errors,
+                        f"expected forbidden dependency orbit-cli -> {forbidden} ({kind}) to fail",
+                    )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,7 +1,7 @@
 //! Unified v5 data model, dependency DAG, Hot-Cold Markdown projector, and
 //! lossless v4 -> v5 migration engine.
 //!
-//! Remains 100% synchronous and pure-Rust (zero `tokio`, zero `rusqlite`, zero C deps).
+//! Remains 100% synchronous and pure-Rust (zero `tokio`, zero C deps).
 
 pub mod acp_catalog;
 pub mod acp_events;

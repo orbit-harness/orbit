@@ -253,7 +253,10 @@ fn scenario_01_install_global_dry_run_guided_and_non_interactive() {
     assert_eq!(report["skills"], json!(["bind-task"]));
     assert_eq!(report["enable_tui_popup"], true);
     assert_eq!(report["enable_global_router"], true);
-    assert_eq!(report["enable_local_index"], true);
+    assert!(
+        report.get("enable_local_index").is_none(),
+        "install report must no longer expose enable_local_index: {report}"
+    );
     let snippet = report["tmux_popup_snippet"]
         .as_str()
         .expect("tmux popup snippet reported");
@@ -332,7 +335,10 @@ fn scenario_01_install_global_dry_run_guided_and_non_interactive() {
     assert_eq!(report["skills"], json!(["bind-task", "fork-task"]));
     assert_eq!(report["enable_tui_popup"], true);
     assert_eq!(report["enable_global_router"], true);
-    assert_eq!(report["enable_local_index"], true);
+    assert!(
+        report.get("enable_local_index").is_none(),
+        "install report must no longer expose enable_local_index: {report}"
+    );
     let tmux_snippet = report["tmux_popup_snippet"].as_str().expect("tmux snippet");
     assert!(tmux_snippet.contains("display-popup"));
 
@@ -406,7 +412,10 @@ fn scenario_01_install_global_dry_run_guided_and_non_interactive() {
     assert_eq!(settings["skills"], json!(["bind-task", "fork-task"]));
     assert_eq!(settings["enable_tui_popup"], true);
     assert_eq!(settings["enable_global_router"], true);
-    assert_eq!(settings["enable_local_index"], true);
+    assert!(
+        settings.get("enable_local_index").is_none(),
+        "settings.json must no longer persist enable_local_index: {settings}"
+    );
     assert!(
         settings["updated_at"]
             .as_str()
@@ -453,7 +462,7 @@ fn scenario_01_install_global_dry_run_guided_and_non_interactive() {
         &guided,
         &guided.home,
         &["install", "--global", "--interactive", "--format", "json"],
-        "pi,codex\nbind-task,learn-from-target\ny\ny\nn\n",
+        "pi,codex\nbind-task,learn-from-target\ny\ny\n",
     );
     assert_exit(&guided_output, 0);
     let guided_err = String::from_utf8_lossy(&guided_output.stderr);
@@ -462,7 +471,10 @@ fn scenario_01_install_global_dry_run_guided_and_non_interactive() {
     assert!(guided_err.contains("Available skills"));
     assert!(guided_err.contains("tmux popup"));
     assert!(guided_err.contains("global router"));
-    assert!(guided_err.contains("SQLite search index"));
+    assert!(
+        !guided_err.contains("SQLite search index"),
+        "text guided install must no longer ask about the removed SQLite index: {guided_err}"
+    );
     let guided_report = stdout_json(&guided_output);
     assert_eq!(guided_report["dry_run"], false);
     assert_eq!(guided_report["harnesses"], json!(["pi", "codex"]));
@@ -472,7 +484,10 @@ fn scenario_01_install_global_dry_run_guided_and_non_interactive() {
     );
     assert_eq!(guided_report["enable_tui_popup"], true);
     assert_eq!(guided_report["enable_global_router"], true);
-    assert_eq!(guided_report["enable_local_index"], false);
+    assert!(
+        guided_report.get("enable_local_index").is_none(),
+        "guided install report must not expose enable_local_index: {guided_report}"
+    );
     assert!(guided.home.join(".local/bin/orbit").is_file());
     for root in [".agents/skills", ".pi/agent/skills"] {
         let skill_root = guided.home.join(root);
@@ -492,7 +507,10 @@ fn scenario_01_install_global_dry_run_guided_and_non_interactive() {
     );
     assert_eq!(guided_settings["enable_tui_popup"], true);
     assert_eq!(guided_settings["enable_global_router"], true);
-    assert_eq!(guided_settings["enable_local_index"], false);
+    assert!(
+        guided_settings.get("enable_local_index").is_none(),
+        "guided settings.json must not persist enable_local_index: {guided_settings}"
+    );
     assert_eq!(
         read_json(&guided.config_dir.join("repos.json"))["repos"],
         json!([])
@@ -1351,7 +1369,10 @@ fn scenario_05_update_dry_run_apply_changelog_delta_and_tampered_checksum_fail_c
     assert_eq!(settings_after["skills"], json!(["bind-task", "fork-task"]));
     assert_eq!(settings_after["enable_tui_popup"], true);
     assert_eq!(settings_after["enable_global_router"], true);
-    assert_eq!(settings_after["enable_local_index"], true);
+    assert!(
+        settings_after.get("enable_local_index").is_none(),
+        "update must not re-persist enable_local_index: {settings_after}"
+    );
     assert!(
         area.config_dir.join("tmux-popup.conf").is_file(),
         "update refreshes/preserves tmux popup snippet"
@@ -1766,4 +1787,76 @@ fn scenario_08_update_delegates_skill_refresh_to_newly_installed_binary_and_supp
         invoked_args.contains("install --global --refresh --format json"),
         "expected new binary to receive install --global --refresh --format json, got: {invoked_args}"
     );
+}
+
+#[test]
+fn scenario_09_no_local_index_flag_deprecation_and_legacy_settings_compat() {
+    let area = TempArea::new("no_local_index");
+    let out = orbit_in(
+        &area,
+        &area.home,
+        &[
+            "install",
+            "--global",
+            "--yes",
+            "--no-local-index",
+            "--format",
+            "json",
+        ],
+    );
+    assert_exit(&out, 0);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("`--no-local-index` is deprecated"),
+        "expected --no-local-index deprecation notice on stderr: {stderr}"
+    );
+    let report = stdout_json(&out);
+    assert!(report.get("enable_local_index").is_none());
+
+    // Legacy settings.json containing `enable_local_index` must still load and be
+    // canonicalized without the removed key on the next save.
+    let legacy = TempArea::new("legacy_local_index");
+    fs::create_dir_all(&legacy.config_dir).expect("create legacy config dir");
+    write_json(
+        &legacy.config_dir.join("settings.json"),
+        &json!({
+            "schema_version": 1,
+            "orbit_version": "0.3.6",
+            "harnesses": ["pi"],
+            "skills": ["bind-task"],
+            "enable_tui_popup": false,
+            "enable_global_router": false,
+            "enable_local_index": true,
+            "updated_at": "2026-12-26 00:00"
+        }),
+    );
+    let reloaded = orbit_in(
+        &legacy,
+        &legacy.home,
+        &[
+            "install",
+            "--global",
+            "--yes",
+            "--refresh",
+            "--harnesses",
+            "pi",
+            "--skills",
+            "bind-task",
+            "--format",
+            "json",
+        ],
+    );
+    assert_exit(&reloaded, 0);
+    let reloaded_report = stdout_json(&reloaded);
+    assert!(
+        reloaded_report.get("enable_local_index").is_none(),
+        "refresh must not expose enable_local_index: {reloaded_report}"
+    );
+    let saved = read_json(&legacy.config_dir.join("settings.json"));
+    assert!(
+        saved.get("enable_local_index").is_none(),
+        "next save must omit enable_local_index: {saved}"
+    );
+    assert_eq!(saved["harnesses"], json!(["pi"]));
+    assert_eq!(saved["skills"], json!(["bind-task"]));
 }

@@ -40,7 +40,7 @@ Orbit 以单一 Rust 二进制（`orbit`）交付，内置 CLI、原生 4 标签
     # 通过 cargo-binstall 安装预编译包：
     cargo binstall orbit-cli
 
-    # 极简无头 CLI 编译（不含 TUI 与 SQLite 索引）：
+    # 极简无头 CLI 编译（不含 TUI 与唤醒守护进程）：
     cargo install --path crates/orbit-cli --no-default-features
     ```
 

@@ -1,5 +1,6 @@
 mod format;
 mod power;
+mod search;
 mod v5_detect;
 
 use std::fs;
@@ -313,12 +314,12 @@ enum Commands {
         #[command(subcommand)]
         action: TransportCommands,
     },
-    /// Manage the disposable local-SSD SQLite query cache (`~/.cache/orbit/index.sqlite`)
+    /// Deprecated transitional commands (SQLite cache removed; `orbit search` scans `.orbit/` directly)
     Index {
         #[command(subcommand)]
         action: IndexCommands,
     },
-    /// Search indexed tasks, slices, and events (shortcut for `orbit index search`)
+    /// Search tasks, slices, and events by scanning `.orbit/` directly
     Search {
         query: String,
         #[arg(long, default_value_t = 25)]
@@ -511,7 +512,7 @@ enum Commands {
         /// Write optional tmux display-popup helper snippet (`~/.config/orbit/tmux-popup.conf`)
         #[arg(long)]
         tui_popup: bool,
-        /// Disable disposable local SQLite search index in global settings
+        /// Deprecated transitional flag (SQLite search index was removed; prints a warning)
         #[arg(long)]
         no_local_index: bool,
         /// Preferred UI & guided-setup language: en | zh
@@ -768,9 +769,9 @@ enum WorktreeCommands {
 
 #[derive(Debug, Subcommand)]
 enum IndexCommands {
-    /// Rebuild local SQLite cache from read-only JsonlDir SSOT
+    /// Deprecated: report that the SQLite cache was removed and search is direct-scan
     Rebuild,
-    /// Search indexed tasks, slices, and events
+    /// Deprecated alias for `orbit search` (direct scan)
     Search {
         query: String,
         #[arg(long, default_value_t = 25)]
@@ -778,7 +779,7 @@ enum IndexCommands {
         #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
         format: OutputFormat,
     },
-    /// Show local SQLite cache status
+    /// Deprecated: report that the SQLite cache was removed and search is direct-scan
     Status {
         #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
         format: OutputFormat,
@@ -1305,8 +1306,8 @@ fn print_install_text_report(report: &InstallGlobalReport) {
             report.default_execution_mode.display_str()
         );
         println!(
-            "  已启模块：tui_popup={} · global_router={} · local_index={}",
-            report.enable_tui_popup, report.enable_global_router, report.enable_local_index
+            "  已启模块：tui_popup={} · global_router={}",
+            report.enable_tui_popup, report.enable_global_router
         );
         if let Some(snippet) = &report.tmux_popup_snippet {
             println!("  tmux 配置：{snippet}");
@@ -1371,8 +1372,8 @@ fn print_install_text_report(report: &InstallGlobalReport) {
         );
         println!("  Skills:    {}", report.skills.join(", "));
         println!(
-            "  Modules:   tui_popup={} · global_router={} · local_index={}",
-            report.enable_tui_popup, report.enable_global_router, report.enable_local_index
+            "  Modules:   tui_popup={} · global_router={}",
+            report.enable_tui_popup, report.enable_global_router
         );
         if let Some(snippet) = &report.tmux_popup_snippet {
             println!("  tmux snippet: {snippet}");
@@ -2677,6 +2678,7 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
         Commands::Transport { action } => handle_transport_command(cli.root.as_deref(), action),
         Commands::Index { action } => {
             let root = resolve_root(cli.root.as_deref(), None)?;
+            eprintln!("{}", crate::search::INDEX_DEPRECATION_NOTICE);
             handle_index_command(&root, action)?;
             Ok(0)
         }
@@ -3395,6 +3397,9 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                     "pass `--global` for global install (or run `orbit init` for per-repo setup)",
                 ));
             }
+            if no_local_index {
+                eprintln!("{}", crate::search::NO_LOCAL_INDEX_DEPRECATION_NOTICE);
+            }
             let paths = OrbitGlobalPaths::resolve(bin_dir.as_deref());
             let existing_settings = load_global_settings();
             let detected_harnesses = detect_harnesses(&paths.home_dir);
@@ -3430,14 +3435,6 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                     .unwrap_or(tui_popup)
             } else {
                 tui_popup
-            };
-            let mut chosen_local_index = if refresh && !no_local_index {
-                existing_settings
-                    .as_ref()
-                    .map(|ex| ex.enable_local_index)
-                    .unwrap_or(!no_local_index)
-            } else {
-                !no_local_index
             };
             #[cfg_attr(not(feature = "tui"), allow(unused_mut))]
             let mut chosen_save_acp_harnesses = false;
@@ -3495,7 +3492,6 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                             skills: migrate_saved_skills(&ex.skills),
                             enable_tui_popup: ex.enable_tui_popup,
                             enable_global_router: ex.enable_global_router,
-                            enable_local_index: ex.enable_local_index,
                             default_transport: existing_default_transport.clone(),
                         }
                     });
@@ -3504,7 +3500,6 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                             detected_harnesses: detected_harnesses.clone(),
                             default_harnesses: chosen_harnesses.clone(),
                             default_tui_popup: chosen_tui_popup,
-                            default_local_index: chosen_local_index,
                             default_transport: chosen_transport
                                 .clone()
                                 .unwrap_or(existing_default_transport),
@@ -3518,7 +3513,6 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                     chosen_skills = outcome.skills;
                     chosen_tui_popup = outcome.enable_tui_popup;
                     chosen_global_router = outcome.enable_global_router;
-                    chosen_local_index = outcome.enable_local_index;
                     chosen_save_acp_harnesses = outcome.save_acp_harnesses;
                     chosen_transport = Some(outcome.default_transport);
                     effective_dry_run = effective_dry_run || outcome.dry_run;
@@ -3528,13 +3522,11 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                         &chosen_skills,
                         chosen_tui_popup,
                         chosen_global_router,
-                        chosen_local_index,
                     )?;
                     chosen_harnesses = guided.harnesses;
                     chosen_skills = guided.skills;
                     chosen_tui_popup = guided.enable_tui_popup;
                     chosen_global_router = guided.enable_global_router;
-                    chosen_local_index = guided.enable_local_index;
                 }
                 #[cfg(not(feature = "tui"))]
                 {
@@ -3544,13 +3536,11 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                         &chosen_skills,
                         chosen_tui_popup,
                         chosen_global_router,
-                        chosen_local_index,
                     )?;
                     chosen_harnesses = guided.harnesses;
                     chosen_skills = guided.skills;
                     chosen_tui_popup = guided.enable_tui_popup;
                     chosen_global_router = guided.enable_global_router;
-                    chosen_local_index = guided.enable_local_index;
                 }
             }
 
@@ -3578,7 +3568,6 @@ fn run(cli: Cli) -> Result<i32, OrbitError> {
                 skills: chosen_skills,
                 enable_tui_popup: chosen_tui_popup,
                 enable_global_router: chosen_global_router,
-                enable_local_index: chosen_local_index,
                 save_acp_harnesses: chosen_save_acp_harnesses,
                 language: chosen_lang,
                 default_transport: chosen_transport,
@@ -3962,7 +3951,6 @@ struct GuidedInstallSelection {
     skills: Vec<String>,
     enable_tui_popup: bool,
     enable_global_router: bool,
-    enable_local_index: bool,
 }
 
 fn prompt_line(reader: &mut dyn BufRead, prompt: &str) -> Result<String, OrbitError> {
@@ -3994,7 +3982,6 @@ fn prompt_guided_install(
     default_skills: &[String],
     default_tui_popup: bool,
     default_global_router: bool,
-    default_local_index: bool,
 ) -> Result<GuidedInstallSelection, OrbitError> {
     let stdin = io::stdin();
     let mut reader = io::BufReader::new(stdin.lock());
@@ -4039,18 +4026,11 @@ fn prompt_guided_install(
         "4) Install ~28-word conditional global router (active only when ORBIT.md exists)?",
         default_global_router,
     )?;
-    let enable_local_index = prompt_yes_no(
-        &mut reader,
-        "5) Enable disposable local SQLite search index (~/.cache/orbit/index.sqlite)?",
-        default_local_index,
-    )?;
-
     Ok(GuidedInstallSelection {
         harnesses,
         skills,
         enable_tui_popup,
         enable_global_router,
-        enable_local_index,
     })
 }
 
@@ -5761,21 +5741,14 @@ fn handle_tui_command(
     ))
 }
 
-#[cfg(feature = "index")]
 fn handle_index_command(root: &std::path::Path, action: IndexCommands) -> Result<(), OrbitError> {
-    let mut index = orbit_index::LocalIndex::open(None)?;
     match action {
-        IndexCommands::Rebuild => {
-            let report = index.rebuild_repo(root)?;
-            print_json(&report)?;
-        }
         IndexCommands::Search {
             query,
             limit,
             format,
         } => {
-            index.ensure_indexed(root)?;
-            let hits = index.search(root, &query, limit)?;
+            let hits = crate::search::direct_search(root, &query, limit)?;
             match format {
                 OutputFormat::Json => print_json(&hits)?,
                 OutputFormat::Text => {
@@ -5785,32 +5758,29 @@ fn handle_index_command(root: &std::path::Path, action: IndexCommands) -> Result
                 }
             }
         }
+        IndexCommands::Rebuild => {
+            let report = crate::search::compat_report(root)?;
+            print_json(&report)?;
+        }
         IndexCommands::Status { format } => {
-            let status = index.status(root)?;
+            let report = crate::search::compat_report(root)?;
             match format {
-                OutputFormat::Json => print_json(&status)?,
+                OutputFormat::Json => print_json(&report)?,
                 OutputFormat::Text => {
                     println!(
-                        "Index: {} (tasks={}, slices={}, events={}, claims={}, bytes={})",
-                        status.db_path,
-                        status.tasks_indexed,
-                        status.slices_indexed,
-                        status.events_indexed,
-                        status.claims_indexed,
-                        status.db_bytes
+                        "Index: SQLite cache removed; `orbit search` now scans .orbit/ directly (mode={}, tasks={}, slices={}, events={}, legacy_db={}, exists={})",
+                        report.mode,
+                        report.tasks_scanned,
+                        report.slices_scanned,
+                        report.events_scanned,
+                        report.legacy_db_path,
+                        report.legacy_db_exists
                     );
                 }
             }
         }
     }
     Ok(())
-}
-
-#[cfg(not(feature = "index"))]
-fn handle_index_command(_root: &std::path::Path, _action: IndexCommands) -> Result<(), OrbitError> {
-    Err(OrbitError::invalid(
-        "orbit-cli was compiled without the `index` feature; rebuild with `--features index`",
-    ))
 }
 
 fn handle_watch_command(

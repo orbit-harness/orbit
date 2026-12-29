@@ -41,7 +41,7 @@ All official channels verify `SHA256SUMS` before replacing the binary.
     # Prebuilt binary via cargo-binstall:
     cargo binstall orbit-cli
 
-    # Minimal headless CLI-only build (no TUI or SQLite index):
+    # Minimal headless CLI-only build (no TUI or wake daemon):
     cargo install --path crates/orbit-cli --no-default-features
     ```
 

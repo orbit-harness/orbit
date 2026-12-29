@@ -64,7 +64,6 @@ Override the directory location with `ORBIT_CONFIG_DIR` (or `ORBIT_HOME` to relo
   ],
   "enable_tui_popup": false,
   "enable_global_router": true,
-  "enable_local_index": true,
   "updated_at": "2026-12-25 22:00"
 }
 ```
@@ -77,6 +76,7 @@ Override the directory location with `ORBIT_CONFIG_DIR` (or `ORBIT_HOME` to relo
 - **`transport`**: Wake transport configuration (`default`, `fallback_order`, and per-backend `backends.<name>.{enabled, bin, socket}`). Configure at install time (`orbit install --global --transport <backend>`) or anytime via `orbit transport use <backend>`, `orbit transport config --fallback ... --bin ...`, and inspect selection reasoning with `orbit transport doctor`. Interactive Terminal seats (`native_termd`, `herdr_pane`, `rex_block`, `tmux_pane`) support live same-session watching via `orbit watch`; Headless ACP seats (`acp`) run over stdio JSON-RPC and are monitored in `orbit tui` `Live`.
 - **`live_history_lines` / `live_show_thoughts`**: Memory cap (range `50..=10000`, default `500`) and `[THOUGHT]` visibility for `orbit tui` Tab `2` (`Live`) and `orbit acp logs`.
 - **`enable_global_router`**: Installs a ~28-word conditional global router that activates **only** when `ORBIT.md` exists in the current workspace.
+- **Legacy `enable_local_index`**: Removed together with the SQLite query cache. Older `settings.json` files that still contain it load cleanly (the key is ignored) and the next save omits it.
 
 ---
 
@@ -97,6 +97,6 @@ All `.orbit/` files are excluded from Git by default (`.gitignore` / `.git/info/
 
 ---
 
-## Disposable local cache (`~/.cache/orbit/`)
+## Local cache (`~/.cache/orbit/`)
 
-- **`~/.cache/orbit/index.sqlite`**: Local-SSD SQLite search index powering `orbit search` (`orbit index rebuild` recreates it anytime from `.orbit/`; safe to delete).
+- **`~/.cache/orbit/index.sqlite`**: Legacy file from the removed SQLite search index. `orbit search` now scans `.orbit/` directly and never reads or writes this file; any leftover `~/.cache/orbit/index.sqlite` is safe to delete.

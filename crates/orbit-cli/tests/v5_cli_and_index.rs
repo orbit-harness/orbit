@@ -1217,7 +1217,14 @@ fn scenario_06_doctor_clean_then_torn_tail_and_stale_claim_readonly() {
     assert!(clean["broken_links"].as_array().unwrap().is_empty());
     assert!(clean["issues"].as_array().unwrap().is_empty());
     assert!(clean["warnings"].as_array().unwrap().is_empty());
-    assert_eq!(clean["index_cache_exists"], false);
+    assert!(
+        clean.get("index_cache_exists").is_none(),
+        "doctor report must no longer expose index_cache_exists: {clean}"
+    );
+    assert!(
+        clean.get("index_cache_path").is_none(),
+        "doctor report must no longer expose index_cache_path: {clean}"
+    );
 
     let events_path = root.join(".orbit/tasks/doc_task/events.jsonl");
     let mut torn = fs::read(&events_path).unwrap();
@@ -1354,8 +1361,8 @@ fn scenario_06b_doctor_checks_readme_and_plan_path_links() {
 }
 
 #[test]
-fn scenario_07_index_rebuild_search_and_corruption_recovery() {
-    let area = &TempArea::new("index");
+fn scenario_07_direct_search_schema_ordering_and_deprecation() {
+    let area = &TempArea::new("search");
     let root = area.root();
     success_json(&orbit_root(
         area,
@@ -1396,80 +1403,171 @@ fn scenario_07_index_rebuild_search_and_corruption_recovery() {
             "OAuth decision token",
         ],
     ));
+    // Closed/done tasks must still be searchable (direct scan uses list_tasks(true)).
+    success_json(&orbit_root(
+        area,
+        &[
+            "init-task",
+            "--task",
+            "zeta_closed",
+            "--goal",
+            "Zeta OAuth closed task",
+            "--by",
+            "planner/p1",
+        ],
+    ));
+    success_json(&orbit_root(
+        area,
+        &[
+            "set-state",
+            "--task",
+            "zeta_closed",
+            "--by",
+            "planner/p1",
+            "--state",
+            "done",
+        ],
+    ));
 
-    let db_path = area.cache().join("index.sqlite");
-    let rebuilt = success_json(&orbit_root(area, &["index", "rebuild"]));
+    let search_out = orbit_root(area, &["search", "oauth", "--format", "json"]);
+    assert_exit(&search_out, 0);
+    let search_err = String::from_utf8_lossy(&search_out.stderr);
+    assert!(
+        !search_err.contains("deprecated"),
+        "plain `orbit search` must not print deprecation notices: {search_err}"
+    );
+    let hits = stdout_json(&search_out);
+    let arr = hits.as_array().expect("search hits");
+
+    // Exact JSON schema: five string fields, nothing more, nothing less.
+    for hit in arr {
+        let obj = hit.as_object().expect("hit object");
+        let mut keys: Vec<&str> = obj.keys().map(String::as_str).collect();
+        keys.sort();
+        assert_eq!(keys, ["item_id", "kind", "snippet", "task_id", "ts"]);
+        for key in keys {
+            assert!(obj[key].is_string(), "field {key} must be a string: {hit}");
+        }
+        assert!(!obj["ts"].as_str().unwrap_or_default().is_empty());
+    }
+
+    // Ordering: all tasks (task_id ASC), then slices, then events.
+    let kind_rank = |keyword: &str| match keyword {
+        "task" => 0,
+        "slice" => 1,
+        "event" => 2,
+        other => panic!("unexpected hit kind {other}"),
+    };
+    let ranks: Vec<u8> = arr
+        .iter()
+        .map(|h| kind_rank(h["kind"].as_str().unwrap()))
+        .collect();
+    let mut sorted_ranks = ranks.clone();
+    sorted_ranks.sort_unstable();
+    assert_eq!(ranks, sorted_ranks, "hits must be ordered task→slice→event");
+
+    let task_hits: Vec<&Value> = arr.iter().filter(|h| h["kind"] == "task").collect();
+    let task_ids: Vec<&str> = task_hits
+        .iter()
+        .map(|h| h["task_id"].as_str().unwrap())
+        .collect();
     assert_eq!(
-        rebuilt["db_path"].as_str(),
-        Some(db_path.to_string_lossy().as_ref())
+        task_ids,
+        ["auth_fix", "zeta_closed"],
+        "task hits must include active + closed tasks sorted by task_id ASC"
+    );
+    assert_eq!(task_hits[0]["item_id"], "auth_fix");
+    assert!(
+        task_hits[0]["snippet"]
+            .as_str()
+            .unwrap()
+            .starts_with("Implement OAuth state token (next: ")
+    );
+
+    assert!(
+        arr.iter().any(|h| h["kind"] == "slice"
+            && h["task_id"] == "auth_fix"
+            && h["item_id"] == "oauth_slice"
+            && h["snippet"] == "OAuth State"),
+        "slice hit must preserve schema/snippet: {hits}"
+    );
+    let decision_hit = arr
+        .iter()
+        .find(|h| h["kind"] == "event" && h["snippet"] == "planner/p1: OAuth decision token")
+        .unwrap_or_else(|| panic!("missing event hit for decision payload msg: {hits}"));
+    assert_eq!(decision_hit["task_id"], "auth_fix");
+    assert!(
+        decision_hit["item_id"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("ev_")
+    );
+
+    // limit clamps to a positive cap and truncates predictably.
+    let limited = success_json(&orbit_root(
+        area,
+        &["search", "oauth", "--limit", "1", "--format", "json"],
+    ));
+    assert_eq!(limited.as_array().unwrap().len(), 1);
+    assert_eq!(limited[0]["kind"], "task");
+    assert_eq!(limited[0]["task_id"], "auth_fix");
+
+    // Empty/whitespace-only query is rejected.
+    let empty = orbit_root(area, &["search", "   ", "--format", "json"]);
+    assert!(!empty.status.success(), "empty query must fail");
+    let empty_err = String::from_utf8_lossy(&empty.stderr);
+    assert!(
+        empty_err.contains("search query cannot be empty"),
+        "unexpected empty-query stderr: {empty_err}"
+    );
+
+    // Deprecated `orbit index search`: stderr notice must never corrupt stdout JSON.
+    let legacy = orbit_root(area, &["index", "search", "oauth", "--format", "json"]);
+    assert_exit(&legacy, 0);
+    let legacy_err = String::from_utf8_lossy(&legacy.stderr);
+    assert!(
+        legacy_err.contains("`orbit index` is deprecated"),
+        "expected deprecation notice on stderr: {legacy_err}"
     );
     assert_eq!(
-        rebuilt["repo_root"].as_str(),
-        Some(root.to_string_lossy().as_ref())
+        stdout_json(&legacy),
+        hits,
+        "`orbit index search` stdout JSON must match `orbit search` exactly"
     );
-    assert_eq!(rebuilt["tasks_indexed"], 1);
-    assert_eq!(rebuilt["slices_indexed"], 1);
-    assert!(rebuilt["events_indexed"].as_u64().unwrap_or(0) >= 3);
-    assert_eq!(rebuilt["claims_indexed"], 0);
-    assert_eq!(rebuilt["recovered_from_corruption"], false);
-    assert!(db_path.is_file());
+
+    // Deprecated `orbit index status` / `rebuild`: structured report + stderr notice.
+    let status = orbit_root(area, &["index", "status", "--format", "json"]);
+    assert_exit(&status, 0);
+    assert!(String::from_utf8_lossy(&status.stderr).contains("deprecated"));
+    let status_json = stdout_json(&status);
+    assert_eq!(status_json["deprecated"], true);
+    assert_eq!(status_json["index"], "removed");
+    assert_eq!(status_json["mode"], "direct_scan");
+    assert_eq!(status_json["tasks_scanned"], 2);
+    assert_eq!(status_json["slices_scanned"], 1);
+    assert!(status_json["events_scanned"].as_u64().unwrap_or(0) >= 4);
+    assert!(status_json["legacy_db_path"].as_str().is_some());
+
+    let status_text = orbit_root(area, &["index", "status", "--format", "text"]);
+    assert_exit(&status_text, 0);
+    assert!(String::from_utf8_lossy(&status_text.stderr).contains("deprecated"));
+    let status_text_out = String::from_utf8_lossy(&status_text.stdout);
+    assert!(
+        status_text_out.contains("SQLite cache removed")
+            && status_text_out.contains("scans .orbit/ directly"),
+        "unexpected text status output: {status_text_out}"
+    );
+
+    let rebuild = orbit_root(area, &["index", "rebuild"]);
+    assert_exit(&rebuild, 0);
+    assert!(String::from_utf8_lossy(&rebuild.stderr).contains("deprecated"));
+    let rebuild_json = stdout_json(&rebuild);
+    assert_eq!(rebuild_json["index"], "removed");
+    assert_eq!(rebuild_json["mode"], "direct_scan");
+
+    // Direct scan never creates a SQLite cache inside the repo or the cache dir.
     assert!(find_sqlite_files(&root.join(".orbit")).is_empty());
-
-    let hits = success_json(&orbit_root(
-        area,
-        &["index", "search", "oauth", "--format", "json"],
-    ));
-    let hits_arr = hits.as_array().expect("search hits");
-    assert!(
-        hits_arr
-            .iter()
-            .any(|h| h["kind"] == "task" && h["task_id"] == "auth_fix")
-    );
-    assert!(hits_arr.iter().any(|h| h["kind"] == "slice"
-        && h["task_id"] == "auth_fix"
-        && h["item_id"] == "oauth_slice"));
-    assert!(
-        hits_arr
-            .iter()
-            .any(|h| h["kind"] == "event" && h["task_id"] == "auth_fix")
-    );
-
-    let status = success_json(&orbit_root(area, &["index", "status", "--format", "json"]));
-    assert_eq!(status["tasks_indexed"], 1);
-    assert_eq!(status["slices_indexed"], 1);
-    assert!(status["events_indexed"].as_u64().unwrap_or(0) >= 3);
-    assert!(status["last_rebuilt_at"].as_str().is_some());
-    assert!(status["db_bytes"].as_u64().unwrap_or(0) > 0);
-    assert_eq!(status["recovered_from_corruption"], false);
-
-    fs::write(&db_path, b"corrupt sqlite bytes not valid database").unwrap();
-    let recovered_search = success_json(&orbit_root(
-        area,
-        &["index", "search", "oauth", "--format", "json"],
-    ));
-    assert!(
-        recovered_search
-            .as_array()
-            .expect("recovered search hits")
-            .iter()
-            .any(|h| h["task_id"] == "auth_fix")
-    );
-
-    fs::write(&db_path, b"corrupt sqlite bytes again").unwrap();
-    let recovered_rebuild = success_json(&orbit_root(area, &["index", "rebuild"]));
-    assert_eq!(recovered_rebuild["recovered_from_corruption"], true);
-    assert_eq!(recovered_rebuild["tasks_indexed"], 1);
-    assert_eq!(recovered_rebuild["slices_indexed"], 1);
-    assert!(recovered_rebuild["events_indexed"].as_u64().unwrap_or(0) >= 3);
-    let final_hits = success_json(&orbit_root(
-        area,
-        &["index", "search", "oauth", "--format", "json"],
-    ));
-    assert!(!final_hits.as_array().expect("final search hits").is_empty());
-    let shortcut_hits = success_json(&orbit_root(area, &["search", "oauth", "--format", "json"]));
-    assert_eq!(shortcut_hits, final_hits);
-    assert!(find_sqlite_files(&root.join(".orbit")).is_empty());
-    assert!(db_path.is_file());
+    assert!(!area.cache().join("index.sqlite").exists());
 }
 
 #[test]

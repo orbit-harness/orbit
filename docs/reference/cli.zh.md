@@ -28,7 +28,7 @@
 | `orbit status` | 只读查看全局或单任务（`--task <id>`）状态与 `[STALE?]` 提示 | `orbit status --format text` |
 | `orbit init-task` | 创建任务工作单元（`.orbit/tasks/<id>/`，支持 `cowork` / `solo`，默认 `--execution auto-wake`，传 `--execution manual` 切回手动；兼容别名 `always-on`） | `orbit init-task --task hello --goal "修复超时" --by planner --mode solo` |
 | `orbit handoff` | CAS 原子提交交接，更新 `State` 与 `Next`（`--no-wake` / `--wake`） | `orbit handoff --task hello --by planner --state ready --next "Executor: 跑测试" --msg "已就绪"` |
-| `orbit decide` | 原子记录决策（`--kind correction` 标记纠偏供反思复盘） | `orbit decide --task hello --by planner --msg "采用 SQLite 缓存"` |
+| `orbit decide` | 原子记录决策（`--kind correction` 标记纠偏供反思复盘） | `orbit decide --task hello --by planner --msg "采用 JSONL 单一事实源"` |
 | `orbit set-state` | 切换任务状态（`ready`、`running`、`blocked`、`review`、`done`、`cancelled`） | `orbit set-state --task hello --state done --by planner` |
 | `orbit slice` | 管理并行切片（`upsert`、`list`、`ready`）与依赖 DAG | `orbit slice upsert --task hello --slice s1 --title "补测试" --by planner` |
 | `orbit ready` | 列出无阻塞就绪任务或切片（遵循 `blocks` 依赖边） | `orbit ready --task hello --format text` |
@@ -44,7 +44,7 @@
 | `orbit claim` | 申请独占资源锁（`--task`、`--session`、`--resource`、`--pid`、`--ttl <秒>`） |
 | `orbit release` | 释放活跃资源锁（`--task <id> --session <session> --claim <claim_id>`） |
 | `orbit worktree` | 管理共享同一 `.orbit/` 根目录的 Git linked worktree |
-| `orbit index` / `orbit search` | 重建并检索本地 SSD 一次性 SQLite 缓存（`~/.cache/orbit/index.sqlite`） |
+| `orbit index` / `orbit search` | `orbit search` 直接扫描 `.orbit/`（始终最新，无 SQLite 缓存）；`orbit index {search,rebuild,status}` 仅保留一个过渡版本并废弃，stdout JSON 保持不变、弃用提示输出到 stderr |
 
 ---
 

@@ -874,6 +874,10 @@ fn orbit_transport_config_fails_closed_on_malformed_settings_and_normalizes_alia
         backends["native_termd"]["socket"], "/new/termd.sock",
         "freshly saved canonical native_termd socket must survive canonicalization: {persisted}"
     );
+    assert!(
+        persisted.get("enable_local_index").is_none(),
+        "legacy enable_local_index must be dropped on next save: {persisted}"
+    );
 }
 
 #[test]

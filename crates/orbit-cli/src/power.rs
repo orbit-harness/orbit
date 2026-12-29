@@ -562,8 +562,6 @@ pub struct DoctorReport {
     pub broken_links: Vec<String>,
     pub issues: Vec<String>,
     pub warnings: Vec<String>,
-    pub index_cache_path: Option<String>,
-    pub index_cache_exists: bool,
 }
 
 /// Strictly read-only repository health check.
@@ -581,16 +579,7 @@ pub fn run_doctor(root: &Path) -> Result<DoctorReport, OrbitError> {
         broken_links: Vec::new(),
         issues: Vec::new(),
         warnings: Vec::new(),
-        index_cache_path: None,
-        index_cache_exists: false,
     };
-
-    #[cfg(feature = "index")]
-    {
-        let db = orbit_index::resolve_cache_db_path();
-        report.index_cache_exists = db.is_file();
-        report.index_cache_path = Some(db.to_string_lossy().into_owned());
-    }
 
     // Check v5 tasks & torn JSONL tails without mutating disk.
     let mut active_v5_tasks: Vec<TaskStateV5> = Vec::new();

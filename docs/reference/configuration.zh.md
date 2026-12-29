@@ -64,7 +64,6 @@ Orbit 将配置清晰划分为三层：**用户全局配置**（`~/.config/orbit
   ],
   "enable_tui_popup": false,
   "enable_global_router": true,
-  "enable_local_index": true,
   "updated_at": "2026-12-25 22:00"
 }
 ```
@@ -77,6 +76,7 @@ Orbit 将配置清晰划分为三层：**用户全局配置**（`~/.config/orbit
 - **`transport`**：唤醒传输协议配置（`default`、`fallback_order` 以及各后端 `backends.<name>.{enabled, bin, socket}`）。可在安装向导配置（`orbit install --global --transport <backend>`），或随时通过 `orbit transport use` / `orbit transport config` / `orbit transport doctor` 管理。交互式终端席位（`herdr_pane`、`rex_block`、`tmux_pane`）支持 `orbit watch` 同会话实时观察；无头 ACP 席位（`acp`）通过 stdio JSON-RPC 运行并在 `orbit tui` `Live` 监控。
 - **`live_history_lines` / `live_show_thoughts`**：`orbit tui` Live 标签内存保留行数（`50..=10000`，默认 `500`）与默认是否展开 `[THOUGHT]`。
 - **`enable_global_router`**：安装 ~28 词条件全局路由，仅在存在 `ORBIT.md` 的仓库中生效。
+- **历史字段 `enable_local_index`**：已随 SQLite 查询缓存一并移除。仍包含该字段的旧 `settings.json` 可正常读取（该字段被忽略），下次保存时不再写入。
 
 ---
 
@@ -97,6 +97,6 @@ Orbit 将配置清晰划分为三层：**用户全局配置**（`~/.config/orbit
 
 ---
 
-## 本地一次性缓存（`~/.cache/orbit/`）
+## 本地缓存（`~/.cache/orbit/`）
 
-- **`~/.cache/orbit/index.sqlite`**：支撑 `orbit search` 的本地 SQLite 检索缓存，随时可用 `orbit index rebuild` 重建，可安全删除。
+- **`~/.cache/orbit/index.sqlite`**：已移除的 SQLite 检索缓存遗留文件。`orbit search` 现在直接扫描 `.orbit/`，不再读写该文件；遗留的 `~/.cache/orbit/index.sqlite` 可安全删除。

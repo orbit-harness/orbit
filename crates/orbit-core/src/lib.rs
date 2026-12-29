@@ -2,7 +2,7 @@
 //!
 //! Design guardrails (RFC 0002 §2.1):
 //! - 100% synchronous (`std::fs`, `std::io`, Rust 1.89+ `std::fs::File::lock()`)
-//! - Zero `tokio`, zero `rusqlite`, zero UI crates, zero C dependencies
+//! - Zero `tokio`, zero UI crates, zero C dependencies
 //! - Native read-only v4 reader with differential parity against `coord.py`,
 //!   paired with a thin `CoordBridge` for CAS-safe v4 mutations.
 

@@ -200,7 +200,6 @@ pub struct GuidedInstallOutcome {
     pub skills: Vec<String>,
     pub enable_tui_popup: bool,
     pub enable_global_router: bool,
-    pub enable_local_index: bool,
     pub save_acp_harnesses: bool,
     pub default_transport: String,
     pub dry_run: bool,
@@ -215,7 +214,6 @@ pub struct ExistingInstallSnapshot {
     pub skills: Vec<String>,
     pub enable_tui_popup: bool,
     pub enable_global_router: bool,
-    pub enable_local_index: bool,
     pub default_transport: String,
 }
 
@@ -224,7 +222,6 @@ pub struct GuidedInstallDefaults {
     pub detected_harnesses: Vec<String>,
     pub default_harnesses: Vec<String>,
     pub default_tui_popup: bool,
-    pub default_local_index: bool,
     pub default_transport: String,
     pub initial_lang: UiLang,
     pub ascii: bool,
@@ -807,7 +804,6 @@ pub fn run_guided_install_wizard(
                     skills: ex.skills.clone(),
                     enable_tui_popup: ex.enable_tui_popup,
                     enable_global_router: ex.enable_global_router,
-                    enable_local_index: ex.enable_local_index,
                     save_acp_harnesses: false,
                     default_transport: ex.default_transport.clone(),
                     dry_run: false,
@@ -895,7 +891,6 @@ pub fn run_guided_install_wizard(
         // - Save selected harnesses as default ACP config (`acp_harnesses`): always ON
         let enable_global_router = true;
         let save_acp_harnesses = true;
-        let enable_local_index = defaults.default_local_index;
 
         // Compact summary before Step 6 confirm
         writeln!(err)?;
@@ -907,7 +902,6 @@ pub fn run_guided_install_wizard(
             &skills,
             ui_choice,
             &default_transport,
-            enable_local_index,
             ascii,
         )?;
 
@@ -925,7 +919,6 @@ pub fn run_guided_install_wizard(
                     skills,
                     enable_tui_popup,
                     enable_global_router,
-                    enable_local_index,
                     save_acp_harnesses,
                     default_transport,
                     dry_run: false,
@@ -939,7 +932,6 @@ pub fn run_guided_install_wizard(
                     skills,
                     enable_tui_popup,
                     enable_global_router,
-                    enable_local_index,
                     save_acp_harnesses,
                     default_transport,
                     dry_run: true,
@@ -967,7 +959,6 @@ fn print_summary(
     skills: &[String],
     ui_choice: &str,
     default_transport: &str,
-    local_index: bool,
     ascii: bool,
 ) -> io::Result<()> {
     let rule = if ascii {
@@ -1000,8 +991,7 @@ fn print_summary(
             writeln!(out, "  Transport:     {default_transport}")?;
             writeln!(
                 out,
-                "  Auto-enabled:  conditional global router (on), ACP defaults (on), local SQLite index ({})",
-                if local_index { "on" } else { "off" }
+                "  Auto-enabled:  conditional global router (on), ACP defaults (on)"
             )?;
         }
         UiLang::Zh => {
@@ -1027,8 +1017,7 @@ fn print_summary(
             writeln!(out, "  默认传输：     {default_transport}")?;
             writeln!(
                 out,
-                "  默认启用：     条件式全局路由 (开)、默认 ACP 工具配置 (开)、本地 SQLite 索引 ({})",
-                if local_index { "开" } else { "关" }
+                "  默认启用：     条件式全局路由 (开)、默认 ACP 工具配置 (开)"
             )?;
         }
     }

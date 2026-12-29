@@ -18,7 +18,6 @@ ALLOWED_NORMAL_ORBIT_DEPS: dict[str, set[str]] = {
     "orbit-core": set(),
     "orbit-protocol": set(),
     "orbit-actions": {"orbit-core"},
-    "orbit-index": {"orbit-core"},
     "orbit-tui": {"orbit-core", "orbit-actions", "orbit-protocol"},
     "orbitd": {"orbit-core", "orbit-protocol"},
     "orbit-cli": {
@@ -26,7 +25,6 @@ ALLOWED_NORMAL_ORBIT_DEPS: dict[str, set[str]] = {
         "orbit-actions",
         "orbit-tui",
         "orbitd",
-        "orbit-index",
         "orbit-protocol",
     },
     "orbit-termd": {"orbit-protocol"},
@@ -37,6 +35,10 @@ STRICT_ALL_KINDS_ORBIT_DEPS: dict[str, set[str]] = {
     "orbit-protocol": set(),
     "orbit-termd": {"orbit-protocol"},
 }
+
+# Removed workspace crates / vendored C dependencies that must never reappear
+# (RFC 0006 Optional PR A: `orbit-index` and its `rusqlite` dependency were removed).
+FORBIDDEN_WORKSPACE_DEPS: set[str] = {"orbit-index", "rusqlite"}
 
 # Explicit allowed `[dev-dependencies]` edges beyond normal deps.
 ALLOWED_DEV_ORBIT_DEPS: dict[str, set[str]] = {
@@ -60,6 +62,12 @@ def check_metadata(metadata: dict[str, Any]) -> list[str]:
         name = pkg["name"]
         if workspace_members and pkg.get("id") not in workspace_members:
             continue
+        for dep in pkg.get("dependencies", []):
+            if dep["name"] in FORBIDDEN_WORKSPACE_DEPS:
+                errors.append(
+                    f"forbidden dependency: {name} -> {dep['name']} "
+                    "(SQLite query cache `orbit-index`/`rusqlite` was removed in RFC 0006 Optional PR A)"
+                )
         if name not in ALLOWED_NORMAL_ORBIT_DEPS:
             errors.append(
                 f"unknown workspace crate '{name}': register its allowed dependency policy in scripts/check_crate_deps.py"

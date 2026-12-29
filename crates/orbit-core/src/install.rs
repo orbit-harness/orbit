@@ -349,8 +349,6 @@ pub struct GlobalSettingsV5 {
     pub enable_tui_popup: bool,
     #[serde(default)]
     pub enable_global_router: bool,
-    #[serde(default = "default_true")]
-    pub enable_local_index: bool,
     pub updated_at: String,
 }
 
@@ -371,7 +369,6 @@ impl GlobalSettingsV5 {
             skills: Vec::new(),
             enable_tui_popup: false,
             enable_global_router: false,
-            enable_local_index: true,
             updated_at: now_board_timestamp(),
         }
     }
@@ -1037,7 +1034,6 @@ pub struct InstallGlobalRequest {
     pub skills: Vec<String>,
     pub enable_tui_popup: bool,
     pub enable_global_router: bool,
-    pub enable_local_index: bool,
     /// When `true`, saves the chosen harnesses as default `acp_harnesses` in global `settings.json`.
     pub save_acp_harnesses: bool,
     /// Optional preferred UI/guide language (`"en"` or `"zh"`).
@@ -1058,7 +1054,6 @@ pub struct InstallGlobalReport {
     pub skills: Vec<String>,
     pub enable_tui_popup: bool,
     pub enable_global_router: bool,
-    pub enable_local_index: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1226,7 +1221,6 @@ pub fn install_global(req: InstallGlobalRequest) -> Result<InstallGlobalReport, 
         skills: skills.clone(),
         enable_tui_popup: req.enable_tui_popup,
         enable_global_router: req.enable_global_router,
-        enable_local_index: req.enable_local_index,
         updated_at: now_board_timestamp(),
     };
     if !req.dry_run {
@@ -1251,7 +1245,6 @@ pub fn install_global(req: InstallGlobalRequest) -> Result<InstallGlobalReport, 
         skills,
         enable_tui_popup: req.enable_tui_popup,
         enable_global_router: req.enable_global_router,
-        enable_local_index: req.enable_local_index,
         language: resolved_lang,
         default_transport: effective_default_transport,
         default_execution_mode: resolved_exec_mode,
@@ -1653,7 +1646,6 @@ pub fn update_global(req: UpdateGlobalRequest) -> Result<UpdateGlobalReport, Orb
     let enable_global_router = prev_settings
         .as_ref()
         .is_some_and(|s| s.enable_global_router);
-    let enable_local_index = prev_settings.as_ref().is_none_or(|s| s.enable_local_index);
     let prev_lang = prev_settings.and_then(|s| s.language);
 
     let install_report = install_global(InstallGlobalRequest {
@@ -1663,7 +1655,6 @@ pub fn update_global(req: UpdateGlobalRequest) -> Result<UpdateGlobalReport, Orb
         skills: skills.clone(),
         enable_tui_popup,
         enable_global_router,
-        enable_local_index,
         save_acp_harnesses: false,
         language: prev_lang,
         default_transport: None,
