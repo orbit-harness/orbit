@@ -1,6 +1,6 @@
 # RFC 0006: Crate Layout and Code Structure Refactor
 
-- **Status:** Accepted — Pre-`v0.3.7` Refactor Active on `refactor/rfc-0006-crate-layout` (Steps 0–6: PR 1 + Optional PR A + PRs 2–5; PR 6 & Optional PR B Deferred Post-`v0.3.7`)
+- **Status:** Implemented (Pre-`v0.3.7` PR 1, Optional PR A, and PRs 2–5 Landed in [PR #39](https://github.com/orbit-harness/orbit/pull/39); PR 6 `orbit-termd` & Optional PR B JSONL Archiving Deferred Post-`v0.3.7`)
 - **Tracking Issue:** [#37](https://github.com/orbit-harness/orbit/issues/37)
 - **Base Release:** `v0.3.7-rc.1` (`774cb9d`; originally measured at `v0.3.6` `a9784ef`)
 - **Created:** 2026-12-29

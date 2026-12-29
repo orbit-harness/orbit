@@ -9,7 +9,7 @@ session—or a lower-cost Executor—to verify.
 
 | Path | What lives there |
 |---|---|
-| `crates/` | Rust workspace: `orbit-core`, `orbit-cli`, `orbit-tui` (native 4-tab Ratatui cockpit), and `orbitd` (optional ACP daemon) |
+| `crates/` | Pure-Rust 6-crate workspace: `orbit-core`, `orbit-actions`, `orbit-protocol` (zero Orbit deps), `orbit-cli`, `orbit-tui` (native 4-tab Ratatui cockpit), and `orbitd` (optional auto-wake daemon) |
 | `orbit/` | Core router, workflow, templates, stdlib `coord.py` + `coord_lib/`, protocol, and harness adapters |
 | `skills/` | Optional self-contained skills (`create-task`, `bind-task`, etc.), `skills/manifest.json`, and skill docs |
 | `docs/` | Bilingual EN/ZH MkDocs handbook and `docs/rfcs/` architecture records |
@@ -38,8 +38,12 @@ session—or a lower-cost Executor—to verify.
 Prerequisites: Rust stable toolchain (`cargo`), Python 3.10+ (POSIX for locking tests), and Git.
 
 ```bash
-# Rust workspace checks & tests
+# Rust workspace checks, crate boundaries & tests
 cargo fmt --all --check
+python3 scripts/check_crate_deps.py
+cargo clippy -p orbit-cli --no-default-features -- -D warnings
+cargo clippy -p orbit-cli --no-default-features --features tui -- -D warnings
+cargo clippy -p orbit-cli --no-default-features --features daemon -- -D warnings
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 
@@ -57,7 +61,8 @@ orbit doctor --format text
 ```
 
 CI is defined in `.github/workflows/ci.yml`: it runs `git diff --check`, the Rust
-fmt/clippy/test matrix, the Python 3.10/3.12 unittest matrix, and `mkdocs build --strict`.
+fmt/crate-dependency/feature-matrix/clippy/test suite, Windows smoke tests, the Python
+3.10/3.12 unittest matrix, commit/PR hygiene, and `mkdocs build --strict`.
 Do not call `coord.py check` on the repository root in CI because `.orbit/` and `ORBIT.md`
 are absent from a fresh GitHub checkout; isolated fixture tests cover that behavior instead.
 

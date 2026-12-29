@@ -4,7 +4,7 @@
 
 Orbit `v0.3.6` 已交付纯 Rust 共享任务板（`orbit-core`）、统一同步动作层（`orbit-actions`）、二进制多客户端传输协议（`orbit-protocol`）、终端实时同会话唤醒（`rex_block`、`herdr_pane`、`tmux_pane` 及 14 个 ACP v1 Harness）与 4 标签伴随式 `orbit tui` 驾驶舱。
 
-本页概览 **v0.4 → v0.6+ 优化演进路线**。完整技术规范请参阅 [RFC 0005（v0.4+ 优化路线图）](https://github.com/orbit-harness/orbit/blob/main/docs/rfcs/0005-orbit-v04-optimization-roadmap.md)、[RFC 0003（Orbit-ADE 与多客户端架构）](https://github.com/orbit-harness/orbit/blob/main/docs/rfcs/0003-orbit-app-gpui-document-review.md) 与 [RFC 0004（原生传输协议与 `termd`）](https://github.com/orbit-harness/orbit/blob/main/docs/rfcs/0004-native-transport-protocol.md)，总览追踪见 [#17](https://github.com/orbit-harness/orbit/issues/17)。
+本页概览 **v0.4 → v0.6+ 优化演进路线**。完整技术规范请参阅 [RFC 0005（v0.4+ 优化路线图）](https://github.com/orbit-harness/orbit/blob/main/docs/rfcs/0005-orbit-v04-optimization-roadmap.md)、[RFC 0003（Orbit-ADE 与多客户端架构）](https://github.com/orbit-harness/orbit/blob/main/docs/rfcs/0003-orbit-app-gpui-document-review.md)、[RFC 0004（原生传输协议与 `termd`）](https://github.com/orbit-harness/orbit/blob/main/docs/rfcs/0004-native-transport-protocol.md) 与 [RFC 0006（Crate 布局与代码结构重构）](https://github.com/orbit-harness/orbit/blob/main/docs/rfcs/0006-crate-layout-refactor.md)（[#37](https://github.com/orbit-harness/orbit/issues/37)），总览追踪见 [#17](https://github.com/orbit-harness/orbit/issues/17)。
 
 ---
 
@@ -29,11 +29,11 @@ Orbit `v0.3.6` 已交付纯 Rust 共享任务板（`orbit-core`）、统一同�
 - **`orbit-tui` 插件化与跨终端唤醒协议：**
   - 将 `WatchTarget` 接入 `orbit-tui` 实现一键席位焦点跳转；新增 `--embed` / `--compact` / `--borderless` 窄侧栏模式（`<50` 列）与实时主题同步。
   - 发布面向 **Herdr**（`herdr-plugin.toml`）、**Rex**（`orbit.lua` + 基于 `rex do --all` 的事件驱动 `orbitd` 监听）、**tmux**（TPM）与 **Zellij**（`.kdl` + WASM 桥接）的官方插件。
-  - 抽离共享 5 层终端就绪保护框架（`terminal_common.rs`），新增 **`wezterm_pane`** 与 **`kitty_window`** 唤醒传输（并推进 **`zellij_pane`** 实证验证与 macOS **`iterm2_session`** 评估）。
+  - 共享 5 层终端就绪保护框架（`terminal_common.rs`）与 `orbit-protocol` 的 OSC 7501/`WatchTarget` 解耦*（已通过 [RFC 0006](https://github.com/orbit-harness/orbit/blob/main/docs/rfcs/0006-crate-layout-refactor.md) / [#37](https://github.com/orbit-harness/orbit/issues/37) 落地）*，为新增 **`wezterm_pane`**、**`kitty_window`** 唤醒传输（以及 **`zellij_pane`** 实证验证与 macOS **`iterm2_session`** 评估）铺平道路。
 - **低侵入提示词优化与 Token 上限：**
   - 为常驻**技能目录描述**设定硬性预算，收紧 **Hot `state.md` 投影**上限（`events.jsonl` 仍 100% 无损），并补充自动化 **Prompt-Cache 前缀稳定性**回归测试。
 - **数据驱动的主流 Agent 支持与跨 Harness 认证：**
-  - 将 `orbit/adapters/harnesses.json` 升级为唯一可执行单一真相源（移除安装器、TUI 状态探针与裸 Shell 守卫中的硬编码白名单，打通 `router_fallback` 与 `cold_resume_cmd`）。
+  - 将 `orbit/adapters/harnesses.json` 升级为唯一可执行单一真相源（运行时目录辅助函数与 `cold_resume_cmd` 已通过 [RFC 0006](https://github.com/orbit-harness/orbit/blob/main/docs/rfcs/0006-crate-layout-refactor.md) 落地；后续继续接入 `router_fallback` 与 Tier-1 升级）。
   - 将 **Gemini CLI（`gemini`）** 与 **OpenCode（`opencode`）** 提升至 Tier-1 一等支持，扩展 Tier-2 认证矩阵（`cursor`、`copilot`、`goose`、`cline`、`qwen-code`、`kimi-code`），并新增 CI 一致性套件与 `orbit harness-smoke`。
 
 ### Wave 2（`P1` · `v0.4.0`）— 多角色驾驶舱、`termd` 实时观察与 Worktree 编排

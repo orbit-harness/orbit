@@ -4,7 +4,7 @@
 
 Orbit `v0.3.6` ships the pure-Rust shared board (`orbit-core`), unified synchronous mutations (`orbit-actions`), binary multi-client transport protocol (`orbit-protocol`), live terminal wake-ups (`rex_block`, `herdr_pane`, `tmux_pane`, plus 14 ACP v1 harnesses), and the 4-tab `orbit tui` companion cockpit.
 
-This page summarizes our **v0.4 → v0.6+ optimization roadmap**. Full technical specifications live in [RFC 0005 (v0.4+ Optimization Roadmap)](https://github.com/orbit-harness/orbit/blob/main/docs/rfcs/0005-orbit-v04-optimization-roadmap.md), [RFC 0003 (Orbit-ADE & Multi-Client Architecture)](https://github.com/orbit-harness/orbit/blob/main/docs/rfcs/0003-orbit-app-gpui-document-review.md), and [RFC 0004 (Native Transport & `termd`)](https://github.com/orbit-harness/orbit/blob/main/docs/rfcs/0004-native-transport-protocol.md), tracked under umbrella issue [#17](https://github.com/orbit-harness/orbit/issues/17).
+This page summarizes our **v0.4 → v0.6+ optimization roadmap**. Full technical specifications live in [RFC 0005 (v0.4+ Optimization Roadmap)](https://github.com/orbit-harness/orbit/blob/main/docs/rfcs/0005-orbit-v04-optimization-roadmap.md), [RFC 0003 (Orbit-ADE & Multi-Client Architecture)](https://github.com/orbit-harness/orbit/blob/main/docs/rfcs/0003-orbit-app-gpui-document-review.md), [RFC 0004 (Native Transport & `termd`)](https://github.com/orbit-harness/orbit/blob/main/docs/rfcs/0004-native-transport-protocol.md), and [RFC 0006 (Crate Layout & Code Structure Refactor)](https://github.com/orbit-harness/orbit/blob/main/docs/rfcs/0006-crate-layout-refactor.md) ([#37](https://github.com/orbit-harness/orbit/issues/37)), tracked under umbrella issue [#17](https://github.com/orbit-harness/orbit/issues/17).
 
 ---
 
@@ -29,11 +29,11 @@ All three Orbit clients share one pure-Rust foundation (`orbit-core`, `orbit-act
 - **`orbit-tui` Plugins & Cross-Terminal Wake Transports:**
   - Wire `WatchTarget` directly into `orbit-tui` for 1-key seat focus-hop, add `--embed` / `--compact` / `--borderless` narrow sidebar mode (`<50 cols`), and support live theme sync.
   - Ship official terminal plugins for **Herdr** (`herdr-plugin.toml`), **Rex** (`orbit.lua` + event-driven `rex do --all` daemon listener), **tmux** (TPM), and **Zellij** (`.kdl` + WASM bridge).
-  - Extract a shared 5-layer terminal readiness harness (`terminal_common.rs`) and add **`wezterm_pane`** & **`kitty_window`** transports (plus a fail-closed **`zellij_pane`** spike and macOS **`iterm2_session`** evaluation).
+  - Shared 5-layer terminal readiness harness (`terminal_common.rs`) and `orbit-protocol` OSC 7501/`WatchTarget` decoupling *(landed via [RFC 0006](https://github.com/orbit-harness/orbit/blob/main/docs/rfcs/0006-crate-layout-refactor.md) / [#37](https://github.com/orbit-harness/orbit/issues/37))*, enabling **`wezterm_pane`** & **`kitty_window`** transports (plus a fail-closed **`zellij_pane`** spike and macOS **`iterm2_session`** evaluation).
 - **Low-Invasion Prompt Optimization & Token Caps:**
   - Enforce a hard always-on **skill catalog description budget**, bound **Hot `state.md` projection** size while keeping `events.jsonl` lossless, and add automated **prompt-cache prefix-stability** tests.
 - **Data-Driven Mainstream Agent Support & Certification:**
-  - Make `orbit/adapters/harnesses.json` the single executable source of truth (removing hardcoded harness allow-lists across install, TUI probes, and bare-shell guards; wiring `router_fallback` and `cold_resume_cmd`).
+  - Make `orbit/adapters/harnesses.json` the single executable source of truth (runtime catalog helpers & `cold_resume_cmd` landed via [RFC 0006](https://github.com/orbit-harness/orbit/blob/main/docs/rfcs/0006-crate-layout-refactor.md); remaining: `router_fallback` and full Tier-1 promotion).
   - Promote **Gemini CLI (`gemini`)** and **OpenCode (`opencode`)** to Tier-1 first-class support, expand Tier-2 ACP + terminal verification (`cursor`, `copilot`, `goose`, `cline`, `qwen-code`, `kimi-code`), and add a CI conformance suite + `orbit harness-smoke`.
 
 ### Wave 2 (`P1` · `v0.4.0`) — Multi-Role Cockpit, `termd` Live Observer & Worktrees
