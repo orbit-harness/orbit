@@ -29,15 +29,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::process::Command;
 
-use crate::transport::osc::{
-    has_interactive_modal_prompt, has_tui_busy_indicator, has_unsent_draft_for_harness,
-    normalize_screen_for_stability, parse_osc_prompt_state, prompt_contains_unsent_text,
+use crate::transport::terminal_common::{
+    ScreenSignals, SendOutcome, StabilityDeferral, VerifiedDeliverySpec, check_screen_stability,
+    deferred_detail, deliver_with_verify, env_ms, evaluate_screen_signals,
+    stability_deferred_detail, unready_receipt,
 };
 use crate::transport::tmux::{is_bare_shell_command, is_known_agent_harness};
 use crate::transport::{
     BackendProbe, BoxFuture, DeliveryReceipt, DeliveryStatus, ReadinessReport, ReadinessState,
     SeatCandidate, SeatModel, TransportConfig, WakeContext, WakeTransport, WatchTarget,
-    truncate_single_line,
 };
 
 pub const HERDR_MIN_PROTOCOL: u32 = 16;
@@ -295,14 +295,6 @@ fn resolve_herdr_bin(cfg: Option<&TransportConfig>) -> String {
         return bin.to_string();
     }
     "herdr".to_string()
-}
-
-fn env_ms(var: &str, default_ms: u64, max_ms: u64) -> u64 {
-    std::env::var(var)
-        .ok()
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .unwrap_or(default_ms)
-        .min(max_ms)
 }
 
 fn build_herdr_args(session: Option<&str>, tail: &[&str]) -> Vec<String> {
@@ -867,17 +859,25 @@ impl WakeTransport for HerdrPaneTransport {
                 }
             };
 
-            let osc = parse_osc_prompt_state(&read_text);
-            let modal_detected = has_interactive_modal_prompt(&read_text);
-            let draft_detected = osc.draft_non_empty
-                || (!osc.has_explicit_empty_draft()
-                    && has_unsent_draft_for_harness(&read_text, ctx.session.harness.as_deref()));
-            let busy_detected = osc.is_busy_or_blocked() || has_tui_busy_indicator(&read_text);
+            let signals = evaluate_screen_signals(&read_text, ctx.session.harness.as_deref());
+            let ScreenSignals {
+                osc,
+                modal: modal_detected,
+                draft: draft_detected,
+                busy: busy_detected,
+            } = signals;
             if modal_detected || draft_detected || busy_detected {
                 return ReadinessReport {
                     state: ReadinessState::Deferred,
-                    detail: format!(
-                        "draft_wait deferred herdr injection on pane {pane_id} (modal_prompt={modal_detected}, draft_non_empty={draft_detected}, busy={busy_detected})"
+                    detail: deferred_detail(
+                        "herdr",
+                        &format!("pane {pane_id}"),
+                        &ScreenSignals {
+                            osc: osc.clone(),
+                            modal: modal_detected,
+                            draft: draft_detected,
+                            busy: busy_detected,
+                        },
                     ),
                     payload: Some(json!({
                         "pane_id": pane_id,
@@ -894,60 +894,65 @@ impl WakeTransport for HerdrPaneTransport {
 
             // Layer 4: 2-sample screen stability check when no settled agent_status / OSC signal
             let stability_ms = env_ms("ORBIT_HERDR_STABILITY_MS", 250, 2000);
-            if !has_settled_agent_status && !osc.saw_ready_signal && stability_ms > 0 {
-                let first_norm = normalize_screen_for_stability(&read_text);
-                tokio::time::sleep(Duration::from_millis(stability_ms)).await;
-                if let Ok(out2) = run_herdr_with_timeout(
-                    &herdr_bin,
-                    session,
-                    &[
-                        "pane",
-                        "read",
-                        pane_id,
-                        "--source",
-                        "recent-unwrapped",
-                        "--lines",
-                        HERDR_READ_LINES,
-                        "--format",
-                        "text",
-                    ],
-                    herdr_timeout,
+            if !has_settled_agent_status
+                && !osc.saw_ready_signal
+                && stability_ms > 0
+                && let Some(deferral) = check_screen_stability(
+                    &read_text,
+                    ctx.session.harness.as_deref(),
+                    stability_ms,
+                    || async {
+                        run_herdr_with_timeout(
+                            &herdr_bin,
+                            session,
+                            &[
+                                "pane",
+                                "read",
+                                pane_id,
+                                "--source",
+                                "recent-unwrapped",
+                                "--lines",
+                                HERDR_READ_LINES,
+                                "--format",
+                                "text",
+                            ],
+                            herdr_timeout,
+                        )
+                        .await
+                        .ok()
+                        .filter(|out2| out2.status.success())
+                        .map(|out2| String::from_utf8_lossy(&out2.stdout).to_string())
+                    },
                 )
                 .await
-                    && out2.status.success()
-                {
-                    let read2 = String::from_utf8_lossy(&out2.stdout).to_string();
-                    let osc2 = parse_osc_prompt_state(&read2);
-                    let modal2 = has_interactive_modal_prompt(&read2);
-                    let draft2 = osc2.draft_non_empty
-                        || (!osc2.has_explicit_empty_draft()
-                            && has_unsent_draft_for_harness(
-                                &read2,
-                                ctx.session.harness.as_deref(),
-                            ));
-                    let busy2 = osc2.is_busy_or_blocked() || has_tui_busy_indicator(&read2);
-                    let second_norm = normalize_screen_for_stability(&read2);
-                    if modal2 || draft2 || busy2 || second_norm != first_norm {
-                        let streaming = second_norm != first_norm;
-                        return ReadinessReport {
-                            state: ReadinessState::Deferred,
-                            detail: format!(
-                                "draft_wait deferred herdr injection on pane {pane_id} (pane_streaming={streaming}, modal_prompt={modal2}, draft_non_empty={draft2}, busy={busy2})"
-                            ),
-                            payload: Some(json!({
-                                "pane_id": pane_id,
-                                "session": session,
-                                "pane_streaming": streaming,
-                                "modal_prompt": modal2,
-                                "draft_non_empty": draft2,
-                                "busy": busy2,
-                                "pane": pane_info,
-                                "process_info": proc_info,
-                                "osc": osc2,
-                            })),
-                        };
-                    }
-                }
+            {
+                let detail =
+                    stability_deferred_detail("herdr", &format!("pane {pane_id}"), &deferral);
+                let StabilityDeferral {
+                    streaming,
+                    signals:
+                        ScreenSignals {
+                            osc: osc2,
+                            modal: modal2,
+                            draft: draft2,
+                            busy: busy2,
+                        },
+                } = deferral;
+                return ReadinessReport {
+                    state: ReadinessState::Deferred,
+                    detail,
+                    payload: Some(json!({
+                        "pane_id": pane_id,
+                        "session": session,
+                        "pane_streaming": streaming,
+                        "modal_prompt": modal2,
+                        "draft_non_empty": draft2,
+                        "busy": busy2,
+                        "pane": pane_info,
+                        "process_info": proc_info,
+                        "osc": osc2,
+                    })),
+                };
             }
 
             ReadinessReport {
@@ -967,23 +972,10 @@ impl WakeTransport for HerdrPaneTransport {
     fn deliver<'a>(&'a self, ctx: &'a WakeContext) -> BoxFuture<'a, DeliveryReceipt> {
         Box::pin(async move {
             let readiness = self.check_readiness(ctx).await;
-            match readiness.state {
-                ReadinessState::Ready => self.deliver_verified(ctx, readiness).await,
-                ReadinessState::Deferred => DeliveryReceipt {
-                    transport: TransportKind::HerdrPane,
-                    status: DeliveryStatus::DraftWaitDeferred,
-                    detail: readiness.detail,
-                    response_payload: readiness.payload,
-                },
-                ReadinessState::FailedClosed { reason } => DeliveryReceipt {
-                    transport: TransportKind::HerdrPane,
-                    status: DeliveryStatus::FailedClosed {
-                        reason,
-                        detail: readiness.detail.clone(),
-                    },
-                    detail: readiness.detail,
-                    response_payload: readiness.payload,
-                },
+            if readiness.state == ReadinessState::Ready {
+                self.deliver_verified(ctx, readiness).await
+            } else {
+                unready_receipt(TransportKind::HerdrPane, readiness)
             }
         })
     }
@@ -1013,132 +1005,70 @@ impl WakeTransport for HerdrPaneTransport {
             let verify_delay_ms = env_ms("ORBIT_HERDR_VERIFY_DELAY_MS", 250, 2000);
             let session = target.session.as_deref();
             let pane_id = target.pane_id.as_str();
-
-            let safe_prompt = truncate_single_line(&ctx.prompt_text, 280);
-            // IMPORTANT: Do NOT pass `--` before `<text>` — Herdr 0.7.4 types `--` literally!
-            let send_literal = run_herdr_with_timeout(
-                &herdr_bin,
-                session,
-                &["pane", "send-text", pane_id, &safe_prompt],
-                herdr_timeout,
-            )
-            .await;
-
-            let send_enter = match send_literal {
-                Ok(out) if out.status.success() => {
-                    if submit_delay_ms > 0 {
-                        tokio::time::sleep(Duration::from_millis(submit_delay_ms)).await;
-                    }
-                    run_herdr_with_timeout(
-                        &herdr_bin,
-                        session,
-                        &["pane", "send-keys", pane_id, "enter"],
-                        herdr_timeout,
-                    )
-                    .await
-                }
-                Ok(out) => {
-                    return DeliveryReceipt {
-                        transport: TransportKind::HerdrPane,
-                        status: DeliveryStatus::TransportError(format!(
-                            "herdr pane send-text failed: {}",
-                            String::from_utf8_lossy(&out.stderr).trim()
-                        )),
-                        detail: "herdr pane send-text failed".to_string(),
-                        response_payload: None,
-                    };
-                }
-                Err(e) => {
-                    return DeliveryReceipt {
-                        transport: TransportKind::HerdrPane,
-                        status: DeliveryStatus::TransportError(e.clone()),
-                        detail: e,
-                        response_payload: None,
-                    };
-                }
+            let herdr_bin_ref = herdr_bin.as_str();
+            let spec = VerifiedDeliverySpec {
+                transport: TransportKind::HerdrPane,
+                label: format!("herdr pane {pane_id}"),
+                literal_fail_prefix: "herdr pane send-text failed",
+                literal_fail_detail: "herdr pane send-text failed",
+                enter_fail_prefix: "herdr pane send-keys enter failed",
+                enter_fail_detail: "herdr pane send-keys enter failed",
+                submit_delay_ms,
+                verify_delay_ms,
+                default_payload: json!({ "pane_id": pane_id, "session": session }),
             };
-
-            match send_enter {
-                Ok(out) if out.status.success() => {}
-                Ok(out) => {
-                    return DeliveryReceipt {
-                        transport: TransportKind::HerdrPane,
-                        status: DeliveryStatus::TransportError(format!(
-                            "herdr pane send-keys enter failed: {}",
-                            String::from_utf8_lossy(&out.stderr).trim()
-                        )),
-                        detail: "herdr pane send-keys enter failed".to_string(),
-                        response_payload: None,
-                    };
-                }
-                Err(e) => {
-                    return DeliveryReceipt {
-                        transport: TransportKind::HerdrPane,
-                        status: DeliveryStatus::TransportError(e.clone()),
-                        detail: e,
-                        response_payload: None,
-                    };
-                }
-            }
-
-            // Post-submit verification + single-retry Enter guard (never re-type prompt text!)
-            let mut enter_retried = false;
-            if verify_delay_ms > 0 {
-                tokio::time::sleep(Duration::from_millis(verify_delay_ms)).await;
-                let wake_prefix = format!("[Orbit wake task={}", ctx.task_id);
-                if let Ok(after) = run_herdr_with_timeout(
-                    &herdr_bin,
-                    session,
-                    &[
-                        "pane",
-                        "read",
-                        pane_id,
-                        "--source",
-                        "recent-unwrapped",
-                        "--lines",
-                        HERDR_READ_LINES,
-                        "--format",
-                        "text",
-                    ],
-                    herdr_timeout,
-                )
-                .await
-                    && after.status.success()
-                {
-                    let after_text = String::from_utf8_lossy(&after.stdout);
-                    if prompt_contains_unsent_text(&after_text, &wake_prefix) {
-                        let _ = run_herdr_with_timeout(
-                            &herdr_bin,
+            // IMPORTANT: Do NOT pass `--` before `<text>` — Herdr 0.7.4 types `--` literally!
+            deliver_with_verify(
+                spec,
+                &ctx.prompt_text,
+                &ctx.task_id,
+                readiness,
+                |safe_prompt| async move {
+                    SendOutcome::from_result(
+                        run_herdr_with_timeout(
+                            herdr_bin_ref,
+                            session,
+                            &["pane", "send-text", pane_id, &safe_prompt],
+                            herdr_timeout,
+                        )
+                        .await,
+                    )
+                },
+                || async {
+                    SendOutcome::from_result(
+                        run_herdr_with_timeout(
+                            herdr_bin_ref,
                             session,
                             &["pane", "send-keys", pane_id, "enter"],
                             herdr_timeout,
                         )
-                        .await;
-                        enter_retried = true;
-                    }
-                }
-            }
-
-            let mut payload = readiness
-                .payload
-                .unwrap_or_else(|| json!({ "pane_id": pane_id, "session": session }));
-            if let Some(obj) = payload.as_object_mut() {
-                obj.insert("enter_retried".to_string(), json!(enter_retried));
-            }
-            DeliveryReceipt {
-                transport: TransportKind::HerdrPane,
-                status: DeliveryStatus::Delivered,
-                detail: if enter_retried {
-                    format!(
-                        "herdr pane {pane_id} verified clean draft_wait and injected wake prompt (retried Enter once)"
-                    )
-                } else {
-                    format!(
-                        "herdr pane {pane_id} verified clean draft_wait and injected wake prompt"
+                        .await,
                     )
                 },
-                response_payload: Some(payload),
-            }
+                || async {
+                    run_herdr_with_timeout(
+                        herdr_bin_ref,
+                        session,
+                        &[
+                            "pane",
+                            "read",
+                            pane_id,
+                            "--source",
+                            "recent-unwrapped",
+                            "--lines",
+                            HERDR_READ_LINES,
+                            "--format",
+                            "text",
+                        ],
+                        herdr_timeout,
+                    )
+                    .await
+                    .ok()
+                    .filter(|after| after.status.success())
+                    .map(|after| String::from_utf8_lossy(&after.stdout).to_string())
+                },
+            )
+            .await
         })
     }
 

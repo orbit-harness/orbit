@@ -10,8 +10,8 @@ use std::process::Command;
 use orbit_core::OrbitError;
 use orbit_core::bundle::{
     EMBEDDED_SHARE_FILES, EMBEDDED_VENDOR_TOOLS, GLOBAL_ROUTER_SNIPPET, LEGACY_SKILL_NAMES,
-    ORBIT_TEMPLATE_MD, ROUTER_PROJECT_MD, SHARED_TEMPLATE_MD, SUPPORTED_HARNESSES,
-    TASKS_INDEX_TEMPLATE_MD, TMUX_POPUP_SNIPPET, WORKFLOW_MD, find_skill, skills_for_profile,
+    ORBIT_TEMPLATE_MD, ROUTER_PROJECT_MD, SHARED_TEMPLATE_MD, TASKS_INDEX_TEMPLATE_MD,
+    TMUX_POPUP_SNIPPET, WORKFLOW_MD, find_skill, skills_for_profile,
 };
 use orbit_core::install::{
     GlobalSettingsV5, OrbitGlobalPaths, RegisteredRepo, ReposRegistryV5, load_global_settings,
@@ -56,25 +56,26 @@ pub fn detect_harnesses(home_dir: &Path) -> Vec<String> {
 }
 
 pub fn normalize_harnesses(raw: &[String]) -> Result<Vec<String>, OrbitError> {
+    let installable = orbit_core::v5::acp_catalog::installable_harness_ids();
     let mut out = Vec::new();
     let mut seen = BTreeSet::new();
     for item in raw {
         for part in item.split(',') {
-            let norm = match part.trim().to_ascii_lowercase().as_str() {
-                "" => continue,
-                "pi" => "pi",
-                "antigravity" | "agy" => "antigravity",
-                "codex" => "codex",
-                "claude-code" | "claude" => "claude-code",
-                other => {
-                    return Err(OrbitError::invalid(format!(
-                        "unsupported harness '{other}'; expected one of: {}",
-                        SUPPORTED_HARNESSES.join(", ")
-                    )));
-                }
-            };
-            if seen.insert(norm.to_string()) {
-                out.push(norm.to_string());
+            let trimmed = part.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let norm = orbit_core::v5::acp_catalog::canonicalize_harness_id(trimmed)
+                .filter(|id| installable.contains(id))
+                .ok_or_else(|| {
+                    OrbitError::invalid(format!(
+                        "unsupported harness '{}'; expected one of: {}",
+                        trimmed.to_ascii_lowercase(),
+                        installable.join(", ")
+                    ))
+                })?;
+            if seen.insert(norm.clone()) {
+                out.push(norm);
             }
         }
     }
@@ -201,18 +202,11 @@ pub fn install_global(req: InstallGlobalRequest) -> Result<InstallGlobalReport, 
     // 2. Global skills per selected harness (deduplicating shared `~/.agents/skills`)
     let mut skill_roots: BTreeSet<PathBuf> = BTreeSet::new();
     for h in &harnesses {
-        match h.as_str() {
-            "pi" => {
-                skill_roots.insert(paths.home_dir.join(".agents").join("skills"));
-                skill_roots.insert(paths.home_dir.join(".pi").join("agent").join("skills"));
-            }
-            "antigravity" | "codex" => {
-                skill_roots.insert(paths.home_dir.join(".agents").join("skills"));
-            }
-            "claude-code" => {
-                skill_roots.insert(paths.home_dir.join(".claude").join("skills"));
-            }
-            _ => {}
+        if let Some(rel) = orbit_core::v5::acp_catalog::harness_skills_dir(h) {
+            skill_roots.insert(paths.home_dir.join(rel));
+        }
+        if h == "pi" {
+            skill_roots.insert(paths.home_dir.join(".pi").join("agent").join("skills"));
         }
     }
 

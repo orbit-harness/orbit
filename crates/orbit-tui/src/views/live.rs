@@ -2002,15 +2002,11 @@ pub fn resume_hint_for_seat(
     task_id: &str,
     role: &str,
 ) -> String {
-    if let Some(sid) = acp_session_id.filter(|s| !s.trim().is_empty()) {
-        match harness.unwrap_or("") {
-            "antigravity" | "agy" => return format!("agy --resume {sid}"),
-            "claude-code" | "claude" => return format!("claude --resume {sid}"),
-            "codex" => return format!("codex resume {sid}"),
-            "gemini" => return format!("gemini --resume {sid}"),
-            "pi" => return format!("pi --session {sid}"),
-            _ => {}
-        }
+    if let Some(sid) = acp_session_id.filter(|s| !s.trim().is_empty())
+        && let Some(cmd) =
+            orbit_core::v5::acp_catalog::format_cold_resume_command(harness.unwrap_or(""), sid)
+    {
+        return cmd;
     }
     format!("orbit acp logs --task {task_id} --role {role}")
 }

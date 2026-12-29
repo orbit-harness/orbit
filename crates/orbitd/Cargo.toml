@@ -11,6 +11,7 @@ repository.workspace = true
 base64.workspace = true
 chrono.workspace = true
 orbit-core = { path = "../orbit-core" }
+orbit-protocol = { path = "../orbit-protocol" }
 portable-pty.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -18,4 +19,3 @@ tokio = { version = "1", features = ["io-util", "macros", "process", "rt-multi-t
 
 [dev-dependencies]
 orbit-actions = { path = "../orbit-actions" }
-orbit-protocol = { path = "../orbit-protocol" }

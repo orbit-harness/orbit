@@ -267,12 +267,14 @@ pub(super) fn unclaimed_fallback_bucket(
     seat: &SessionRecord,
     fallback_root: Option<&Path>,
 ) -> Option<String> {
-    let harness = seat
+    let harness_raw = seat
         .harness
         .as_deref()
         .unwrap_or("")
         .trim()
         .to_ascii_lowercase();
+    let harness =
+        orbit_core::v5::acp_catalog::canonicalize_harness_id(&harness_raw).unwrap_or(harness_raw);
     let cwd = seat
         .cwd
         .as_deref()

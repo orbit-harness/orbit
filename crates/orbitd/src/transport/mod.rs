@@ -26,6 +26,7 @@ pub mod orbit_pty;
 pub mod osc;
 pub mod pi_rpc;
 pub mod rex;
+pub mod terminal_common;
 pub mod tmux;
 
 use std::future::Future;
@@ -70,55 +71,7 @@ pub use tmux::{
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-/// Classification distinguishing Interactive Terminal seats from Headless ACP/RPC seats
-/// (RFC 0004 §5.1 — prevents expecting terminal-window attach on headless ACP seats).
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum SeatModel {
-    InteractiveTerminal,
-    HeadlessAcp,
-    HeadlessRpc,
-    ManualFallback,
-}
-
-impl SeatModel {
-    pub fn display_label(self) -> &'static str {
-        match self {
-            Self::InteractiveTerminal => "Interactive Terminal seat",
-            Self::HeadlessAcp => "Headless ACP seat",
-            Self::HeadlessRpc => "Headless RPC seat",
-            Self::ManualFallback => "Manual fallback seat",
-        }
-    }
-}
-
-/// Client role used for native `orbit-protocol` (`termd`) endpoints (RFC 0004 §3.2).
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum WatchClientRole {
-    Observer,
-    Interactive,
-}
-
-/// Standardized, strongly typed watch/attach descriptor consumed by CLI, `orbit-tui`,
-/// and future `orbit-app` (RFC 0004 §5.1 — no free-form strings).
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum WatchTarget {
-    NativeProtocolEndpoint {
-        endpoint: String,
-        term_id: String,
-        role: WatchClientRole,
-    },
-    ExternalCommand {
-        cmd: String,
-        args: Vec<String>,
-        label: String,
-    },
-    NotSupported {
-        reason: String,
-    },
-}
+pub use orbit_protocol::{SeatModel, WatchClientRole, WatchTarget};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TransportConfig {

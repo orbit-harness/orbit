@@ -24,15 +24,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::process::Command;
 
-use crate::transport::osc::{
-    has_interactive_modal_prompt, has_tui_busy_indicator, has_unsent_draft_for_harness,
-    normalize_screen_for_stability, parse_osc_prompt_state, prompt_contains_unsent_text,
+use crate::transport::terminal_common::{
+    ScreenSignals, SendOutcome, StabilityDeferral, VerifiedDeliverySpec, check_screen_stability,
+    deferred_detail, deliver_with_verify, env_ms, evaluate_screen_signals,
+    stability_deferred_detail, unready_receipt,
 };
 use crate::transport::tmux::{is_bare_shell_command, is_known_agent_harness};
 use crate::transport::{
     BackendProbe, BoxFuture, DeliveryReceipt, DeliveryStatus, ReadinessReport, ReadinessState,
     SeatCandidate, SeatModel, TransportConfig, WakeContext, WakeTransport, WatchTarget,
-    truncate_single_line,
 };
 
 pub const REX_MIN_API_REVISION: u32 = 31;
@@ -355,14 +355,6 @@ fn resolve_rex_bin(cfg: Option<&TransportConfig>) -> String {
         return bin.to_string();
     }
     "rex".to_string()
-}
-
-fn env_ms(var: &str, default_ms: u64, max_ms: u64) -> u64 {
-    std::env::var(var)
-        .ok()
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .unwrap_or(default_ms)
-        .min(max_ms)
 }
 
 fn format_rex_timeout(timeout: Duration) -> String {
@@ -1056,17 +1048,25 @@ impl WakeTransport for RexBlockTransport {
                 }
             };
             let tail = tail_capture_lines(&capture_raw, REX_CAPTURE_TAIL_LINES);
-            let osc = parse_osc_prompt_state(tail);
-            let modal_detected = has_interactive_modal_prompt(tail);
-            let draft_detected = osc.draft_non_empty
-                || (!osc.has_explicit_empty_draft()
-                    && has_unsent_draft_for_harness(tail, ctx.session.harness.as_deref()));
-            let busy_detected = osc.is_busy_or_blocked() || has_tui_busy_indicator(tail);
+            let signals = evaluate_screen_signals(tail, ctx.session.harness.as_deref());
+            let ScreenSignals {
+                osc,
+                modal: modal_detected,
+                draft: draft_detected,
+                busy: busy_detected,
+            } = signals;
             if modal_detected || draft_detected || busy_detected {
                 return ReadinessReport {
                     state: ReadinessState::Deferred,
-                    detail: format!(
-                        "draft_wait deferred rex injection on block {block_id} (modal_prompt={modal_detected}, draft_non_empty={draft_detected}, busy={busy_detected})"
+                    detail: deferred_detail(
+                        "rex",
+                        &format!("block {block_id}"),
+                        &ScreenSignals {
+                            osc: osc.clone(),
+                            modal: modal_detected,
+                            draft: draft_detected,
+                            busy: busy_detected,
+                        },
                     ),
                     payload: Some(json!({
                         "block_id": block_id,
@@ -1084,51 +1084,64 @@ impl WakeTransport for RexBlockTransport {
 
             // Layer 5: 2-sample screen stability check when no settled OSC signal is present
             let stability_ms = env_ms("ORBIT_REX_STABILITY_MS", 250, 2000);
-            if !has_settled_osc_status && !osc.saw_ready_signal && stability_ms > 0 {
-                let first_norm = normalize_screen_for_stability(tail);
-                tokio::time::sleep(Duration::from_millis(stability_ms)).await;
-                if let Ok(out2) = run_rex_with_timeout(
-                    &rex_bin,
-                    server,
-                    &[
-                        "capture", "-s", block_id, "-b", block_id, "--trim", "--unwrap",
-                    ],
-                    rex_timeout,
+            if !has_settled_osc_status
+                && !osc.saw_ready_signal
+                && stability_ms > 0
+                && let Some(deferral) = check_screen_stability(
+                    tail,
+                    ctx.session.harness.as_deref(),
+                    stability_ms,
+                    || async {
+                        run_rex_with_timeout(
+                            &rex_bin,
+                            server,
+                            &[
+                                "capture", "-s", block_id, "-b", block_id, "--trim", "--unwrap",
+                            ],
+                            rex_timeout,
+                        )
+                        .await
+                        .ok()
+                        .filter(|out2| out2.status.success())
+                        .map(|out2| {
+                            tail_capture_lines(
+                                &String::from_utf8_lossy(&out2.stdout),
+                                REX_CAPTURE_TAIL_LINES,
+                            )
+                            .to_string()
+                        })
+                    },
                 )
                 .await
-                    && out2.status.success()
-                {
-                    let capture2 = String::from_utf8_lossy(&out2.stdout).to_string();
-                    let tail2 = tail_capture_lines(&capture2, REX_CAPTURE_TAIL_LINES);
-                    let osc2 = parse_osc_prompt_state(tail2);
-                    let modal2 = has_interactive_modal_prompt(tail2);
-                    let draft2 = osc2.draft_non_empty
-                        || (!osc2.has_explicit_empty_draft()
-                            && has_unsent_draft_for_harness(tail2, ctx.session.harness.as_deref()));
-                    let busy2 = osc2.is_busy_or_blocked() || has_tui_busy_indicator(tail2);
-                    let second_norm = normalize_screen_for_stability(tail2);
-                    if modal2 || draft2 || busy2 || second_norm != first_norm {
-                        let streaming = second_norm != first_norm;
-                        return ReadinessReport {
-                            state: ReadinessState::Deferred,
-                            detail: format!(
-                                "draft_wait deferred rex injection on block {block_id} (pane_streaming={streaming}, modal_prompt={modal2}, draft_non_empty={draft2}, busy={busy2})"
-                            ),
-                            payload: Some(json!({
-                                "block_id": block_id,
-                                "server": server,
-                                "pane_streaming": streaming,
-                                "modal_prompt": modal2,
-                                "draft_non_empty": draft2,
-                                "busy": busy2,
-                                "program_status": program_status,
-                                "input_mode": input_mode,
-                                "process": proc_info,
-                                "osc": osc2,
-                            })),
-                        };
-                    }
-                }
+            {
+                let detail =
+                    stability_deferred_detail("rex", &format!("block {block_id}"), &deferral);
+                let StabilityDeferral {
+                    streaming,
+                    signals:
+                        ScreenSignals {
+                            osc: osc2,
+                            modal: modal2,
+                            draft: draft2,
+                            busy: busy2,
+                        },
+                } = deferral;
+                return ReadinessReport {
+                    state: ReadinessState::Deferred,
+                    detail,
+                    payload: Some(json!({
+                        "block_id": block_id,
+                        "server": server,
+                        "pane_streaming": streaming,
+                        "modal_prompt": modal2,
+                        "draft_non_empty": draft2,
+                        "busy": busy2,
+                        "program_status": program_status,
+                        "input_mode": input_mode,
+                        "process": proc_info,
+                        "osc": osc2,
+                    })),
+                };
             }
 
             ReadinessReport {
@@ -1149,23 +1162,10 @@ impl WakeTransport for RexBlockTransport {
     fn deliver<'a>(&'a self, ctx: &'a WakeContext) -> BoxFuture<'a, DeliveryReceipt> {
         Box::pin(async move {
             let readiness = self.check_readiness(ctx).await;
-            match readiness.state {
-                ReadinessState::Ready => self.deliver_verified(ctx, readiness).await,
-                ReadinessState::Deferred => DeliveryReceipt {
-                    transport: TransportKind::RexBlock,
-                    status: DeliveryStatus::DraftWaitDeferred,
-                    detail: readiness.detail,
-                    response_payload: readiness.payload,
-                },
-                ReadinessState::FailedClosed { reason } => DeliveryReceipt {
-                    transport: TransportKind::RexBlock,
-                    status: DeliveryStatus::FailedClosed {
-                        reason,
-                        detail: readiness.detail.clone(),
-                    },
-                    detail: readiness.detail,
-                    response_payload: readiness.payload,
-                },
+            if readiness.state == ReadinessState::Ready {
+                self.deliver_verified(ctx, readiness).await
+            } else {
+                unready_receipt(TransportKind::RexBlock, readiness)
             }
         })
     }
@@ -1195,126 +1195,69 @@ impl WakeTransport for RexBlockTransport {
             let verify_delay_ms = env_ms("ORBIT_REX_VERIFY_DELAY_MS", 250, 2000);
             let server = target.server.as_deref();
             let block_id = target.block_id.as_str();
-
-            let safe_prompt = truncate_single_line(&ctx.prompt_text, 280);
+            let rex_bin_ref = rex_bin.as_str();
+            let spec = VerifiedDeliverySpec {
+                transport: TransportKind::RexBlock,
+                label: format!("rex block {block_id}"),
+                literal_fail_prefix: "rex send literal failed",
+                literal_fail_detail: "rex send literal failed",
+                enter_fail_prefix: "rex send-key enter failed",
+                enter_fail_detail: "rex send-key enter failed",
+                submit_delay_ms,
+                verify_delay_ms,
+                default_payload: json!({ "block_id": block_id, "server": server }),
+            };
             // Pass `-s <block_id>` for session scoping and `--` before the literal text
             // so a leading `-` is never parsed as a flag.
-            let send_literal = run_rex_with_timeout(
-                &rex_bin,
-                server,
-                &["send", "-s", block_id, "-b", block_id, "--", &safe_prompt],
-                rex_timeout,
-            )
-            .await;
-
-            let send_enter = match send_literal {
-                Ok(out) if out.status.success() => {
-                    if submit_delay_ms > 0 {
-                        tokio::time::sleep(Duration::from_millis(submit_delay_ms)).await;
-                    }
-                    run_rex_with_timeout(
-                        &rex_bin,
-                        server,
-                        &["send-key", "-s", block_id, "-b", block_id, "enter"],
-                        rex_timeout,
+            deliver_with_verify(
+                spec,
+                &ctx.prompt_text,
+                &ctx.task_id,
+                readiness,
+                |safe_prompt| async move {
+                    SendOutcome::from_result(
+                        run_rex_with_timeout(
+                            rex_bin_ref,
+                            server,
+                            &["send", "-s", block_id, "-b", block_id, "--", &safe_prompt],
+                            rex_timeout,
+                        )
+                        .await,
                     )
-                    .await
-                }
-                Ok(out) => {
-                    return DeliveryReceipt {
-                        transport: TransportKind::RexBlock,
-                        status: DeliveryStatus::TransportError(format!(
-                            "rex send literal failed: {}",
-                            String::from_utf8_lossy(&out.stderr).trim()
-                        )),
-                        detail: "rex send literal failed".to_string(),
-                        response_payload: None,
-                    };
-                }
-                Err(e) => {
-                    return DeliveryReceipt {
-                        transport: TransportKind::RexBlock,
-                        status: DeliveryStatus::TransportError(e.clone()),
-                        detail: e,
-                        response_payload: None,
-                    };
-                }
-            };
-
-            match send_enter {
-                Ok(out) if out.status.success() => {}
-                Ok(out) => {
-                    return DeliveryReceipt {
-                        transport: TransportKind::RexBlock,
-                        status: DeliveryStatus::TransportError(format!(
-                            "rex send-key enter failed: {}",
-                            String::from_utf8_lossy(&out.stderr).trim()
-                        )),
-                        detail: "rex send-key enter failed".to_string(),
-                        response_payload: None,
-                    };
-                }
-                Err(e) => {
-                    return DeliveryReceipt {
-                        transport: TransportKind::RexBlock,
-                        status: DeliveryStatus::TransportError(e.clone()),
-                        detail: e,
-                        response_payload: None,
-                    };
-                }
-            }
-
-            // Post-submit verification + single-retry Enter guard (never re-type prompt text!)
-            let mut enter_retried = false;
-            if verify_delay_ms > 0 {
-                tokio::time::sleep(Duration::from_millis(verify_delay_ms)).await;
-                let wake_prefix = format!("[Orbit wake task={}", ctx.task_id);
-                if let Ok(after) = run_rex_with_timeout(
-                    &rex_bin,
-                    server,
-                    &[
-                        "capture", "-s", block_id, "-b", block_id, "--trim", "--unwrap",
-                    ],
-                    rex_timeout,
-                )
-                .await
-                    && after.status.success()
-                {
-                    let after_text = String::from_utf8_lossy(&after.stdout);
-                    let after_tail = tail_capture_lines(&after_text, REX_CAPTURE_TAIL_LINES);
-                    if prompt_contains_unsent_text(after_tail, &wake_prefix) {
-                        let _ = run_rex_with_timeout(
-                            &rex_bin,
+                },
+                || async {
+                    SendOutcome::from_result(
+                        run_rex_with_timeout(
+                            rex_bin_ref,
                             server,
                             &["send-key", "-s", block_id, "-b", block_id, "enter"],
                             rex_timeout,
                         )
-                        .await;
-                        enter_retried = true;
-                    }
-                }
-            }
-
-            let mut payload = readiness
-                .payload
-                .unwrap_or_else(|| json!({ "block_id": block_id, "server": server }));
-            if let Some(obj) = payload.as_object_mut() {
-                obj.insert("enter_retried".to_string(), json!(enter_retried));
-            }
-            DeliveryReceipt {
-                transport: TransportKind::RexBlock,
-                status: DeliveryStatus::Delivered,
-                detail: if enter_retried {
-                    format!(
-                        "rex block {block_id} verified clean draft_wait and injected wake prompt (retried Enter once)"
-                    )
-                } else {
-                    format!(
-                        "rex block {block_id} verified clean draft_wait and injected wake prompt"
+                        .await,
                     )
                 },
-                response_payload: Some(payload),
-            }
+                || async {
+                    run_rex_with_timeout(
+                        rex_bin_ref,
+                        server,
+                        &[
+                            "capture", "-s", block_id, "-b", block_id, "--trim", "--unwrap",
+                        ],
+                        rex_timeout,
+                    )
+                    .await
+                    .ok()
+                    .filter(|after| after.status.success())
+                    .map(|after| {
+                        tail_capture_lines(
+                            &String::from_utf8_lossy(&after.stdout),
+                            REX_CAPTURE_TAIL_LINES,
+                        )
+                        .to_string()
+                    })
+                },
+            )
+            .await
         })
     }
 

@@ -1244,14 +1244,15 @@ impl WakeTransport for AcpTransport {
 
     fn watch_target(&self, seat: &SessionRecord, _cfg: &TransportConfig) -> WatchTarget {
         let resume_hint = match (seat.harness.as_deref(), seat.acp_session_id.as_deref()) {
-            (Some("antigravity" | "agy"), Some(sid)) => {
-                format!("; resume via `agy --resume {sid}`")
+            (Some(harness), Some(sid)) => {
+                if let Some(cmd) =
+                    orbit_core::v5::acp_catalog::format_cold_resume_command(harness, sid)
+                {
+                    format!("; resume via `{cmd}`")
+                } else {
+                    format!("; resume session `{sid}` in your harness CLI")
+                }
             }
-            (Some("pi"), Some(sid)) => format!("; resume via `pi --session {sid}`"),
-            (Some("claude-code" | "claude"), Some(sid)) => {
-                format!("; resume via `claude --resume {sid}`")
-            }
-            (_, Some(sid)) => format!("; resume session `{sid}` in your harness CLI"),
             _ => String::new(),
         };
         WatchTarget::NotSupported {

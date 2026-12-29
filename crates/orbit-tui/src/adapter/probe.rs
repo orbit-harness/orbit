@@ -51,12 +51,14 @@ pub fn probe_harness_session_state_scoped(
     else {
         return HarnessTurnState::Unavailable;
     };
-    let harness = seat
+    let harness_raw = seat
         .harness
         .as_deref()
         .unwrap_or("")
         .trim()
         .to_ascii_lowercase();
+    let harness =
+        orbit_core::v5::acp_catalog::canonicalize_harness_id(&harness_raw).unwrap_or(harness_raw);
     if let Some(sid) = seat
         .acp_session_id
         .as_deref()

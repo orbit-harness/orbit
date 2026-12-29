@@ -8,7 +8,9 @@ pub mod arbitration;
 pub mod error;
 pub mod frame;
 pub mod handshake;
+pub mod osc;
 pub mod rpc;
+pub mod watch;
 
 pub use arbitration::{
     AttachedClient, CreditGrantOutcome, OutputDelivery, ResizeDecision, SessionArbitrator,
@@ -30,6 +32,10 @@ pub use handshake::{
     TERMD_PROTOCOL_VERSION, WireCapabilities, decode_ndjson_line, encode_ndjson_line,
     negotiate_termd_hello, verify_server_hello,
 };
+pub use osc::{
+    OSC_7501_CAPABILITY_REPLY, OSC_7501_MAX_RECORDS, OSC_7501_MAX_SEQ_BYTES, Osc7501BlockedKind,
+    Osc7501Record, Osc7501State, OscPromptState, parse_osc_prompt_state,
+};
 pub use rpc::{
     EVENT_FACTS_CHANGED, EVENT_LEADER_CHANGED, EVENT_SESSION_CREATED, EVENT_SESSION_EXITED,
     InjectWakeStatus, JSONRPC_VERSION, METHOD_HELLO, METHOD_PING, METHOD_SESSION_ATTACH,
@@ -39,6 +45,7 @@ pub use rpc::{
     SessionAttachResult, SessionCreateParams, SessionInjectWakeResult, SessionSummary,
     SnapshotMode, role_allows_method,
 };
+pub use watch::{SeatModel, WatchClientRole, WatchTarget};
 
 #[cfg(test)]
 mod tests {

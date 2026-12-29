@@ -18,14 +18,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::process::Command;
 
-use crate::transport::osc::{
-    has_interactive_modal_prompt, has_tui_busy_indicator, has_unsent_draft_for_harness,
-    normalize_screen_for_stability, parse_osc_prompt_state, prompt_contains_unsent_text,
+use crate::transport::terminal_common::{
+    ScreenSignals, SendOutcome, StabilityDeferral, VerifiedDeliverySpec, check_screen_stability,
+    deferred_detail, deliver_with_verify, env_ms, evaluate_screen_signals,
+    stability_deferred_detail, unready_receipt,
 };
+pub use crate::transport::terminal_common::{is_bare_shell_command, is_known_agent_harness};
 use crate::transport::{
     BackendProbe, BoxFuture, DeliveryReceipt, DeliveryStatus, ReadinessReport, ReadinessState,
     SeatCandidate, SeatModel, TransportConfig, WakeContext, WakeTransport, WatchTarget,
-    truncate_single_line,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -71,45 +72,6 @@ pub fn parse_tmux_pane_meta(raw: &str) -> Option<TmuxPaneMeta> {
     })
 }
 
-/// Returns true when the seat's declared harness is a known interactive agent CLI
-/// (meaning dropping back to a bare shell like `zsh` or `bash` indicates the agent exited).
-pub fn is_known_agent_harness(harness: Option<&str>) -> bool {
-    let Some(h) = harness.map(str::trim).filter(|s| !s.is_empty()) else {
-        return false;
-    };
-    matches!(
-        h.to_ascii_lowercase().as_str(),
-        "pi" | "antigravity"
-            | "agy"
-            | "claude"
-            | "claude-code"
-            | "codex"
-            | "gemini"
-            | "opencode"
-            | "cursor"
-            | "goose"
-            | "amp"
-            | "cline"
-            | "kimi-code"
-            | "qwen-code"
-    )
-}
-
-/// Returns true when `pane_current_command` is a bare interactive shell rather than an agent.
-pub fn is_bare_shell_command(cmd: &str) -> bool {
-    let base = cmd
-        .trim()
-        .trim_start_matches('-')
-        .rsplit('/')
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    matches!(
-        base.as_str(),
-        "sh" | "bash" | "zsh" | "fish" | "dash" | "ksh" | "csh" | "tcsh" | "nu" | "pwsh"
-    )
-}
-
 fn resolve_tmux_bin(cfg: Option<&TransportConfig>) -> String {
     if let Ok(env_bin) = std::env::var("ORBIT_TMUX_BIN")
         && !env_bin.trim().is_empty()
@@ -122,14 +84,6 @@ fn resolve_tmux_bin(cfg: Option<&TransportConfig>) -> String {
         return bin.to_string();
     }
     "tmux".to_string()
-}
-
-fn env_ms(var: &str, default_ms: u64, max_ms: u64) -> u64 {
-    std::env::var(var)
-        .ok()
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .unwrap_or(default_ms)
-        .min(max_ms)
 }
 
 async fn run_tmux_with_timeout(
@@ -398,17 +352,25 @@ impl WakeTransport for TmuxPaneTransport {
                 }
             };
 
-            let osc = parse_osc_prompt_state(&capture);
-            let modal_detected = has_interactive_modal_prompt(&capture);
-            let draft_detected = osc.draft_non_empty
-                || (!osc.has_explicit_empty_draft()
-                    && has_unsent_draft_for_harness(&capture, ctx.session.harness.as_deref()));
-            let busy_detected = osc.is_busy_or_blocked() || has_tui_busy_indicator(&capture);
+            let signals = evaluate_screen_signals(&capture, ctx.session.harness.as_deref());
+            let ScreenSignals {
+                osc,
+                modal: modal_detected,
+                draft: draft_detected,
+                busy: busy_detected,
+            } = signals;
             if modal_detected || draft_detected || busy_detected {
                 return ReadinessReport {
                     state: ReadinessState::Deferred,
-                    detail: format!(
-                        "draft_wait deferred tmux injection on pane {pane} (modal_prompt={modal_detected}, draft_non_empty={draft_detected}, busy={busy_detected})"
+                    detail: deferred_detail(
+                        "tmux",
+                        &format!("pane {pane}"),
+                        &ScreenSignals {
+                            osc: osc.clone(),
+                            modal: modal_detected,
+                            draft: draft_detected,
+                            busy: busy_detected,
+                        },
                     ),
                     payload: Some(json!({
                         "pane": pane,
@@ -424,47 +386,50 @@ impl WakeTransport for TmuxPaneTransport {
             // 3. Layer 3: 2-sample screen stability check when no explicit OSC settled signal
             //    is present (prevents premature wakes while an agent streams output).
             let stability_ms = env_ms("ORBIT_TMUX_STABILITY_MS", 250, 2000);
-            if !osc.saw_ready_signal && stability_ms > 0 {
-                let first_norm = normalize_screen_for_stability(&capture);
-                tokio::time::sleep(Duration::from_millis(stability_ms)).await;
-                if let Ok(out2) = run_tmux_with_timeout(
-                    &tmux_bin,
-                    &["capture-pane", "-p", "-e", "-t", pane],
-                    tmux_timeout,
+            if !osc.saw_ready_signal
+                && stability_ms > 0
+                && let Some(deferral) = check_screen_stability(
+                    &capture,
+                    ctx.session.harness.as_deref(),
+                    stability_ms,
+                    || async {
+                        run_tmux_with_timeout(
+                            &tmux_bin,
+                            &["capture-pane", "-p", "-e", "-t", pane],
+                            tmux_timeout,
+                        )
+                        .await
+                        .ok()
+                        .filter(|out2| out2.status.success())
+                        .map(|out2| String::from_utf8_lossy(&out2.stdout).to_string())
+                    },
                 )
                 .await
-                    && out2.status.success()
-                {
-                    let capture2 = String::from_utf8_lossy(&out2.stdout).to_string();
-                    let osc2 = parse_osc_prompt_state(&capture2);
-                    let modal2 = has_interactive_modal_prompt(&capture2);
-                    let draft2 = osc2.draft_non_empty
-                        || (!osc2.has_explicit_empty_draft()
-                            && has_unsent_draft_for_harness(
-                                &capture2,
-                                ctx.session.harness.as_deref(),
-                            ));
-                    let busy2 = osc2.is_busy_or_blocked() || has_tui_busy_indicator(&capture2);
-                    let second_norm = normalize_screen_for_stability(&capture2);
-                    if modal2 || draft2 || busy2 || second_norm != first_norm {
-                        let streaming = second_norm != first_norm;
-                        return ReadinessReport {
-                            state: ReadinessState::Deferred,
-                            detail: format!(
-                                "draft_wait deferred tmux injection on pane {pane} (pane_streaming={streaming}, modal_prompt={modal2}, draft_non_empty={draft2}, busy={busy2})"
-                            ),
-                            payload: Some(json!({
-                                "pane": pane,
-                                "pane_streaming": streaming,
-                                "modal_prompt": modal2,
-                                "draft_non_empty": draft2,
-                                "busy": busy2,
-                                "osc": osc2,
-                                "meta": meta,
-                            })),
-                        };
-                    }
-                }
+            {
+                let detail = stability_deferred_detail("tmux", &format!("pane {pane}"), &deferral);
+                let StabilityDeferral {
+                    streaming,
+                    signals:
+                        ScreenSignals {
+                            osc: osc2,
+                            modal: modal2,
+                            draft: draft2,
+                            busy: busy2,
+                        },
+                } = deferral;
+                return ReadinessReport {
+                    state: ReadinessState::Deferred,
+                    detail,
+                    payload: Some(json!({
+                        "pane": pane,
+                        "pane_streaming": streaming,
+                        "modal_prompt": modal2,
+                        "draft_non_empty": draft2,
+                        "busy": busy2,
+                        "osc": osc2,
+                        "meta": meta,
+                    })),
+                };
             }
 
             ReadinessReport {
@@ -478,23 +443,10 @@ impl WakeTransport for TmuxPaneTransport {
     fn deliver<'a>(&'a self, ctx: &'a WakeContext) -> BoxFuture<'a, DeliveryReceipt> {
         Box::pin(async move {
             let readiness = self.check_readiness(ctx).await;
-            match readiness.state {
-                ReadinessState::Ready => self.deliver_verified(ctx, readiness).await,
-                ReadinessState::Deferred => DeliveryReceipt {
-                    transport: TransportKind::TmuxPane,
-                    status: DeliveryStatus::DraftWaitDeferred,
-                    detail: readiness.detail,
-                    response_payload: readiness.payload,
-                },
-                ReadinessState::FailedClosed { reason } => DeliveryReceipt {
-                    transport: TransportKind::TmuxPane,
-                    status: DeliveryStatus::FailedClosed {
-                        reason,
-                        detail: readiness.detail.clone(),
-                    },
-                    detail: readiness.detail,
-                    response_payload: readiness.payload,
-                },
+            if readiness.state == ReadinessState::Ready {
+                self.deliver_verified(ctx, readiness).await
+            } else {
+                unready_receipt(TransportKind::TmuxPane, readiness)
             }
         })
     }
@@ -525,114 +477,56 @@ impl WakeTransport for TmuxPaneTransport {
             let tmux_timeout = crate::transport::safe_subprocess_timeout(ctx.timeout_secs);
             let submit_delay_ms = env_ms("ORBIT_TMUX_SUBMIT_DELAY_MS", 150, 2000);
             let verify_delay_ms = env_ms("ORBIT_TMUX_VERIFY_DELAY_MS", 250, 2000);
-
-            // Defense-in-depth: keep tmux literal keystrokes single-line and bounded well
-            // below OS PTY canonical input limits (~1024 bytes on macOS).
-            let safe_prompt = truncate_single_line(&ctx.prompt_text, 280);
-            let send_literal = run_tmux_with_timeout(
-                &tmux_bin,
-                &["send-keys", "-t", pane, "-l", &safe_prompt],
-                tmux_timeout,
-            )
-            .await;
-            let send_enter = match send_literal {
-                Ok(out) if out.status.success() => {
-                    if submit_delay_ms > 0 {
-                        tokio::time::sleep(Duration::from_millis(submit_delay_ms)).await;
-                    }
-                    run_tmux_with_timeout(
-                        &tmux_bin,
-                        &["send-keys", "-t", pane, "Enter"],
-                        tmux_timeout,
-                    )
-                    .await
-                }
-                Ok(out) => {
-                    return DeliveryReceipt {
-                        transport: TransportKind::TmuxPane,
-                        status: DeliveryStatus::TransportError(format!(
-                            "tmux send-keys literal failed: {}",
-                            String::from_utf8_lossy(&out.stderr).trim()
-                        )),
-                        detail: "send-keys literal failed".to_string(),
-                        response_payload: None,
-                    };
-                }
-                Err(e) => {
-                    return DeliveryReceipt {
-                        transport: TransportKind::TmuxPane,
-                        status: DeliveryStatus::TransportError(e.clone()),
-                        detail: e,
-                        response_payload: None,
-                    };
-                }
+            let tmux_bin_ref = tmux_bin.as_str();
+            let spec = VerifiedDeliverySpec {
+                transport: TransportKind::TmuxPane,
+                label: format!("tmux pane {pane}"),
+                literal_fail_prefix: "tmux send-keys literal failed",
+                literal_fail_detail: "send-keys literal failed",
+                enter_fail_prefix: "tmux send-keys Enter failed",
+                enter_fail_detail: "send-keys Enter failed",
+                submit_delay_ms,
+                verify_delay_ms,
+                default_payload: json!({ "pane": pane }),
             };
-
-            match send_enter {
-                Ok(out) if out.status.success() => {}
-                Ok(out) => {
-                    return DeliveryReceipt {
-                        transport: TransportKind::TmuxPane,
-                        status: DeliveryStatus::TransportError(format!(
-                            "tmux send-keys Enter failed: {}",
-                            String::from_utf8_lossy(&out.stderr).trim()
-                        )),
-                        detail: "send-keys Enter failed".to_string(),
-                        response_payload: None,
-                    };
-                }
-                Err(e) => {
-                    return DeliveryReceipt {
-                        transport: TransportKind::TmuxPane,
-                        status: DeliveryStatus::TransportError(e.clone()),
-                        detail: e,
-                        response_payload: None,
-                    };
-                }
-            }
-
-            // Post-submit verification + single-retry Enter guard (never re-type prompt text!).
-            let mut enter_retried = false;
-            if verify_delay_ms > 0 {
-                tokio::time::sleep(Duration::from_millis(verify_delay_ms)).await;
-                let wake_prefix = format!("[Orbit wake task={}", ctx.task_id);
-                if let Ok(after) = run_tmux_with_timeout(
-                    &tmux_bin,
-                    &["capture-pane", "-p", "-e", "-t", pane],
-                    tmux_timeout,
-                )
-                .await
-                    && after.status.success()
-                {
-                    let after_text = String::from_utf8_lossy(&after.stdout);
-                    if prompt_contains_unsent_text(&after_text, &wake_prefix) {
-                        let _ = run_tmux_with_timeout(
-                            &tmux_bin,
+            deliver_with_verify(
+                spec,
+                &ctx.prompt_text,
+                &ctx.task_id,
+                readiness,
+                |safe_prompt| async move {
+                    SendOutcome::from_result(
+                        run_tmux_with_timeout(
+                            tmux_bin_ref,
+                            &["send-keys", "-t", pane, "-l", &safe_prompt],
+                            tmux_timeout,
+                        )
+                        .await,
+                    )
+                },
+                || async {
+                    SendOutcome::from_result(
+                        run_tmux_with_timeout(
+                            tmux_bin_ref,
                             &["send-keys", "-t", pane, "Enter"],
                             tmux_timeout,
                         )
-                        .await;
-                        enter_retried = true;
-                    }
-                }
-            }
-
-            let mut payload = readiness.payload.unwrap_or_else(|| json!({ "pane": pane }));
-            if let Some(obj) = payload.as_object_mut() {
-                obj.insert("enter_retried".to_string(), json!(enter_retried));
-            }
-            DeliveryReceipt {
-                transport: TransportKind::TmuxPane,
-                status: DeliveryStatus::Delivered,
-                detail: if enter_retried {
-                    format!(
-                        "tmux pane {pane} verified clean draft_wait and injected wake prompt (retried Enter once)"
+                        .await,
                     )
-                } else {
-                    format!("tmux pane {pane} verified clean draft_wait and injected wake prompt")
                 },
-                response_payload: Some(payload),
-            }
+                || async {
+                    run_tmux_with_timeout(
+                        tmux_bin_ref,
+                        &["capture-pane", "-p", "-e", "-t", pane],
+                        tmux_timeout,
+                    )
+                    .await
+                    .ok()
+                    .filter(|after| after.status.success())
+                    .map(|after| String::from_utf8_lossy(&after.stdout).to_string())
+                },
+            )
+            .await
         })
     }
 

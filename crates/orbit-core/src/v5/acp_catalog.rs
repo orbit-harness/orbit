@@ -9,12 +9,172 @@ use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::bundle::HARNESSES_JSON;
 use crate::v5::local_hostname;
+
+/// Parsed embedded `harnesses.json` (single source of truth for runtime harness metadata).
+static EMBEDDED_HARNESSES: LazyLock<Value> =
+    LazyLock::new(|| serde_json::from_str(HARNESSES_JSON).unwrap_or(Value::Null));
+
+/// Canonical installable harness ids derived from `harnesses.json` entries that declare both
+/// `router_default` and `skills_dir`, ordered canonically (`pi`, `antigravity`, `codex`,
+/// `claude-code`, then any extra installable entries sorted).
+pub fn installable_harness_ids() -> Vec<String> {
+    let Some(harnesses) = EMBEDDED_HARNESSES
+        .get("harnesses")
+        .and_then(Value::as_object)
+    else {
+        return Vec::new();
+    };
+    let present: Vec<&str> = harnesses
+        .iter()
+        .filter(|(_, entry)| {
+            entry.get("router_default").is_some_and(|r| !r.is_null())
+                && entry.get("skills_dir").is_some_and(|s| s.is_string())
+        })
+        .map(|(id, _)| id.as_str())
+        .collect();
+    let mut out: Vec<String> = Vec::new();
+    for id in crate::bundle::SUPPORTED_HARNESSES {
+        if present.contains(id) {
+            out.push((*id).to_string());
+        }
+    }
+    let mut extras: Vec<String> = present
+        .into_iter()
+        .filter(|id| !out.iter().any(|o| o == id))
+        .map(str::to_string)
+        .collect();
+    extras.sort();
+    out.extend(extras);
+    out
+}
+
+/// Canonicalize a user-supplied harness name/alias/binary to its `harnesses.json` id.
+///
+/// Matches case-insensitively against harness ids, `wake_capabilities.acp_aliases`,
+/// `acp_adapter_bin`, the first `cold_resume_cmd` token, and `acp_agents` ids / `bin` / `aliases`.
+pub fn canonicalize_harness_id(raw: &str) -> Option<String> {
+    let needle = raw.trim().to_ascii_lowercase();
+    if needle.is_empty() {
+        return None;
+    }
+    let root = &*EMBEDDED_HARNESSES;
+
+    if let Some(harnesses) = root.get("harnesses").and_then(Value::as_object) {
+        if let Some((id, _)) = harnesses
+            .iter()
+            .find(|(id, _)| id.eq_ignore_ascii_case(&needle))
+        {
+            return Some(id.clone());
+        }
+        for (id, entry) in harnesses {
+            let Some(wake) = entry.get("wake_capabilities") else {
+                continue;
+            };
+            if wake
+                .get("acp_adapter_bin")
+                .and_then(Value::as_str)
+                .is_some_and(|b| b.eq_ignore_ascii_case(&needle))
+            {
+                return Some(id.clone());
+            }
+            if wake
+                .get("acp_aliases")
+                .and_then(Value::as_array)
+                .is_some_and(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .any(|a| a.eq_ignore_ascii_case(&needle))
+                })
+            {
+                return Some(id.clone());
+            }
+            if wake
+                .get("cold_resume_cmd")
+                .and_then(Value::as_array)
+                .and_then(|arr| arr.first())
+                .and_then(Value::as_str)
+                .is_some_and(|first| first.eq_ignore_ascii_case(&needle))
+            {
+                return Some(id.clone());
+            }
+        }
+    }
+
+    if let Some(agents) = root.get("acp_agents").and_then(Value::as_object) {
+        if let Some((id, _)) = agents
+            .iter()
+            .find(|(id, _)| id.eq_ignore_ascii_case(&needle))
+        {
+            return Some(id.clone());
+        }
+        for (id, entry) in agents {
+            if entry
+                .get("bin")
+                .and_then(Value::as_str)
+                .is_some_and(|b| b.eq_ignore_ascii_case(&needle))
+            {
+                return Some(id.clone());
+            }
+            if entry
+                .get("aliases")
+                .and_then(Value::as_array)
+                .is_some_and(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .any(|a| a.eq_ignore_ascii_case(&needle))
+                })
+            {
+                return Some(id.clone());
+            }
+        }
+    }
+    None
+}
+
+/// Returns true when `raw` resolves to a known harness/agent id, alias, or CLI binary in
+/// `harnesses.json` (preserves every legacy `tmux::is_known_agent_harness` token).
+pub fn is_known_harness_id(raw: &str) -> bool {
+    canonicalize_harness_id(raw).is_some()
+}
+
+/// Read the `skills_dir` for a harness id (or alias) from `harnesses.json`.
+pub fn harness_skills_dir(harness_id: &str) -> Option<String> {
+    let canonical = canonicalize_harness_id(harness_id)?;
+    EMBEDDED_HARNESSES
+        .get("harnesses")?
+        .get(&canonical)?
+        .get("skills_dir")?
+        .as_str()
+        .map(str::to_string)
+}
+
+/// Format the catalog `wake_capabilities.cold_resume_cmd` for `harness`, substituting
+/// `{session_id}` in each argument token.
+pub fn format_cold_resume_command(harness: &str, session_id: &str) -> Option<String> {
+    let canonical = canonicalize_harness_id(harness)?;
+    let cmd = EMBEDDED_HARNESSES
+        .get("harnesses")?
+        .get(&canonical)?
+        .get("wake_capabilities")?
+        .get("cold_resume_cmd")?
+        .as_array()?;
+    let parts: Vec<String> = cmd
+        .iter()
+        .filter_map(Value::as_str)
+        .map(|arg| arg.replace("{session_id}", session_id))
+        .collect();
+    if parts.is_empty() {
+        return None;
+    }
+    Some(parts.join(" "))
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AcpHarnessSpec {
@@ -475,6 +635,94 @@ mod tests {
 
         let pi = find_acp_harness("pi", None).expect("pi");
         assert_eq!(pi.npx_package.as_deref(), Some("pi-acp"));
+    }
+
+    #[test]
+    fn catalog_helpers_drive_harness_ids_aliases_skills_and_resume_commands() {
+        assert_eq!(
+            installable_harness_ids(),
+            crate::bundle::SUPPORTED_HARNESSES
+                .iter()
+                .map(|s| s.to_string())
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            canonicalize_harness_id("agy").as_deref(),
+            Some("antigravity")
+        );
+        assert_eq!(
+            canonicalize_harness_id("AgY").as_deref(),
+            Some("antigravity")
+        );
+        assert_eq!(
+            canonicalize_harness_id("claude").as_deref(),
+            Some("claude-code")
+        );
+        assert_eq!(
+            canonicalize_harness_id("claude-agent-acp").as_deref(),
+            Some("claude-code")
+        );
+        assert_eq!(canonicalize_harness_id("pi-acp").as_deref(), Some("pi"));
+        assert_eq!(
+            canonicalize_harness_id("codex-acp").as_deref(),
+            Some("codex")
+        );
+        assert_eq!(canonicalize_harness_id("gemini").as_deref(), Some("gemini"));
+        assert_eq!(
+            canonicalize_harness_id("cursor-agent").as_deref(),
+            Some("cursor")
+        );
+        assert_eq!(canonicalize_harness_id("unknown-harness"), None);
+
+        for legacy in [
+            "pi",
+            "antigravity",
+            "agy",
+            "claude",
+            "claude-code",
+            "codex",
+            "gemini",
+            "opencode",
+            "cursor",
+            "goose",
+            "amp",
+            "cline",
+            "kimi-code",
+            "qwen-code",
+        ] {
+            assert!(
+                is_known_harness_id(legacy),
+                "legacy token {legacy} must stay known"
+            );
+        }
+        assert!(!is_known_harness_id("not-a-real-harness"));
+
+        assert_eq!(harness_skills_dir("pi").as_deref(), Some(".agents/skills"));
+        assert_eq!(harness_skills_dir("agy").as_deref(), Some(".agents/skills"));
+        assert_eq!(
+            harness_skills_dir("claude").as_deref(),
+            Some(".claude/skills")
+        );
+        assert_eq!(harness_skills_dir("unknown"), None);
+
+        assert_eq!(
+            format_cold_resume_command("agy", "sess_1").as_deref(),
+            Some("agy --resume sess_1")
+        );
+        assert_eq!(
+            format_cold_resume_command("claude", "sess_1").as_deref(),
+            Some("claude --resume sess_1")
+        );
+        assert_eq!(
+            format_cold_resume_command("pi", "sess_1").as_deref(),
+            Some("pi --session sess_1")
+        );
+        assert_eq!(
+            format_cold_resume_command("codex", "sess_1").as_deref(),
+            Some("codex exec resume sess_1")
+        );
+        assert_eq!(format_cold_resume_command("gemini", "sess_1"), None);
+        assert_eq!(format_cold_resume_command("unknown", "sess_1"), None);
     }
 
     #[test]
