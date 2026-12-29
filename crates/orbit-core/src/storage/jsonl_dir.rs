@@ -6,6 +6,7 @@ use std::thread;
 use std::time::Duration;
 
 use crate::OrbitError;
+use crate::common::{check_task, is_valid_task_id};
 use crate::lock::AdvisoryLock;
 use crate::root::{ROOT_INDEX, STATE_DIR, safe_relative_path, validate_canonical_root};
 use crate::storage::{
@@ -17,7 +18,6 @@ use crate::storage::{
     apply_set_state_transition, apply_upsert_slice_transition, build_created_task, filter_events,
     require_writable,
 };
-use crate::v4::reader::{check_task, is_valid_task_id};
 use crate::v5::now_board_timestamp;
 use crate::v5::projector::{
     project_orbit_index, project_shared_readme, render_hot_state_md_with_root,

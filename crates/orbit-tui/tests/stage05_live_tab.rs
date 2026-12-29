@@ -1674,9 +1674,9 @@ fn board_syncs_on_tick_log_shows_live_running_badge_and_suppresses_sender_double
     fs::write(
         daemon_dir.join("effects.jsonl"),
         concat!(
-            r#"{"ticket_id":"wk_1","task_id":"sync_task","target_role":"planner","status":"in_flight"}"#,
+            r#"{"effect_id":"eff_wk_1","ticket_id":"wk_1","task_id":"sync_task","target_role":"planner","transport":"handoff_guard","status":"in_flight","attempt":0,"detail":"test","ts":"2026-12-25 12:00"}"#,
             "\n",
-            r#"{"ticket_id":"wk_2","task_id":"sync_task","target_role":"executor","status":"in_flight"}"#,
+            r#"{"effect_id":"eff_wk_2","ticket_id":"wk_2","task_id":"sync_task","target_role":"executor","transport":"handoff_guard","status":"in_flight","attempt":0,"detail":"test","ts":"2026-12-25 12:00"}"#,
             "\n"
         ),
     )

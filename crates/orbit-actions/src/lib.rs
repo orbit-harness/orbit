@@ -10,15 +10,10 @@
 //! - Saving a handoff with `WakeTriggerPolicy::NoWake` records the handoff without enqueuing
 //!   any wake ticket (matching RFC 0003's "Save alone produces no wake ticket" invariant).
 
-use std::collections::BTreeMap;
-use std::fs::{self, OpenOptions};
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use orbit_core::OrbitError;
-use orbit_core::lock::AdvisoryLock;
-use orbit_core::root::safe_relative_path;
 use orbit_core::storage::{
     AcquireClaimRequest, AnswerCardRequest, DecisionV5Request, HandoffV5Request, JsonlDirStorage,
     OpenCardRequest, OpenMode, ReleaseClaimRequest, SetStateV5Request, Storage,
@@ -35,7 +30,7 @@ use orbit_core::v5::sessions::{
     list_sessions, set_task_acp_permission_policy, set_task_execution_policy, unbind_role,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 /// Controls whether a `handoff` action evaluates always-on wake policy after persisting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -285,8 +280,8 @@ pub fn handoff(
     if let Some(ref role) = caller_role {
         let moved_ownership_away = inferred_role.as_deref() != Some(role.as_str())
             && (explicit_next || expected_rev_provided);
-        if cur.state.is_terminal() || moved_ownership_away {
-            let _ = retire_pending_wakes_as_superseded(
+        if (cur.state.is_terminal() || moved_ownership_away)
+            && let Err(e) = retire_pending_wakes_as_superseded(
                 root,
                 &rw,
                 &cur.task_id,
@@ -295,6 +290,11 @@ pub fn handoff(
                 &req.actor,
                 cur.state.is_terminal(),
                 lock_timeout,
+            )
+        {
+            eprintln!(
+                "orbit-actions: failed to retire pending wakes for task '{}' role '{role}': {e}",
+                cur.task_id
             );
         }
     }
@@ -719,9 +719,8 @@ fn retire_pending_wakes_as_superseded(
     task_is_terminal: bool,
     lock_timeout: f64,
 ) -> Result<usize, OrbitError> {
-    let pending_tickets: Vec<InboxMessage> = storage
-        .read_inbox(role)
-        .unwrap_or_default()
+    let pending_tickets: Vec<orbit_core::effects::RetireWakeTicket> = storage
+        .read_inbox(role)?
         .into_iter()
         .filter(|m| {
             m.kind == "wake"
@@ -734,96 +733,22 @@ fn retire_pending_wakes_as_superseded(
                         .filter(|s| !s.is_empty())
                         .is_none_or(|seat| seat == actor))
         })
+        .map(|m| orbit_core::effects::RetireWakeTicket {
+            ticket_id: m.id,
+            task_id: task_id.to_string(),
+            target_role: role.to_string(),
+        })
         .collect();
     if pending_tickets.is_empty() {
         return Ok(0);
     }
-
-    const EFFECTS_REL: &str = ".orbit/daemon/effects.jsonl";
-    let _lock = AdvisoryLock::acquire(root, EFFECTS_REL, lock_timeout)?;
-    let path = safe_relative_path(root, EFFECTS_REL, true)?;
-    let mut latest_status: BTreeMap<String, String> = BTreeMap::new();
-    let mut valid_end = 0usize;
-    let mut had_torn = false;
-    if path.exists() {
-        let bytes = fs::read(&path)?;
-        let mut offset = 0usize;
-        while offset < bytes.len() {
-            let line_end = bytes[offset..]
-                .iter()
-                .position(|&b| b == b'\n')
-                .map(|p| offset + p + 1)
-                .unwrap_or(bytes.len());
-            let slice = &bytes[offset..line_end];
-            let trimmed = std::str::from_utf8(slice).map(str::trim).unwrap_or("");
-            if trimmed.is_empty() {
-                valid_end = line_end;
-                offset = line_end;
-                continue;
-            }
-            if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
-                if let (Some(tid), Some(st)) = (
-                    val.get("ticket_id").and_then(Value::as_str),
-                    val.get("status").and_then(Value::as_str),
-                ) {
-                    latest_status.insert(tid.to_string(), st.to_string());
-                }
-                valid_end = line_end;
-                offset = line_end;
-            } else {
-                had_torn = true;
-                break;
-            }
-        }
-    }
-
-    let mut to_append = Vec::new();
-    let ts = now_board_timestamp();
-    for ticket in pending_tickets {
-        // Never overwrite terminal OR currently `in_flight` tickets (preserves crash recovery WAL).
-        let skip = latest_status.get(&ticket.id).is_some_and(|st| {
-            matches!(
-                st.as_str(),
-                "in_flight" | "delivered" | "superseded" | "failed" | "unverifiable"
-            )
-        });
-        if skip {
-            continue;
-        }
-        latest_status.insert(ticket.id.clone(), "superseded".to_string());
-        let seed = format!("{}:superseded:0:{superseding_event_id}:{ts}", ticket.id);
-        let eff_id = format!("eff_{}", &sha256_hex(seed.as_bytes())[..12]);
-        let rec = json!({
-            "effect_id": eff_id,
-            "ticket_id": ticket.id,
-            "task_id": task_id,
-            "target_role": role,
-            "transport": "handoff_guard",
-            "status": "superseded",
-            "attempt": 0,
-            "detail": format!("superseded by {actor} handoff {superseding_event_id}"),
-            "ts": ts,
-        });
-        to_append.push(serde_json::to_string(&rec).map_err(|e| {
-            OrbitError::invalid(format!("serialize superseded effect record: {e}"))
-        })?);
-    }
-
-    if to_append.is_empty() {
-        return Ok(0);
-    }
-    if had_torn {
-        let f = OpenOptions::new().write(true).open(&path)?;
-        f.set_len(valid_end as u64)?;
-        f.sync_all()?;
-    }
-    let mut file = OpenOptions::new().create(true).append(true).open(&path)?;
-    for mut line in to_append.iter().cloned() {
-        line.push('\n');
-        file.write_all(line.as_bytes())?;
-    }
-    file.sync_all()?;
-    Ok(to_append.len())
+    orbit_core::effects::EffectJournal::retire_pending_wakes(
+        root,
+        &pending_tickets,
+        actor,
+        superseding_event_id,
+        lock_timeout,
+    )
 }
 
 /// Bind a human-controlled session to `(task_id, role)`.
@@ -1154,5 +1079,32 @@ mod tests {
 
         let _ = fs::remove_dir_all(root_a.parent().unwrap());
         let _ = fs::remove_dir_all(root_b.parent().unwrap());
+    }
+    #[test]
+    fn retire_pending_wakes_surfaces_oversized_inbox_error() {
+        let (root, _trust) = temp_root("oversized-inbox");
+        seed_task(&root, "wake_task");
+        let inbox = root.join(".orbit/inbox/executor.jsonl");
+        fs::create_dir_all(inbox.parent().unwrap()).unwrap();
+        let f = fs::File::create(&inbox).unwrap();
+        f.set_len(33 * 1024 * 1024).unwrap();
+        drop(f);
+        let rw = JsonlDirStorage::open(&root, OpenMode::ReadOnly).unwrap();
+        let err = retire_pending_wakes_as_superseded(
+            &root,
+            &rw,
+            "wake_task",
+            "executor",
+            "ev_000001_wake",
+            "planner/p1",
+            false,
+            2.0,
+        )
+        .expect_err("oversized inbox must surface an explicit error");
+        assert!(
+            err.to_string().contains("maximum safe size"),
+            "unexpected error: {err}"
+        );
+        let _ = fs::remove_dir_all(root.parent().unwrap());
     }
 }

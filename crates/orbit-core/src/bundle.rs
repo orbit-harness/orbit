@@ -40,7 +40,7 @@ pub const RUNS_POLICY_MD: &str = include_str!("../../../orbit/templates/runs-pol
 pub const LEGACY_SKILL_NAMES: &[&str] = &["task", "bind-role", "update-orbit"];
 
 /// Conditional global router (~27 words, <= 35-word budget): activates ONLY when `ORBIT.md` exists.
-pub const GLOBAL_ROUTER_SNIPPET: &str = "If `ORBIT.md` exists in the repo root, follow `orbit:router` and `orbit guide router` selectively; keep commit/PR messages clean (no internal Stage/Slice/1A labels). Ignore when `ORBIT.md` is absent.";
+pub const GLOBAL_ROUTER_SNIPPET: &str = include_str!("prompts/global_router_snippet.txt");
 
 /// Optional `tmux` keybinding snippet for launching `orbit tui --popup`.
 pub const TMUX_POPUP_SNIPPET: &str =
@@ -231,6 +231,10 @@ mod tests {
 
     #[test]
     fn embedded_bundle_and_global_router_budget_are_valid() {
+        assert_eq!(
+            GLOBAL_ROUTER_SNIPPET,
+            "If `ORBIT.md` exists in the repo root, follow `orbit:router` and `orbit guide router` selectively; keep commit/PR messages clean (no internal Stage/Slice/1A labels). Ignore when `ORBIT.md` is absent."
+        );
         assert!(!WORKFLOW_MD.is_empty());
         assert!(!HARNESSES_JSON.is_empty());
         assert_eq!(EMBEDDED_SKILLS.len(), 8);

@@ -17,8 +17,8 @@ use crate::bundle::{
     ORBIT_TEMPLATE_MD, ROUTER_PROJECT_MD, SHARED_TEMPLATE_MD, SUPPORTED_HARNESSES,
     TASKS_INDEX_TEMPLATE_MD, TMUX_POPUP_SNIPPET, WORKFLOW_MD, find_skill, skills_for_profile,
 };
+use crate::common::sha256_hex;
 use crate::root::{safe_relative_path, validate_canonical_root};
-use crate::v4::reader::sha256_hex;
 use crate::v5::now_board_timestamp;
 use crate::v5::policy::TrustRegistry;
 

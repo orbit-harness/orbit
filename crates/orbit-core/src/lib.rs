@@ -7,6 +7,8 @@
 //!   paired with a thin `CoordBridge` for CAS-safe v4 mutations.
 
 pub mod bundle;
+pub mod common;
+pub mod effects;
 pub mod error;
 pub mod guide;
 pub mod install;

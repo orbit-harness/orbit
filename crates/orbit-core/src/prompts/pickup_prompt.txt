@@ -1,0 +1,1 @@
+Work on task {task}: read ORBIT.md and {board}{stage_part}{rev_part}, then pick up Next ({next_text}).

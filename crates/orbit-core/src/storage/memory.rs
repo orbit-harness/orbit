@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::OrbitError;
+use crate::common::check_task;
 use crate::storage::{
     AcquireClaimRequest, AnswerCardRequest, CompactEventsRequest, CreateTaskRequest,
     DecisionV5Request, EventQuery, HandoffV5Request, OpenCardRequest, OpenMode,
@@ -11,7 +12,6 @@ use crate::storage::{
     apply_set_state_transition, apply_upsert_slice_transition, build_created_task, filter_events,
     require_writable,
 };
-use crate::v4::reader::check_task;
 use crate::v5::now_board_timestamp;
 use crate::v5::schema::{
     ClaimRecordV5, ClaimsFileV5, DecisionCard, InboxMessage, OrbitEvent, TaskSlice, TaskStateV5,

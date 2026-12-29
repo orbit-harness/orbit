@@ -519,6 +519,8 @@ pub fn truncate_single_line(raw: &str, max_chars: usize) -> String {
 }
 
 /// Build a compact, bounded single-line wake prompt pointing the target role to `state.md`.
+const WAKE_PROMPT_TEMPLATE: &str = include_str!("../prompts/wake_prompt.txt");
+
 pub fn build_wake_prompt(
     task_id: &str,
     role: &str,
@@ -533,9 +535,12 @@ pub fn build_wake_prompt(
         format!(" (rev {rev_short})")
     };
     let short_summary = truncate_single_line(summary, 120);
-    let prompt = format!(
-        "[Orbit wake task={task_id} role={role} from={from_actor}] Read .orbit/tasks/{task_id}/state.md{rev_tag} — {short_summary}"
-    );
+    let prompt = WAKE_PROMPT_TEMPLATE
+        .replace("{task_id}", task_id)
+        .replace("{role}", role)
+        .replace("{rev_tag}", &rev_tag)
+        .replace("{from_actor}", from_actor)
+        .replace("{short_summary}", &short_summary);
     truncate_single_line(&prompt, 240)
 }
 
@@ -723,6 +728,24 @@ mod tests {
         assert_eq!(
             safe_subprocess_timeout(99.0),
             std::time::Duration::from_secs(15)
+        );
+    }
+
+    #[test]
+    fn wake_prompt_template_is_byte_identical_to_legacy_format() {
+        assert_eq!(
+            build_wake_prompt(
+                "orbit_refactor",
+                "executor",
+                "planner/agy-rex",
+                "Delegated Stage 03",
+                "de94020b194595a0b46f3845",
+            ),
+            "[Orbit wake task=orbit_refactor role=executor from=planner/agy-rex] Read .orbit/tasks/orbit_refactor/state.md (rev de94020b) — Delegated Stage 03"
+        );
+        assert_eq!(
+            build_wake_prompt("demo", "planner", "executor/pi-1", "Ping", ""),
+            "[Orbit wake task=demo role=planner from=executor/pi-1] Read .orbit/tasks/demo/state.md — Ping"
         );
     }
 }

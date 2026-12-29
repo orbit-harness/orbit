@@ -10,8 +10,8 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use crate::OrbitError;
+use crate::common::{check_task, sanitize_line, sha256_hex};
 use crate::model::{ClaimItem, GlobalStatus, STATUS_SCHEMA_VERSION, TaskStatus, TaskSummary};
-use crate::v4::reader::{check_task, sanitize_line, sha256_hex};
 use crate::v5::dag::{
     ReadyItem, ready_slices as dag_ready_slices, ready_tasks as dag_ready_tasks,
     validate_slice_dag, validate_task_dag,

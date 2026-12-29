@@ -1,0 +1,1 @@
+If `ORBIT.md` exists in the repo root, follow `orbit:router` and `orbit guide router` selectively; keep commit/PR messages clean (no internal Stage/Slice/1A labels). Ignore when `ORBIT.md` is absent.

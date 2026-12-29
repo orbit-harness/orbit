@@ -1,0 +1,1 @@
+[Orbit wake task={task_id} role={role} from={from_actor}] Read .orbit/tasks/{task_id}/state.md{rev_tag} — {short_summary}

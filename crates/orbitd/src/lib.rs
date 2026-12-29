@@ -92,6 +92,8 @@ pub struct DaemonStatusReport {
     pub effect_counts: BTreeMap<String, usize>,
     pub pending_inbox_by_role: BTreeMap<String, usize>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inbox_errors: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deferred_wakes: Vec<DeferredWakeSummary>,
     pub total_effects: usize,
 }
@@ -117,13 +119,23 @@ pub fn daemon_status(root: &Path) -> Result<DaemonStatusReport, OrbitError> {
 
     let ro = JsonlDirStorage::open(&canonical, OpenMode::ReadOnly)?;
     let mut pending_inbox_by_role = BTreeMap::new();
+    let mut inbox_errors: Vec<String> = Vec::new();
     for role in ROLE_LANES {
-        let msgs = ro.read_inbox(role).unwrap_or_default();
-        let pending = msgs
-            .iter()
-            .filter(|m| m.kind == "wake" && !EffectJournal::is_ticket_terminal(&latest, &m.id))
-            .count();
-        pending_inbox_by_role.insert((*role).to_string(), pending);
+        match ro.read_inbox(role) {
+            Ok(msgs) => {
+                let pending = msgs
+                    .iter()
+                    .filter(|m| {
+                        m.kind == "wake" && !EffectJournal::is_ticket_terminal(&latest, &m.id)
+                    })
+                    .count();
+                pending_inbox_by_role.insert((*role).to_string(), pending);
+            }
+            Err(e) => {
+                inbox_errors.push(format!("{role}: {e}"));
+                pending_inbox_by_role.insert((*role).to_string(), 0);
+            }
+        }
     }
 
     let active_task_ids: std::collections::HashSet<String> = ro
@@ -167,6 +179,7 @@ pub fn daemon_status(root: &Path) -> Result<DaemonStatusReport, OrbitError> {
         pid_info,
         effect_counts,
         pending_inbox_by_role,
+        inbox_errors,
         deferred_wakes,
         total_effects: effects.len(),
     })
@@ -366,5 +379,67 @@ pub fn stop_daemon(root: &Path) -> Result<serde_json::Value, OrbitError> {
         Err(OrbitError::invalid(
             "orbit daemon stop is not supported on this platform",
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_root(tag: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "orbitd-lib-{tag}-{}-{seq}-{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        fs::canonicalize(&dir).unwrap()
+    }
+
+    #[test]
+    fn daemon_status_surfaces_inbox_errors_and_omits_when_healthy() {
+        let root = temp_root("status-inbox");
+        let healthy = daemon_status(&root).unwrap();
+        assert!(healthy.inbox_errors.is_empty());
+        let healthy_json = serde_json::to_value(&healthy).unwrap();
+        assert!(
+            healthy_json.get("inbox_errors").is_none(),
+            "healthy daemon status JSON must omit inbox_errors: {healthy_json}"
+        );
+
+        let inbox_dir = root.join(".orbit/inbox");
+        fs::create_dir_all(&inbox_dir).unwrap();
+        let oversized = inbox_dir.join("executor.jsonl");
+        let f = fs::File::create(&oversized).unwrap();
+        f.set_len(33 * 1024 * 1024).unwrap();
+        drop(f);
+
+        let status = daemon_status(&root).unwrap();
+        assert_eq!(status.inbox_errors.len(), 1, "{:?}", status.inbox_errors);
+        assert!(
+            status.inbox_errors[0].starts_with("executor: "),
+            "unexpected inbox_errors: {:?}",
+            status.inbox_errors
+        );
+        assert!(status.inbox_errors[0].contains("maximum safe size"));
+        assert_eq!(status.pending_inbox_by_role.get("executor"), Some(&0));
+        let status_json = serde_json::to_value(&status).unwrap();
+        assert!(
+            status_json["inbox_errors"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e.as_str().unwrap_or("").starts_with("executor: "))
+        );
+        let _ = fs::remove_dir_all(&root);
     }
 }

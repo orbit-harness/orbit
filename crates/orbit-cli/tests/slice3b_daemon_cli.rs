@@ -354,3 +354,45 @@ printf '{"type":"ack","accepted":true}\n'
     assert_eq!(bg_stop["stopped"], true);
     assert_eq!(bg_stop["pid"], bg_pid);
 }
+
+#[test]
+fn scenario_oversized_inbox_is_visible_in_daemon_status_json_and_text() {
+    let area = TempArea::new("oversized_inbox_status");
+    let inbox_dir = area.root().join(".orbit/inbox");
+    fs::create_dir_all(&inbox_dir).expect("create inbox dir");
+    let oversized = inbox_dir.join("executor.jsonl");
+    let f = fs::File::create(&oversized).expect("create oversized inbox");
+    f.set_len(33 * 1024 * 1024).expect("size oversized inbox");
+    drop(f);
+
+    let json_out = orbit_root(&area, &["daemon", "status", "--format", "json"]);
+    let status = success_json(&json_out);
+    let errors = status["inbox_errors"]
+        .as_array()
+        .unwrap_or_else(|| panic!("missing inbox_errors in status: {status}"));
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(
+        errors[0].as_str().unwrap_or("").starts_with("executor: "),
+        "unexpected inbox_errors: {errors:?}"
+    );
+    assert_eq!(status["pending_inbox_by_role"]["executor"], 0);
+
+    let text_out = orbit_root(&area, &["daemon", "status", "--format", "text"]);
+    assert_exit(&text_out, 0);
+    let text = String::from_utf8_lossy(&text_out.stdout);
+    assert!(
+        text.contains("inbox error: executor: "),
+        "daemon status text must surface inbox errors: {text}"
+    );
+
+    // Healthy repo (inbox removed) must omit inbox_errors from JSON entirely.
+    fs::remove_file(&oversized).expect("remove oversized inbox");
+    let healthy = success_json(&orbit_root(
+        &area,
+        &["daemon", "status", "--format", "json"],
+    ));
+    assert!(
+        healthy.get("inbox_errors").is_none(),
+        "healthy daemon status must omit inbox_errors: {healthy}"
+    );
+}

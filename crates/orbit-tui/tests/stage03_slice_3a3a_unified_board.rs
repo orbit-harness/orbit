@@ -532,7 +532,7 @@ fn live_runtime_sync_tracks_orbitd_working_queued_idle_and_exited() {
     .unwrap();
     fs::write(
         root.join(".orbit/daemon/effects.jsonl"),
-        "{\"ticket_id\":\"t1\",\"task_id\":\"live_task\",\"target_role\":\"planner\",\"status\":\"in_flight\"}\n",
+        "{\"effect_id\":\"eff_t1\",\"ticket_id\":\"t1\",\"task_id\":\"live_task\",\"target_role\":\"planner\",\"transport\":\"handoff_guard\",\"status\":\"in_flight\",\"attempt\":0,\"detail\":\"test\",\"ts\":\"2026-12-25 12:00\"}\n",
     )
     .unwrap();
     let wake_msg = InboxMessage {
@@ -690,7 +690,7 @@ fn live_runtime_sync_tracks_orbitd_working_queued_idle_and_exited() {
     .unwrap();
     fs::write(
         root.join(".orbit/daemon/effects.jsonl"),
-        "{\"ticket_id\":\"t1\",\"task_id\":\"live_task\",\"target_role\":\"planner\",\"status\":\"completed\"}\n",
+        "{\"effect_id\":\"eff_t1_done\",\"ticket_id\":\"t1\",\"task_id\":\"live_task\",\"target_role\":\"planner\",\"transport\":\"handoff_guard\",\"status\":\"delivered\",\"attempt\":1,\"detail\":\"test\",\"ts\":\"2026-12-25 12:01\"}\n",
     )
     .unwrap();
     let rt = load_live_runtime(

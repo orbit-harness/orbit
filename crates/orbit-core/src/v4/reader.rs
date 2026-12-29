@@ -4,14 +4,13 @@ use std::io::Read;
 use std::path::Path;
 
 use chrono::{Local, NaiveDateTime};
-use sha2::{Digest, Sha256};
 
 use crate::OrbitError;
+use crate::common::resolve_stage_file;
 use crate::model::{
     ClaimItem, GlobalStatus, STATUS_SCHEMA_VERSION, TaskStatus, TaskSummary, UnreadableTask,
 };
 use crate::root::{STATE_DIR, safe_relative_path};
-use crate::v4::workspace::resolve_stage_file;
 
 pub const MAX_BYTES: usize = 2 * 1024 * 1024;
 pub const SHARED_REL: &str = ".orbit/shared/README.md";
@@ -20,68 +19,11 @@ const CLAIMS_END: &str = "<!-- orbit:claims:end -->";
 const CLAIMS_HEADER: &str = "| Claim | Task | Session | Resources | Since | Job |";
 const CLAIMS_SEPARATOR: &str = "|---|---|---|---|---|---|";
 const TERMINAL_STATES: &[&str] = &["done", "cancelled"];
-const VALID_ROLES: &[&str] = &["planner", "executor", "reviewer", "solo"];
 
-pub fn is_valid_task_id(value: &str) -> bool {
-    if value.is_empty() || value.len() > 64 {
-        return false;
-    }
-    let bytes = value.as_bytes();
-    if !bytes[0].is_ascii_lowercase() {
-        return false;
-    }
-    if bytes.ends_with(b"_") {
-        return false;
-    }
-    let mut prev_underscore = false;
-    for &b in bytes {
-        if b == b'_' {
-            if prev_underscore {
-                return false;
-            }
-            prev_underscore = true;
-        } else if b.is_ascii_lowercase() || b.is_ascii_digit() {
-            prev_underscore = false;
-        } else {
-            return false;
-        }
-    }
-    true
-}
-
-pub fn check_task(value: &str) -> Result<(), OrbitError> {
-    if !is_valid_task_id(value) {
-        return Err(OrbitError::invalid(
-            "task must be snake_case, start with a letter, and be <=64 characters",
-        ));
-    }
-    Ok(())
-}
-
-pub fn is_valid_session(value: &str) -> bool {
-    if value.is_empty() || value.len() > 140 {
-        return false;
-    }
-    let rest = if let Some((role, rem)) = value.split_once('/') {
-        if !VALID_ROLES.contains(&role) {
-            return false;
-        }
-        rem
-    } else {
-        value
-    };
-    if rest.is_empty() || rest.len() > 128 {
-        return false;
-    }
-    let mut chars = rest.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    if !first.is_ascii_alphanumeric() {
-        return false;
-    }
-    chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | ':' | '-'))
-}
+use crate::common::VALID_ROLES;
+pub use crate::common::{
+    check_task, is_valid_session, is_valid_task_id, sanitize_line, sha256_hex,
+};
 
 fn check_cell(value: &str) -> Result<&str, OrbitError> {
     if value.is_empty() || value.len() > 512 || value != value.trim() {
@@ -123,43 +65,6 @@ fn overlaps(left: &str, right: &str) -> bool {
         || right
             .strip_prefix(left)
             .is_some_and(|rest| rest.starts_with('/'))
-}
-
-pub fn sha256_hex(bytes: &[u8]) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(bytes);
-    format!("{:x}", hasher.finalize())
-}
-
-pub fn sanitize_line(value: &str, max_len: usize) -> String {
-    if value.is_empty() {
-        return String::new();
-    }
-    let mut cleaned = String::with_capacity(value.len());
-    for ch in value.chars() {
-        let code = ch as u32;
-        if matches!(ch, '\r' | '\n' | '\t') {
-            cleaned.push(' ');
-        } else if code < 32
-            || code == 127
-            || (0x80..0xA0).contains(&code)
-            || ch == '\u{2028}'
-            || ch == '\u{2029}'
-        {
-            continue;
-        } else {
-            cleaned.push(ch);
-        }
-    }
-    let collapsed: String = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
-    let char_count = collapsed.chars().count();
-    if char_count > max_len && max_len > 0 {
-        let mut out: String = collapsed.chars().take(max_len - 1).collect();
-        out.push('…');
-        out
-    } else {
-        collapsed
-    }
 }
 
 fn read_bounded_bytes(root: &Path, relative: &str) -> Result<Option<Vec<u8>>, OrbitError> {

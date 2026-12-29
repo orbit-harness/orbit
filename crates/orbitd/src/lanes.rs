@@ -339,7 +339,13 @@ impl DaemonRuntime {
         let now = tokio::time::Instant::now();
 
         for role in ROLE_LANES {
-            let msgs = ro.read_inbox(role).unwrap_or_default();
+            let msgs = match ro.read_inbox(role) {
+                Ok(msgs) => msgs,
+                Err(e) => {
+                    eprintln!("orbitd: error reading inbox '{role}': {e}");
+                    continue;
+                }
+            };
             // Group ALL non-terminal wake tickets per `(task_id, role, target_seat)` BEFORE
             // checking `deferred_backoff` so a newer/forced wake cleanly supersedes any sleeping
             // deferred ticket for the SAME seat while keeping sibling seats in the same role
@@ -458,7 +464,13 @@ pub async fn run_tick(cfg: &LaneConfig) -> Result<TickReport, OrbitError> {
 
     let mut handles = Vec::new();
     for role in ROLE_LANES {
-        let msgs = ro.read_inbox(role).unwrap_or_default();
+        let msgs = match ro.read_inbox(role) {
+            Ok(msgs) => msgs,
+            Err(e) => {
+                eprintln!("orbitd: error reading inbox '{role}': {e}");
+                continue;
+            }
+        };
         let mut by_task_seat: BTreeMap<(String, String), Vec<InboxMessage>> = BTreeMap::new();
         for m in msgs.into_iter().filter(|m| {
             m.kind == "wake" && !EffectJournal::is_ticket_terminal(&latest_effects, &m.id)

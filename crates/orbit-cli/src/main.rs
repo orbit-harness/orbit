@@ -5553,6 +5553,9 @@ fn handle_daemon_command(
                     for (role, count) in &st.pending_inbox_by_role {
                         println!("  inbox[{role}]: {count} pending");
                     }
+                    for err in &st.inbox_errors {
+                        println!("  inbox error: {err}");
+                    }
                     if !st.deferred_wakes.is_empty() {
                         let now_ms = orbitd::EffectRecord::now_epoch_ms();
                         for dw in &st.deferred_wakes {

@@ -6,9 +6,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::OrbitError;
+use crate::common::is_valid_task_id;
 use crate::lock::AdvisoryLock;
 use crate::root::{ROOT_INDEX, STATE_DIR, safe_relative_path, validate_canonical_root};
-use crate::v4::reader::{is_valid_task_id, read_global_status};
+use crate::v4::reader::read_global_status;
 use crate::v5::projector::{
     project_orbit_index, project_shared_readme, render_hot_state_md_with_root,
 };

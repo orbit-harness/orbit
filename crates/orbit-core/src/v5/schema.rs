@@ -5,9 +5,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::OrbitError;
+use crate::common::{check_task, is_valid_session, resolve_stage_file, sanitize_line, sha256_hex};
 use crate::model::{ClaimItem, STATUS_SCHEMA_VERSION, TaskStatus, TaskSummary};
-use crate::v4::reader::{check_task, is_valid_session, sanitize_line, sha256_hex};
-use crate::v4::workspace::resolve_stage_file;
 use crate::v5::evaluate_claim_liveness;
 
 pub const V5_SCHEMA_VERSION: u32 = 5;

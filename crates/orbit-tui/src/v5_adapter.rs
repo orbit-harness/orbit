@@ -18,6 +18,7 @@ use orbit_actions::{
     ReleaseAction, WakeRoleAction as SharedWakeRoleAction, WakeRoleOutcome, WakeTriggerPolicy,
 };
 use orbit_core::OrbitError;
+use orbit_core::effects::{EffectJournal, EffectStatus, infer_defer_reason};
 use orbit_core::model::GlobalStatus;
 use orbit_core::root::STATE_DIR;
 use orbit_core::storage::{JsonlDirStorage, OpenMode, Storage};
@@ -27,8 +28,8 @@ use orbit_core::v4::{
 };
 use orbit_core::v5::evaluate_pid_liveness;
 use orbit_core::v5::schema::{
-    CardStatus, ExecutionMode, InboxMessage, LivenessState, TaskStateV5, V5_CLAIMS_REL,
-    V5_SESSIONS_REL, V5_STATE_FILE, WorkState,
+    CardStatus, ExecutionMode, LivenessState, TaskStateV5, V5_CLAIMS_REL, V5_SESSIONS_REL,
+    V5_STATE_FILE, WorkState,
 };
 use orbit_core::v5::sessions::{SessionRecord, UnbindRoleRequest, list_sessions};
 use serde_json::Value;
@@ -265,6 +266,8 @@ pub struct DaemonRuntimeSnapshot {
     pub settled_tickets: BTreeSet<String>,
     /// `(task_id, role) -> pending_wake_count`
     pub pending_by_task_role: BTreeMap<(String, String), usize>,
+    /// Visible errors from unreadable/oversized `.orbit/inbox/<role>.jsonl` files.
+    pub inbox_errors: Vec<String>,
 }
 
 /// Read `.orbit/daemon/pid.json`, `.orbit/daemon/effects.jsonl`, and `.orbit/inbox/*.jsonl`
@@ -288,76 +291,36 @@ pub fn load_daemon_runtime_snapshot(root: &Path) -> DaemonRuntimeSnapshot {
     }
 
     // 2. Scan `.orbit/daemon/effects.jsonl` once for latest ticket statuses
-    let effects_path = root.join(STATE_DIR).join("daemon").join("effects.jsonl");
-    if let Ok(raw) = fs::read_to_string(&effects_path) {
-        for line in raw.lines() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            if let Ok(val) = serde_json::from_str::<Value>(trimmed)
-                && let (Some(tid), Some(role), Some(status), Some(task)) = (
-                    val.get("ticket_id").and_then(Value::as_str),
-                    val.get("target_role").and_then(Value::as_str),
-                    val.get("status").and_then(Value::as_str),
-                    val.get("task_id").and_then(Value::as_str),
-                )
-            {
-                snap.ticket_latest_status.insert(
-                    tid.to_string(),
-                    (task.to_string(), role.to_string(), status.to_string()),
-                );
-                if status == "deferred" {
-                    let detail = val
-                        .get("detail")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
-                    let reason = val
-                        .get("defer_reason")
-                        .and_then(Value::as_str)
-                        .map(str::to_string)
-                        .unwrap_or_else(|| {
-                            let lower = detail.to_ascii_lowercase();
-                            if lower.contains("copy_mode") {
-                                "copy_mode".to_string()
-                            } else if lower.contains("scrolled_back") {
-                                "scroll".to_string()
-                            } else if lower.contains("modal_prompt=true") {
-                                "modal".to_string()
-                            } else if lower.contains("draft_non_empty=true") {
-                                "draft".to_string()
-                            } else if lower.contains("busy=true")
-                                || lower.contains("program_status_busy")
-                                || lower.contains("agent_status_busy")
-                            {
-                                "busy".to_string()
-                            } else if lower.contains("pane_streaming=true") {
-                                "streaming".to_string()
-                            } else {
-                                "deferred".to_string()
-                            }
-                        });
-                    snap.deferred_by_ticket.insert(
-                        tid.to_string(),
-                        DeferredWakeInfo {
-                            ticket_id: tid.to_string(),
-                            task_id: task.to_string(),
-                            target_role: role.to_string(),
-                            reason,
-                            detail,
-                            deferred_since_ms: val.get("deferred_since_ms").and_then(Value::as_u64),
-                            next_retry_at_ms: val.get("next_retry_at_ms").and_then(Value::as_u64),
-                            consecutive_defers: val
-                                .get("consecutive_defers")
-                                .and_then(Value::as_u64)
-                                .and_then(|n| u32::try_from(n).ok()),
-                        },
-                    );
-                } else {
-                    snap.deferred_by_ticket.remove(tid);
-                }
-            }
+    for rec in EffectJournal::read_best_effort(root) {
+        snap.ticket_latest_status.insert(
+            rec.ticket_id.clone(),
+            (
+                rec.task_id.clone(),
+                rec.target_role.clone(),
+                rec.status.as_str().to_string(),
+            ),
+        );
+        if rec.status == EffectStatus::Deferred {
+            let detail = rec.detail.clone();
+            let reason = rec
+                .defer_reason
+                .clone()
+                .unwrap_or_else(|| infer_defer_reason(&detail, None));
+            snap.deferred_by_ticket.insert(
+                rec.ticket_id.clone(),
+                DeferredWakeInfo {
+                    ticket_id: rec.ticket_id.clone(),
+                    task_id: rec.task_id.clone(),
+                    target_role: rec.target_role.clone(),
+                    reason,
+                    detail,
+                    deferred_since_ms: rec.deferred_since_ms,
+                    next_retry_at_ms: rec.next_retry_at_ms,
+                    consecutive_defers: rec.consecutive_defers,
+                },
+            );
+        } else {
+            snap.deferred_by_ticket.remove(&rec.ticket_id);
         }
     }
 
@@ -370,29 +333,27 @@ pub fn load_daemon_runtime_snapshot(root: &Path) -> DaemonRuntimeSnapshot {
         }
     }
 
-    // 3. Scan `.orbit/inbox/<role>.jsonl` once for un-settled wake messages across all tasks
-    for role in ["planner", "executor", "reviewer", "solo"] {
-        let inbox_path = root
-            .join(STATE_DIR)
-            .join("inbox")
-            .join(format!("{role}.jsonl"));
-        if let Ok(raw) = fs::read_to_string(&inbox_path) {
-            for line in raw.lines() {
-                let trimmed = line.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
-                if let Ok(msg) = serde_json::from_str::<InboxMessage>(trimmed)
-                    && msg.kind == "wake"
-                    && !snap.settled_tickets.contains(&msg.id)
-                {
-                    *snap
-                        .pending_by_task_role
-                        .entry((msg.task_id, role.to_string()))
-                        .or_insert(0) += 1;
+    // 3. Scan `.orbit/inbox/<role>.jsonl` via `Storage::read_inbox` (enforces safe size bounds)
+    match JsonlDirStorage::open(root, OpenMode::ReadOnly) {
+        Ok(ro) => {
+            for role in ["planner", "executor", "reviewer", "solo"] {
+                match ro.read_inbox(role) {
+                    Ok(msgs) => {
+                        for msg in msgs
+                            .into_iter()
+                            .filter(|m| m.kind == "wake" && !snap.settled_tickets.contains(&m.id))
+                        {
+                            *snap
+                                .pending_by_task_role
+                                .entry((msg.task_id, role.to_string()))
+                                .or_insert(0) += 1;
+                        }
+                    }
+                    Err(e) => snap.inbox_errors.push(format!("{role}: {e}")),
                 }
             }
         }
+        Err(e) => snap.inbox_errors.push(format!("storage: {e}")),
     }
 
     snap
