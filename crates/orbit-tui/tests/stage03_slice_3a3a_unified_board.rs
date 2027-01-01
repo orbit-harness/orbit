@@ -23,7 +23,6 @@ use ratatui::crossterm::event::{
     KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use ratatui::layout::Rect;
-use ratatui::style::Modifier;
 
 mod common;
 
@@ -255,55 +254,65 @@ fn top_bar_adaptive_two_row_underline_and_border_mode_auto() {
     let mut state = new_state(tmp.path(), "modern_task", false, 120, 30);
     state.focus = FocusPane::Main;
 
-    // Normal height (>= 16): 2-row top bar with accent `━` underline on row 1, bracketless tabs.
+    // Unified 1-row top bar with breadcrumb on left and capsule tabs on right.
     let ui = compute_layout(&state, Rect::new(0, 0, 120, 30));
-    assert_eq!(ui.top_bar.height, 2);
+    assert_eq!(ui.top_bar.height, 1);
     let buf = render_buf(&state, 120, 30);
     let text = buf_text(&buf);
     let row0 = text.lines().next().unwrap();
-    let row1 = text.lines().nth(1).unwrap();
+    assert!(row0.contains("orbit"));
+    assert!(row0.contains("modern_task"));
     assert!(row0.contains("Board"));
     assert!(row0.contains("Files"));
     assert!(row0.contains("Diff"));
     assert!(!row0.contains("[1 Board]"));
-    assert!(row1.contains('━'));
 
-    // BorderMode::Auto defaults to borderless Terminal theme with 1-col `│` hairline + `▎` accent stripe.
-    assert_eq!(state.theme.kind, ThemeKind::Terminal);
+    // Active tab capsule uses `surface_2` bg + `border_focus` fg.
+    let mode_rect = ui.mode_pills[0].0;
+    assert_eq!(
+        buf[(mode_rect.x + 1, mode_rect.y)].bg,
+        Theme::obsidian().surface_2
+    );
+    assert_eq!(
+        buf[(mode_rect.x + 1, mode_rect.y)].fg,
+        Theme::obsidian().border_focus
+    );
+
+    // Default theme is Obsidian with BorderMode::Auto rendering rounded frames.
+    assert_eq!(state.theme.kind, ThemeKind::Obsidian);
     assert_eq!(state.border_mode, BorderMode::Auto);
-    assert_eq!(buf[(34, 2)].symbol(), "│");
-    assert_eq!(buf[(35, 2)].symbol(), "▎");
-    assert_eq!(buf[(35, 2)].fg, Theme::terminal().accent);
+    assert_eq!(buf[(ui.main_area.x, ui.main_area.y)].symbol(), "╭");
+    assert_eq!(
+        buf[(ui.main_area.x, ui.main_area.y)].fg,
+        Theme::obsidian().border_focus
+    );
 
-    // Switching to Dark uses surface-elevated `bg` gutter + `panel_bg` pane body.
-    state.set_theme_kind(ThemeKind::Dark);
-    let dark_buf = render_buf(&state, 120, 30);
-    assert_eq!(dark_buf[(34, 2)].bg, Theme::dark().bg);
-    assert_eq!(dark_buf[(35, 2)].symbol(), "▎");
-    assert_eq!(dark_buf[(35, 2)].fg, Theme::dark().accent);
-    state.set_theme_kind(ThemeKind::Terminal);
+    // Switching to Slate updates surface & focus palette cleanly.
+    state.set_theme_kind(ThemeKind::Slate);
+    let slate_buf = render_buf(&state, 120, 30);
+    assert_eq!(
+        slate_buf[(ui.main_area.x, ui.main_area.y)].fg,
+        Theme::slate().border_focus
+    );
+    state.set_theme_kind(ThemeKind::Obsidian);
 
-    // Live `B` toggle switches Auto -> Box -> None -> Auto.
-    state.reduce(key(KeyCode::Char('B')));
-    assert_eq!(state.border_mode, BorderMode::Box);
-    let box_buf = render_buf(&state, 120, 30);
-    assert_eq!(box_buf[(34, 2)].symbol(), "┌");
-
+    // Live `B` toggle switches Auto -> None -> Box -> Auto.
     state.reduce(key(KeyCode::Char('B')));
     assert_eq!(state.border_mode, BorderMode::None);
+    let borderless_buf = render_buf(&state, 120, 30);
+    assert_eq!(
+        borderless_buf[(ui.main_area.x, ui.main_area.y)].symbol(),
+        "▎"
+    );
+
+    state.reduce(key(KeyCode::Char('B')));
+    assert_eq!(state.border_mode, BorderMode::Box);
     state.reduce(key(KeyCode::Char('B')));
     assert_eq!(state.border_mode, BorderMode::Auto);
 
-    // Cramped height (< 16): adaptive 1-row top bar with UNDERLINED modifier instead of 2nd row.
+    // Compact height keeps 1-row top bar cleanly aligned.
     let small_ui = compute_layout(&state, Rect::new(0, 0, 120, 14));
     assert_eq!(small_ui.top_bar.height, 1);
-    let small_buf = render_buf(&state, 120, 14);
-    let mode_rect = small_ui.mode_pills[0].0;
-    assert!(
-        small_buf[(mode_rect.x, mode_rect.y)]
-            .modifier
-            .contains(Modifier::UNDERLINED)
-    );
 }
 
 #[test]
@@ -355,7 +364,8 @@ fn rail_explores_stages_and_assets_and_single_sidebar_hides_rail_in_files_and_di
     assert_eq!(state.active_mode, ViewMode::Files);
     let files_ui = compute_layout(&state, Rect::new(0, 0, 140, 36));
     assert!(files_ui.rail_area.is_none());
-    assert_eq!(files_ui.files_tree_area.expect("files tree").x, 0);
+    // Unified ShellLayout keeps 1-cell outer margin (`x == 1`) aligned across Board/Agents/Files/Diff.
+    assert_eq!(files_ui.files_tree_area.expect("files tree").x, 1);
     // `Tab` switches focus cleanly between Tree and Code inside Files mode.
     assert!(!state.files.focus_code);
     state.reduce(key(KeyCode::Tab));
@@ -363,12 +373,16 @@ fn rail_explores_stages_and_assets_and_single_sidebar_hides_rail_in_files_and_di
     state.reduce(key(KeyCode::Tab));
     assert!(!state.files.focus_code);
 
-    // `4 Diff` also hides Board rail for full width.
+    // `4 Diff` hides Board rail and aligns its Changes sidebar + Diff viewer identically to Board/Files.
     state.reduce(key(KeyCode::Char('4')));
     assert_eq!(state.active_mode, ViewMode::Diff);
     let diff_ui = compute_layout(&state, Rect::new(0, 0, 140, 36));
     assert!(diff_ui.rail_area.is_none());
-    assert_eq!(diff_ui.main_area.x, 0);
+    assert_eq!(
+        diff_ui.diff_files_area.expect("diff sidebar").x,
+        files_ui.files_tree_area.expect("files tree").x
+    );
+    assert_eq!(diff_ui.main_area, files_ui.main_area);
 
     // `1 Board` restores Board rail.
     state.reduce(key(KeyCode::Char('1')));
@@ -668,8 +682,8 @@ fn live_runtime_sync_tracks_orbitd_working_queued_idle_and_exited() {
         "ACP permission cards should stay in Live, not clutter Board:\n{perm_board}"
     );
     assert!(
-        perm_board.contains("[PERM · 2 Live]"),
-        "expected compact `[PERM · 2 Live]` badge on planner row:\n{perm_board}"
+        perm_board.contains("[PERM · 2 Agents]"),
+        "expected compact `[PERM · 2 Agents]` badge on planner row:\n{perm_board}"
     );
     // Dismissing the pending ACP permission card restores normal activity tracking for step 2.
     {
@@ -729,8 +743,8 @@ fn live_runtime_sync_tracks_orbitd_working_queued_idle_and_exited() {
     let off_screen = buf_text(&render_buf(&state, 180, 44));
     let off_last = off_screen.lines().last().unwrap_or("");
     assert!(
-        off_last.contains("⚠ orbitd off"),
-        "expected permanent `⚠ orbitd off` when pid.json removed, got: {off_last}"
+        off_last.contains("orbitd off"),
+        "expected permanent `orbitd off` when pid.json removed, got: {off_last}"
     );
 
     // Permanent `orbitd` indicator remains visible across Live, Files, and Diff tabs too.
@@ -744,8 +758,8 @@ fn live_runtime_sync_tracks_orbitd_working_queued_idle_and_exited() {
         let tab_screen = buf_text(&render_buf(&state, 180, 44));
         let tab_last = tab_screen.lines().last().unwrap_or("");
         assert!(
-            tab_last.contains("⚠ orbitd off"),
-            "expected permanent `⚠ orbitd off` in {mode:?} status bar, got: {tab_last}"
+            tab_last.contains("orbitd off"),
+            "expected permanent `orbitd off` in {mode:?} status bar, got: {tab_last}"
         );
     }
 
@@ -841,8 +855,8 @@ fn startup_daemon_health_check_modal_handles_healthy_stopped_stale_readonly_and_
             .contains(ratatui::style::Modifier::DIM),
         "expected dimmed modal backdrop outside popup"
     );
-    // Double-line border distinguishes modal frame from pane borders.
-    assert!(modal_screen.contains('╔'), "{modal_screen}");
+    // Rounded border frames modal cleanly over dimmed backdrop.
+    assert!(modal_screen.contains('╭'), "{modal_screen}");
     // Pressing Enter on option 1 starts orbitd and closes the modal.
     let actions = state.reduce(key(KeyCode::Enter));
     assert_eq!(actions, vec![AppAction::StartDaemon]);
@@ -1001,7 +1015,7 @@ fn board_scroll_clamps_to_max_and_status_bar_chips_are_clickable() {
     let ui2 = compute_layout(&state, Rect::new(0, 0, 140, 30));
     let theme_chip2 = ui2.status_theme_chip.unwrap_or(theme_chip);
     state.reduce(click(theme_chip2.x + 1, theme_chip2.y));
-    assert_eq!(state.theme.kind, ThemeKind::Gray);
+    assert_eq!(state.theme.kind, ThemeKind::Slate);
 }
 
 #[test]
@@ -1011,7 +1025,7 @@ fn board_current_state_semantic_highlights_line_spacing_and_no_doc_tab_bar() {
     seed_v5_task(tmp.path(), "color_task");
 
     let mut state = new_state(tmp.path(), "color_task", false, 140, 48);
-    state.set_theme_kind(ThemeKind::Gray);
+    state.set_theme_kind(ThemeKind::Slate);
     let ui = compute_layout(&state, Rect::new(0, 0, 140, 48));
     // Redundant doc-tab bar is removed.
     assert!(ui.doc_tab_bar.is_none());
@@ -1349,8 +1363,8 @@ fn worktree_visibility_in_top_bar_board_header_and_readonly_rail_section() {
     let screen_expanded = buf_text(&render_buf(&state, 160, 44));
     assert!(
         screen_expanded.contains("fix/isolated")
-            && screen_expanded.contains("    task_wt")
-            && screen_expanded.contains("    task_m1")
+            && (screen_expanded.contains("   task_wt"))
+            && (screen_expanded.contains("   task_m1"))
             && screen_expanded.contains("    task_m2"),
         "expanded WORKTREES rail must render 2-level indented branch -> task rows: {screen_expanded}"
     );

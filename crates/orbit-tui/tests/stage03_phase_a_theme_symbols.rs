@@ -138,47 +138,59 @@ fn theme_dark_light_terminal_cycle_and_focus_colors() {
     let mut state = sample_v5_state(tmp.path(), false);
     state.focus = FocusPane::Main;
 
-    // Default theme matches the user's terminal (`ThemeKind::Terminal`, borderless with `│` hairline).
-    assert_eq!(state.theme.kind, ThemeKind::Terminal);
-    let term_buf = render_buffer(&state, 120, 32);
-    assert_eq!(term_buf[(60, 0)].bg, Theme::terminal().bar_bg);
-    assert_eq!(term_buf[(1, 0)].bg, Theme::terminal().accent);
-    assert_eq!(term_buf[(34, 2)].symbol(), "│");
-    assert_eq!(term_buf[(35, 2)].symbol(), "▎");
-    assert_eq!(term_buf[(35, 2)].fg, Theme::terminal().accent);
+    // Default theme is Obsidian (曜石青绿) with 3-tier surfaces & rounded border_focus on focused pane.
+    assert_eq!(state.theme.kind, ThemeKind::Obsidian);
+    let obs_buf = render_buffer(&state, 120, 32);
+    let ui = orbit_tui::layout::compute_layout(&state, ratatui::layout::Rect::new(0, 0, 120, 32));
+    assert_eq!(obs_buf[(60, 0)].bg, Theme::obsidian().surface_bar);
+    assert_eq!(obs_buf[(60, 31)].bg, Theme::obsidian().surface_bar);
+    assert_eq!(obs_buf[(ui.main_area.x, ui.main_area.y)].symbol(), "╭");
+    assert_eq!(
+        obs_buf[(ui.main_area.x, ui.main_area.y)].fg,
+        Theme::obsidian().border_focus
+    );
+    let rail = ui.rail_area.expect("rail");
+    assert_eq!(
+        obs_buf[(rail.x, rail.y)].fg,
+        Theme::obsidian().border_subtle
+    );
 
-    // Press T -> Gray charcoal theme (3-step elevation)
+    // Press T -> Slate theme (深蓝灰, 3-step elevation)
     state.reduce(key(KeyCode::Char('T')));
-    assert_eq!(state.theme.kind, ThemeKind::Gray);
-    let gray_buf = render_buffer(&state, 120, 32);
-    assert_eq!(gray_buf[(60, 0)].bg, Theme::gray().bar_bg);
-    assert_eq!(gray_buf[(34, 2)].bg, Theme::gray().bg);
-    assert_eq!(gray_buf[(1, 2)].bg, Theme::gray().panel_bg);
-    assert_eq!(gray_buf[(35, 2)].fg, Theme::gray().accent);
+    assert_eq!(state.theme.kind, ThemeKind::Slate);
+    let slate_buf = render_buffer(&state, 120, 32);
+    assert_eq!(slate_buf[(60, 0)].bg, Theme::slate().surface_bar);
+    assert_eq!(
+        slate_buf[(ui.main_area.x, ui.main_area.y)].fg,
+        Theme::slate().border_focus
+    );
+    assert_ne!(slate_buf[(60, 0)].bg, obs_buf[(60, 0)].bg);
 
-    // Press T -> Dark theme
-    state.reduce(key(KeyCode::Char('T')));
-    assert_eq!(state.theme.kind, ThemeKind::Dark);
-    let dark_buf = render_buffer(&state, 120, 32);
-    assert_eq!(dark_buf[(60, 0)].bg, Theme::dark().bar_bg);
-    assert_eq!(dark_buf[(60, 31)].bg, Theme::dark().bar_bg);
-    assert_eq!(dark_buf[(34, 2)].bg, Theme::dark().bg);
-    assert_eq!(dark_buf[(35, 2)].symbol(), "▎");
-    assert_eq!(dark_buf[(35, 2)].fg, Theme::dark().accent);
-    assert_eq!(dark_buf[(1, 2)].bg, Theme::dark().panel_bg);
-
-    // Press T -> Light theme
+    // Press T -> Light theme (浅色)
     state.reduce(key(KeyCode::Char('T')));
     assert_eq!(state.theme.kind, ThemeKind::Light);
     let light_buf = render_buffer(&state, 120, 32);
-    assert_eq!(light_buf[(60, 0)].bg, Theme::light().bar_bg);
-    assert_eq!(light_buf[(60, 31)].bg, Theme::light().bar_bg);
-    assert_eq!(light_buf[(35, 2)].fg, Theme::light().accent);
-    assert_ne!(light_buf[(60, 0)].bg, dark_buf[(60, 0)].bg);
+    assert_eq!(light_buf[(60, 0)].bg, Theme::light().surface_bar);
+    assert_eq!(light_buf[(60, 31)].bg, Theme::light().surface_bar);
+    assert_eq!(
+        light_buf[(ui.main_area.x, ui.main_area.y)].fg,
+        Theme::light().border_focus
+    );
+    assert_ne!(light_buf[(60, 0)].bg, slate_buf[(60, 0)].bg);
 
-    // Press T -> back to Terminal default
+    // Press T -> Terminal transparent theme
     state.reduce(key(KeyCode::Char('T')));
     assert_eq!(state.theme.kind, ThemeKind::Terminal);
+    let term_buf = render_buffer(&state, 120, 32);
+    assert_eq!(term_buf[(60, 0)].bg, Theme::terminal().surface_bar);
+    assert_eq!(
+        term_buf[(ui.main_area.x, ui.main_area.y)].fg,
+        Theme::terminal().border_focus
+    );
+
+    // Press T -> back to Obsidian default
+    state.reduce(key(KeyCode::Char('T')));
+    assert_eq!(state.theme.kind, ThemeKind::Obsidian);
 }
 
 #[test]

@@ -239,9 +239,9 @@ impl AppState {
             return 0;
         }
         let cols = self.terminal_size.0;
-        if cols >= 120 {
-            34
-        } else if cols >= 90 {
+        if cols >= 88 {
+            27
+        } else if cols >= 72 {
             26
         } else {
             20

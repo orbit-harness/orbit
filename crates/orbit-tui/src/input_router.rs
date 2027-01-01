@@ -106,6 +106,8 @@ pub enum KeyRouteDecision {
     PrefixArmed,
     /// Switch terminal input mode without sending PTY bytes.
     ModeChanged(TerminalInputMode),
+    /// Toggle sidebar visibility (`ctrl+] b`) without leaving Passthrough.
+    ToggleSidebar,
     /// Forward encoded bytes to PTY `DATA_IN`.
     SendToPty(Vec<u8>),
     /// Exit passthrough and let chrome handle a tab switch (`1`..`4`).
@@ -200,6 +202,9 @@ impl InputRouter {
                             return KeyRouteDecision::ModeChanged(
                                 TerminalInputMode::CopyScrollback,
                             );
+                        }
+                        KeyCode::Char('b') if key.modifiers.is_empty() => {
+                            return KeyRouteDecision::ToggleSidebar;
                         }
                         KeyCode::Char('1'..='4')
                             if key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT =>

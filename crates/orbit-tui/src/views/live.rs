@@ -29,9 +29,12 @@ use crate::layout::{Divider, UiLayout};
 use crate::symbols::SymbolSet;
 use crate::theme::Theme;
 use crate::v5_adapter::{LiveRuntimeState, RoleActivity};
+use crate::views::shell::{
+    dim_area_cells, render_main_frame, render_main_header, render_sidebar_frame,
+    render_surface_card, selection_bar_span,
+};
 use crate::views::{
-    apply_search_highlight_line, render_pane_frame, render_scrollbar_track, render_search_bar,
-    truncate_display,
+    apply_search_highlight_line, render_scrollbar_track, render_search_bar, truncate_display,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -123,12 +126,15 @@ pub struct LiveRoleEntry {
     pub transport: Option<String>,
     pub handle: Option<String>,
     pub termd_generation: Option<u64>,
+    pub pid: Option<u32>,
+    pub cwd: Option<String>,
     pub session_id: Option<String>,
     pub seat_label: String,
     pub acp_session_id: Option<String>,
     pub model: Option<String>,
     pub is_acp: bool,
     pub is_native_termd: bool,
+    pub is_deferred: bool,
     pub status: LiveRoleStatus,
     pub runs: Vec<AcpRoleRunRef>,
 }
@@ -205,6 +211,12 @@ pub struct LiveNavRow {
     pub count_badge: Option<String>,
     pub active: bool,
     pub waiting_perm: bool,
+    pub deferred: bool,
+    pub is_native_termd: bool,
+    pub transport_tag: Option<String>,
+    pub role_name: Option<String>,
+    pub seat_count: usize,
+    pub active_count: usize,
     pub expanded: bool,
     pub indent: usize,
     pub status_hint: Option<String>,
@@ -217,6 +229,7 @@ pub struct LiveState {
     /// Flat seats of `selected_task_id` (kept synchronized for compatibility & quick lookup).
     pub roles: Vec<LiveRoleEntry>,
     pub collapsed_tasks: HashSet<String>,
+    pub manually_toggled_tasks: HashSet<String>,
     pub collapsed_roles: HashSet<(String, String)>,
     pub selected_task_id: Option<String>,
     pub selected_role: Option<String>,
@@ -265,6 +278,7 @@ impl Default for LiveState {
             tasks: Vec::new(),
             roles: Vec::new(),
             collapsed_tasks: HashSet::new(),
+            manually_toggled_tasks: HashSet::new(),
             collapsed_roles: HashSet::new(),
             selected_task_id: None,
             selected_role: None,
@@ -302,7 +316,7 @@ impl Default for LiveState {
     }
 }
 
-/// Inner content layout of the right Transcript pane (2-line header + 1-line rule + body + optional search).
+/// Inner content layout of the right Agents pane (unified 1-line header + body + optional search).
 pub struct LiveTranscriptAreas {
     pub header_line1: Rect,
     pub header_line2: Rect,
@@ -312,25 +326,13 @@ pub struct LiveTranscriptAreas {
 }
 
 pub fn split_transcript_inner(inner: Rect, search_open: bool) -> LiveTranscriptAreas {
-    let header_h: u16 = if inner.height >= 5 { 3 } else { 0 };
-    let (h1, h2, div) = if header_h == 3 {
-        (
-            Rect::new(inner.x, inner.y, inner.width, 1),
-            Rect::new(inner.x, inner.y.saturating_add(1), inner.width, 1),
-            Some(Rect::new(
-                inner.x,
-                inner.y.saturating_add(2),
-                inner.width,
-                1,
-            )),
-        )
+    let header_h: u16 = if inner.height >= 2 { 1 } else { 0 };
+    let h1 = if header_h == 1 {
+        Rect::new(inner.x, inner.y, inner.width, 1)
     } else {
-        (
-            Rect::new(inner.x, inner.y, 0, 0),
-            Rect::new(inner.x, inner.y, 0, 0),
-            None,
-        )
+        Rect::new(inner.x, inner.y, 0, 0)
     };
+    let h2 = Rect::new(inner.x, inner.y, 0, 0);
     let rem_y = inner.y.saturating_add(header_h);
     let rem_h = inner.height.saturating_sub(header_h);
     let (body, search) = if search_open && rem_h >= 2 {
@@ -349,7 +351,7 @@ pub fn split_transcript_inner(inner: Rect, search_open: bool) -> LiveTranscriptA
     LiveTranscriptAreas {
         header_line1: h1,
         header_line2: h2,
-        divider_line: div,
+        divider_line: None,
         body,
         search,
     }
@@ -438,15 +440,36 @@ impl LiveState {
         let mut rows = Vec::new();
         for task in &self.tasks {
             let t_expanded = !self.collapsed_tasks.contains(&task.task_id);
-            let t_active = task.active_count() > 0;
+            let t_active_count = task.active_count();
+            let t_seat_count: usize = task.roles.iter().map(|rg| rg.seats.len()).sum();
+            let t_deferred = task
+                .roles
+                .iter()
+                .flat_map(|rg| rg.seats.iter())
+                .any(|s| s.is_deferred);
+            let task_badge = if !t_expanded && t_seat_count > 0 {
+                if t_active_count > 0 {
+                    Some(format!("{t_active_count}/{t_seat_count}"))
+                } else {
+                    Some(format!("{t_seat_count}"))
+                }
+            } else {
+                None
+            };
             rows.push(LiveNavRow {
                 target: LiveNavTarget::Task {
                     task_id: task.task_id.clone(),
                 },
                 label: task.task_id.clone(),
-                count_badge: None,
-                active: t_active,
+                count_badge: task_badge,
+                active: t_active_count > 0,
                 waiting_perm: task.has_waiting_perm(),
+                deferred: t_deferred,
+                is_native_termd: false,
+                transport_tag: None,
+                role_name: None,
+                seat_count: t_seat_count,
+                active_count: t_active_count,
                 expanded: t_expanded,
                 indent: 0,
                 status_hint: None,
@@ -457,11 +480,13 @@ impl LiveState {
             for rg in &task.roles {
                 let r_key = (task.task_id.clone(), rg.role.clone());
                 let r_expanded = !self.collapsed_roles.contains(&r_key);
-                let count_badge = if rg.seats.is_empty() {
-                    None
-                } else {
+                // Omit noisy `×1` badge; only show `×N` for multi-seat role groups (`N > 1`).
+                let count_badge = if rg.seats.len() > 1 {
                     Some(format!("×{}", rg.seats.len()))
+                } else {
+                    None
                 };
+                let r_deferred = rg.seats.iter().any(|s| s.is_deferred);
                 rows.push(LiveNavRow {
                     target: LiveNavTarget::Role {
                         task_id: task.task_id.clone(),
@@ -471,6 +496,12 @@ impl LiveState {
                     count_badge,
                     active: rg.active_count() > 0,
                     waiting_perm: rg.has_waiting_perm(),
+                    deferred: r_deferred,
+                    is_native_termd: false,
+                    transport_tag: None,
+                    role_name: Some(rg.role.clone()),
+                    seat_count: rg.seats.len(),
+                    active_count: rg.active_count(),
                     expanded: r_expanded,
                     indent: 1,
                     status_hint: None,
@@ -479,6 +510,11 @@ impl LiveState {
                     continue;
                 }
                 for seat in &rg.seats {
+                    let transport_tag = if seat.is_native_termd {
+                        None
+                    } else {
+                        seat.transport.as_deref().map(short_transport_tag)
+                    };
                     rows.push(LiveNavRow {
                         target: LiveNavTarget::Seat {
                             task_id: task.task_id.clone(),
@@ -489,6 +525,12 @@ impl LiveState {
                         count_badge: None,
                         active: seat.status.is_active(),
                         waiting_perm: seat.status.is_waiting_perm(),
+                        deferred: seat.is_deferred,
+                        is_native_termd: seat.is_native_termd,
+                        transport_tag,
+                        role_name: Some(rg.role.clone()),
+                        seat_count: 1,
+                        active_count: usize::from(seat.status.is_active()),
                         expanded: false,
                         indent: 2,
                         status_hint: Some(seat.status.short_label()),
@@ -502,6 +544,7 @@ impl LiveState {
     pub fn select_task_merged(&mut self, task_id: &str) {
         let changed_task = self.selected_task_id.as_deref() != Some(task_id);
         self.selected_task_id = Some(task_id.to_string());
+        self.collapsed_tasks.remove(task_id);
         self.sync_roles_for_selected_task();
         self.view_mode = LiveViewMode::Merged;
         self.merged_role_filter = None;
@@ -525,6 +568,7 @@ impl LiveState {
             || self.selected_role.as_deref() != Some(role)
             || self.selected_seat_key.as_deref() != Some(seat_key);
         self.selected_task_id = Some(task_id.to_string());
+        self.collapsed_tasks.remove(task_id);
         self.sync_roles_for_selected_task();
         self.view_mode = LiveViewMode::Single;
         if changed {
@@ -571,6 +615,7 @@ impl LiveState {
     }
 
     pub fn toggle_task_fold(&mut self, task_id: &str) {
+        self.manually_toggled_tasks.insert(task_id.to_string());
         if !self.collapsed_tasks.remove(task_id) {
             self.collapsed_tasks.insert(task_id.to_string());
         }
@@ -985,6 +1030,18 @@ impl LiveState {
                 .or_else(|| self.tasks.first().map(|t| t.task_id.clone()));
         }
 
+        // Default: expand ONLY the currently selected task; collapse other tasks to 1 row
+        // unless the user explicitly toggled them.
+        for t in &self.tasks {
+            if !self.manually_toggled_tasks.contains(&t.task_id) {
+                if self.selected_task_id.as_deref() == Some(t.task_id.as_str()) {
+                    self.collapsed_tasks.remove(&t.task_id);
+                } else {
+                    self.collapsed_tasks.insert(t.task_id.clone());
+                }
+            }
+        }
+
         self.sync_roles_for_selected_task();
 
         // Ensure selected seat/role stays valid for `selected_task_id`.
@@ -1121,7 +1178,7 @@ impl LiveState {
     ) -> (Vec<Line<'static>>, Vec<Option<String>>) {
         let mut out: Vec<Line<'static>> = Vec::new();
         let mut tool_meta: Vec<Option<String>> = Vec::new();
-        let bg = theme.panel_bg;
+        let bg = theme.surface_0;
         let muted = Style::default().fg(theme.muted).bg(bg);
 
         let is_merged = self.view_mode == LiveViewMode::Merged;
@@ -2024,6 +2081,28 @@ fn build_seat_entry(
         LiveRoleStatus::Idle { last_end_ts: None }
     };
 
+    let is_deferred = seat.is_some_and(|s| {
+        let seat_key = s.seat_key();
+        live_runtime
+            .deferred_wakes
+            .get(&seat_key)
+            .is_some_and(|dw| dw.task_id == task_id)
+            || live_runtime
+                .all_deferred_wakes
+                .get(&(task_id.to_string(), role.to_string()))
+                .is_some_and(|dw| {
+                    dw.target_seat
+                        .as_deref()
+                        .is_none_or(|ts| ts == s.session_id || ts == seat_key)
+                })
+            || live_runtime.deferred_wakes.get(role).is_some_and(|dw| {
+                dw.task_id == task_id
+                    && dw
+                        .target_seat
+                        .as_deref()
+                        .is_none_or(|ts| ts == s.session_id || ts == seat_key)
+            })
+    });
     let harness = seat
         .and_then(|s| s.harness.clone())
         .or_else(|| latest_run.and_then(|r| r.harness.clone()));
@@ -2043,6 +2122,8 @@ fn build_seat_entry(
     let model = seat.and_then(|s| s.model.clone());
     let handle = seat.and_then(|s| s.handle.clone());
     let termd_generation = seat.and_then(|s| s.termd_generation);
+    let pid = seat.and_then(|s| s.pid);
+    let cwd = seat.and_then(|s| s.cwd.clone());
     let is_native_termd = seat.is_some_and(|s| s.transport == TransportKind::NativeTermd);
 
     LiveRoleEntry {
@@ -2052,14 +2133,29 @@ fn build_seat_entry(
         transport,
         handle,
         termd_generation,
+        pid,
+        cwd,
         session_id,
         seat_label,
         acp_session_id,
         model,
         is_acp,
         is_native_termd,
+        is_deferred,
         status,
         runs,
+    }
+}
+
+fn short_transport_tag(raw: &str) -> String {
+    match raw {
+        "rex_block" => "rex".to_string(),
+        "herdr_pane" => "herdr".to_string(),
+        "tmux_pane" => "tmux".to_string(),
+        "native_termd" => "termd".to_string(),
+        "pi_rpc" => "pi".to_string(),
+        "orbit_pty" => "pty".to_string(),
+        other => other.to_string(),
     }
 }
 
@@ -2073,27 +2169,7 @@ fn short_seat_label(session_id: &str, role: &str) -> String {
 }
 
 fn role_accent_color(role: &str, theme: &Theme) -> Color {
-    let base = role.split(':').next().unwrap_or(role);
-    match base {
-        "planner" => theme.accent,
-        "executor" => theme.success,
-        "reviewer" => theme.warning,
-        "tracker" => theme.badge_protected,
-        "solo" => theme.info,
-        _ => {
-            let palette = [
-                theme.accent,
-                theme.success,
-                theme.warning,
-                theme.info,
-                theme.badge_protected,
-            ];
-            let hash = base.bytes().fold(0u32, |acc, b| {
-                acc.wrapping_mul(31).wrapping_add(u32::from(b))
-            });
-            palette[(hash as usize) % palette.len()]
-        }
-    }
+    theme.role_color(role)
 }
 
 pub fn resume_hint_for_seat(
@@ -2165,27 +2241,31 @@ fn wrap_block_text(text: &str, max_width: usize) -> Vec<String> {
     lines
 }
 
-/// Render the `Live` (`2`) tab: left collapsible `Task -> Role -> Seat` tree + right
-/// `Single` / `Merged` transcript stream.
+/// Render the `Agents` (`2`) tab: left collapsible `Task -> Role -> Seat` tree + right
+/// embedded native `termd` terminal, external seat summary card, or ACP transcript stream.
 pub fn render(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
     let theme = &state.theme;
     let sym = SymbolSet::for_ascii(state.ascii);
+    let in_passthrough =
+        state.term_input.mode == crate::input_router::TerminalInputMode::Passthrough;
 
-    // 1. Left `Tasks` tree sidebar (`Task -> Role (×N) -> Seat`)
+    // 1. Left `Agents` tree sidebar (`surface_1` rounded frame, dimmed in `TERMINAL` mode)
     if let Some(roles_area) = ui.live_roles_area {
-        let focused = state.focus == FocusPane::Main && state.live.focus == LiveFocus::Roles;
-        let inner = render_pane_frame(state, frame, roles_area, "Tasks", focused);
+        let focused = !in_passthrough
+            && state.focus == FocusPane::Main
+            && state.live.focus == LiveFocus::Roles;
+        let inner = render_sidebar_frame(state, frame, roles_area, "Agents", "[n] new", focused);
         if inner.width > 0 && inner.height > 0 {
             let nav_rows = state.live.build_nav_rows();
             let mut lines: Vec<Line<'static>> = Vec::new();
             if nav_rows.is_empty() {
                 lines.push(Line::styled(
                     " No active ACP sessions",
-                    Style::default().fg(theme.muted).bg(theme.panel_bg),
+                    Style::default().fg(theme.muted).bg(theme.surface_1),
                 ));
                 lines.push(Line::styled(
                     " [n] Spawn & Bind Agent",
-                    Style::default().fg(theme.accent).bg(theme.panel_bg),
+                    Style::default().fg(theme.accent).bg(theme.surface_1),
                 ));
             } else {
                 let w = inner.width as usize;
@@ -2205,10 +2285,17 @@ pub fn render(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
                     let is_active_sel = is_nav_row_selected(&state.live, &row.target);
                     let highlighted = if focused { is_cursor } else { is_active_sel };
                     let row_bg = if highlighted {
-                        theme.selected_bg
+                        theme.surface_2
                     } else {
-                        theme.panel_bg
+                        theme.surface_1
                     };
+                    let role_col = row
+                        .role_name
+                        .as_deref()
+                        .map(|r| theme.role_color(r))
+                        .unwrap_or(theme.accent);
+                    let bar = selection_bar_span(highlighted, role_col, row_bg, state.ascii);
+
                     let observed = row
                         .status_hint
                         .as_deref()
@@ -2217,7 +2304,6 @@ pub fn render(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
                             matches!(
                                 *k,
                                 "working"
-                                    | "idle"
                                     | "blocked"
                                     | "stalled"
                                     | "crashed"
@@ -2227,21 +2313,56 @@ pub fn render(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
                                     | "review"
                             )
                         });
-                    let (dot, dot_color) = if let Some(k) = observed {
+
+                    let (dot, dot_color) = if matches!(row.target, LiveNavTarget::Task { .. }) {
+                        let fold = if row.expanded {
+                            sym.fold_open
+                        } else {
+                            sym.fold_closed
+                        };
+                        if row.active {
+                            (sym.working_spinner(state.anim_frame), theme.accent)
+                        } else if row.deferred || row.waiting_perm {
+                            (sym.deferred, theme.warning)
+                        } else {
+                            (
+                                fold,
+                                if highlighted {
+                                    theme.accent
+                                } else {
+                                    theme.muted
+                                },
+                            )
+                        }
+                    } else if matches!(row.target, LiveNavTarget::Role { .. }) {
+                        let fold = if row.expanded {
+                            sym.fold_open
+                        } else {
+                            sym.fold_closed
+                        };
+                        (fold, role_col)
+                    } else if row.active || observed == Some("working") {
+                        (sym.working_spinner(state.anim_frame), role_col)
+                    } else if row.deferred || row.waiting_perm {
+                        (sym.deferred, theme.warning)
+                    } else if let Some(k) = observed {
                         (sym.state_icon(k), theme.state_color(k))
-                    } else if row.waiting_perm {
-                        (sym.blocked, theme.warning)
-                    } else if row.active {
-                        (sym.running, theme.accent)
+                    } else if row.is_native_termd {
+                        (sym.dot_on, theme.success)
                     } else {
                         (sym.dot_off, theme.muted)
                     };
-                    let indent_str = "  ".repeat(row.indent);
+
+                    let indent_str = " ".repeat(row.indent);
                     let fg = if highlighted {
                         theme.selected_fg
                     } else if is_active_sel {
-                        theme.accent
-                    } else if row.indent == 0 || row.active {
+                        role_col
+                    } else if row.indent == 0 {
+                        theme.fg
+                    } else if row.indent == 1 {
+                        role_col
+                    } else if row.is_native_termd || row.active {
                         theme.fg
                     } else {
                         theme.muted
@@ -2250,50 +2371,62 @@ pub fn render(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
                     if row.indent == 0 || highlighted || is_active_sel {
                         text_style = text_style.add_modifier(Modifier::BOLD);
                     }
-                    let lead = if is_cursor { sym.cursor } else { " " };
-                    let prefix = format!("{lead}{indent_str}{dot} ");
-                    let suffix = row
-                        .count_badge
-                        .as_deref()
-                        .map(|c| format!(" {c}"))
-                        .unwrap_or_default();
-                    let avail = w.saturating_sub(UnicodeWidthStr::width(prefix.as_str()));
-                    let full_lbl = if let Some(k) = observed
-                        && avail > k.len() + 3
+                    let prefix = format!("{indent_str}{dot} ");
+
+                    let (right_tag, right_color) = if let Some(ref badge) = row.count_badge {
+                        (format!(" {badge}"), theme.muted)
+                    } else if let Some(k) = observed
+                        && k != "working"
                     {
-                        format!(
-                            "{} {k}",
-                            truncate_display(&row.label, avail - k.len() - 1, state.ascii)
-                        )
+                        (format!(" {k}"), theme.state_color(k))
+                    } else if let Some(ref tag) = row.transport_tag {
+                        (format!(" {tag}"), theme.muted)
+                    } else if matches!(row.target, LiveNavTarget::Seat { .. })
+                        && !row.active
+                        && !row.deferred
+                        && !row.waiting_perm
+                        && !row.is_native_termd
+                    {
+                        (format!(" {}", sym.idle_dot), theme.muted)
                     } else {
-                        format!("{}{}", row.label, suffix)
+                        (String::new(), theme.muted)
                     };
-                    let shown =
-                        pad_to_width(&truncate_display(&full_lbl, avail, state.ascii), avail);
-                    lines.push(Line::from(vec![
+
+                    let lead_w = 1 + UnicodeWidthStr::width(prefix.as_str());
+                    let right_w = UnicodeWidthStr::width(right_tag.as_str());
+                    let avail = w.saturating_sub(lead_w + right_w).max(1);
+                    let lbl = truncate_display(&row.label, avail, state.ascii);
+                    let pad =
+                        w.saturating_sub(lead_w + UnicodeWidthStr::width(lbl.as_str()) + right_w);
+                    let mut spans = vec![
+                        bar,
                         Span::styled(prefix, Style::default().fg(dot_color).bg(row_bg)),
-                        Span::styled(shown, text_style),
-                    ]));
+                        Span::styled(lbl, text_style),
+                    ];
+                    if pad > 0 {
+                        spans.push(Span::styled(" ".repeat(pad), Style::default().bg(row_bg)));
+                    }
+                    if !right_tag.is_empty() {
+                        spans.push(Span::styled(
+                            right_tag,
+                            Style::default().fg(right_color).bg(row_bg),
+                        ));
+                    }
+                    lines.push(Line::from(spans));
                 }
             }
-            frame.render_widget(Paragraph::new(lines).style(theme.panel_style()), inner);
+            frame.render_widget(Paragraph::new(lines).style(theme.surface_1_style()), inner);
+        }
+        if in_passthrough {
+            dim_area_cells(frame, roles_area);
         }
     }
 
-    // 2. Right Viewport pane (`Agents · Terminal` for native_termd, else `Agents · Single` / `Merged`)
+    // 2. Right Viewport pane (`surface_0` rounded frame + unified 1-line `surface_1` header)
     let transcript_area = ui.live_transcript_area.unwrap_or(ui.main_area);
-    let focused = state.focus == FocusPane::Main && state.live.focus == LiveFocus::Transcript;
-    let native_term_id = state.selected_native_term_id();
-    let pane_title = if native_term_id.is_some() {
-        "Agents · Terminal"
-    } else {
-        match state.live.view_mode {
-            LiveViewMode::Single => "Agents · Single",
-            LiveViewMode::Merged => "Agents · Merged",
-        }
-    };
-
-    let inner = render_pane_frame(state, frame, transcript_area, pane_title, focused);
+    let focused = in_passthrough
+        || (state.focus == FocusPane::Main && state.live.focus == LiveFocus::Transcript);
+    let inner = render_main_frame(state, frame, transcript_area, focused);
     if inner.width == 0 || inner.height == 0 {
         return;
     }
@@ -2301,34 +2434,75 @@ pub fn render(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
     let search_open = state.search.open && state.search.pane == Some(SearchPane::Live);
     let areas = split_transcript_inner(inner, search_open);
 
-    if let Some(term_id) = native_term_id {
+    if let Some(term_id) = state.selected_native_term_id() {
         render_native_terminal_pane(state, frame, &areas, &term_id, theme, &sym);
         return;
     }
 
-    // Header Line 1 & 2 + Divider (when vertical space allows)
+    if state.live.view_mode == LiveViewMode::Single
+        && let Some(entry) = state.live.selected_entry()
+        && !entry.is_native_termd
+        && !entry.is_acp
+        && state.live.blocks.is_empty()
+    {
+        render_external_seat_pane(state, frame, &areas, entry, theme, &sym);
+        return;
+    }
+
+    // Unified 1-line header for ACP Single / Merged views (`surface_1` bg).
     if areas.header_line1.height > 0 {
-        let w = areas.header_line1.width as usize;
-        let mode_pill = format!("[{}]", state.live.view_mode.label());
-        let thoughts_pill = if state.live.show_thoughts {
-            String::new()
-        } else {
-            " [thoughts:off]".to_string()
-        };
-        let right_l1 = format!("{mode_pill}{thoughts_pill}");
-        let left_l1 = match state.live.view_mode {
+        let sep = if state.ascii { " | " } else { " · " };
+        let mut left_spans: Vec<Span<'static>> = Vec::new();
+        match state.live.view_mode {
             LiveViewMode::Single => {
                 if let Some(entry) = state.live.selected_entry() {
-                    format!(" {} / {} / {}", entry.task_id, entry.role, entry.seat_label)
+                    let role_col = theme.role_color(&entry.role);
+                    let run_part = match state.live.selected_run() {
+                        Some((_, idx, total)) if total > 1 => {
+                            format!("{sep}Run {}/{total}", idx + 1)
+                        }
+                        _ => String::new(),
+                    };
+                    left_spans.push(Span::styled(
+                        format!(" [{}]", entry.role),
+                        Style::default()
+                            .fg(role_col)
+                            .bg(theme.surface_1)
+                            .add_modifier(Modifier::BOLD),
+                    ));
+                    left_spans.push(Span::styled(
+                        format!(" {}{run_part}", entry.seat_label),
+                        Style::default()
+                            .fg(theme.fg)
+                            .bg(theme.surface_1)
+                            .add_modifier(Modifier::BOLD),
+                    ));
+                    let st_col = match entry.status {
+                        LiveRoleStatus::Running { .. } => theme.accent,
+                        LiveRoleStatus::Connecting => theme.info,
+                        LiveRoleStatus::WaitingPerm { .. } => theme.warning,
+                        LiveRoleStatus::Observed { activity, .. } => {
+                            theme.state_color(activity.label())
+                        }
+                        _ => theme.muted,
+                    };
+                    left_spans.push(Span::styled(
+                        format!("{sep}{}", entry.status.short_label()),
+                        Style::default().fg(st_col).bg(theme.surface_1),
+                    ));
                 } else {
-                    format!(
-                        " {}",
-                        state
-                            .live
-                            .selected_task_id
-                            .as_deref()
-                            .unwrap_or("(no task)")
-                    )
+                    let tid = state
+                        .live
+                        .selected_task_id
+                        .as_deref()
+                        .unwrap_or("(no task)");
+                    left_spans.push(Span::styled(
+                        format!(" {tid}"),
+                        Style::default()
+                            .fg(theme.fg)
+                            .bg(theme.surface_1)
+                            .add_modifier(Modifier::BOLD),
+                    ));
                 }
             }
             LiveViewMode::Merged => {
@@ -2337,135 +2511,50 @@ pub fn render(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
                     .selected_task_id
                     .as_deref()
                     .unwrap_or("(no task)");
-                match state.live.merged_role_filter.as_deref() {
-                    Some(rf) => format!(" {tid} · role:{rf}"),
-                    None => format!(" {tid}"),
-                }
+                let filter_str = state
+                    .live
+                    .merged_role_filter
+                    .as_deref()
+                    .map(|rf| format!("{sep}role:{rf}"))
+                    .unwrap_or_default();
+                left_spans.push(Span::styled(
+                    format!(" {tid}{filter_str}"),
+                    Style::default()
+                        .fg(theme.fg)
+                        .bg(theme.surface_1)
+                        .add_modifier(Modifier::BOLD),
+                ));
             }
-        };
-        let l1_avail = w.saturating_sub(UnicodeWidthStr::width(right_l1.as_str()) + 2);
-        let l1_trim = truncate_display(&left_l1, l1_avail, state.ascii);
-        let l1_pad = w.saturating_sub(
-            UnicodeWidthStr::width(l1_trim.as_str())
-                + UnicodeWidthStr::width(right_l1.as_str())
-                + 1,
-        );
-        let mut l1_spans = vec![
-            Span::styled(
-                l1_trim,
+        }
+
+        let mut right_spans: Vec<Span<'static>> = Vec::new();
+        if !state.live.follow && state.live.new_while_paused > 0 {
+            let arrow = if state.ascii { "v" } else { "↓" };
+            right_spans.push(Span::styled(
+                format!(" {arrow} {} new ", state.live.new_while_paused),
                 Style::default()
-                    .fg(theme.fg)
-                    .bg(theme.panel_bg)
+                    .fg(theme.accent_fg)
+                    .bg(theme.warning)
                     .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(" ".repeat(l1_pad), theme.panel_style()),
-            Span::styled(
-                mode_pill,
-                Style::default()
-                    .fg(theme.accent)
-                    .bg(theme.panel_bg)
-                    .add_modifier(Modifier::BOLD),
-            ),
-        ];
-        if !thoughts_pill.is_empty() {
-            l1_spans.push(Span::styled(
-                thoughts_pill,
-                Style::default().fg(theme.warning).bg(theme.panel_bg),
+            ));
+            right_spans.push(Span::styled(" ", Style::default().bg(theme.surface_1)));
+        }
+        if !state.live.show_thoughts {
+            right_spans.push(Span::styled(
+                "[thoughts:off] ",
+                Style::default().fg(theme.muted).bg(theme.surface_1),
             ));
         }
-        l1_spans.push(Span::styled(" ", theme.panel_style()));
-        frame.render_widget(
-            Paragraph::new(Line::from(l1_spans)).style(theme.panel_style()),
-            areas.header_line1,
-        );
+        right_spans.push(Span::styled(
+            format!(" [{}] ", state.live.view_mode.label()),
+            Style::default()
+                .fg(theme.accent)
+                .bg(theme.surface_2)
+                .add_modifier(Modifier::BOLD),
+        ));
+        right_spans.push(Span::styled(" ", Style::default().bg(theme.surface_1)));
 
-        // Header Line 2: live status on left; `[auto-scroll]` or `↓ N new` on right.
-        let (left_l2, status_color) = match state.live.view_mode {
-            LiveViewMode::Single => {
-                if let Some(entry) = state.live.selected_entry() {
-                    let run_part = match state.live.selected_run() {
-                        Some((_, idx, total)) if total > 1 => format!(" · Run {}/{total}", idx + 1),
-                        _ => String::new(),
-                    };
-                    let col = match entry.status {
-                        LiveRoleStatus::Observed { activity, .. } => {
-                            theme.state_color(activity.label())
-                        }
-                        LiveRoleStatus::Running { .. } => theme.accent,
-                        LiveRoleStatus::Connecting => theme.info,
-                        LiveRoleStatus::WaitingPerm { .. } => theme.warning,
-                        _ => theme.muted,
-                    };
-                    (format!(" {}{run_part}", entry.status.short_label()), col)
-                } else {
-                    (" idle".to_string(), theme.muted)
-                }
-            }
-            LiveViewMode::Merged => {
-                let active = state
-                    .live
-                    .selected_task_group()
-                    .map(LiveTaskGroup::active_count)
-                    .unwrap_or(0);
-                if active > 0 {
-                    (format!(" {active} running"), theme.accent)
-                } else {
-                    (" idle".to_string(), theme.muted)
-                }
-            }
-        };
-        let (right_l2, right_l2_style) = if state.live.follow {
-            (
-                "[auto-scroll]".to_string(),
-                Style::default().fg(theme.success).bg(theme.panel_bg),
-            )
-        } else if state.live.new_while_paused > 0 {
-            let arrow = if state.ascii { "v" } else { "↓" };
-            (
-                format!("{arrow} {} new", state.live.new_while_paused),
-                Style::default()
-                    .fg(theme.warning)
-                    .bg(theme.panel_bg)
-                    .add_modifier(Modifier::BOLD),
-            )
-        } else {
-            (
-                "[paused]".to_string(),
-                Style::default().fg(theme.muted).bg(theme.panel_bg),
-            )
-        };
-        let l2_avail = w.saturating_sub(UnicodeWidthStr::width(right_l2.as_str()) + 2);
-        let l2_trim = truncate_display(&left_l2, l2_avail, state.ascii);
-        let l2_pad = w.saturating_sub(
-            UnicodeWidthStr::width(l2_trim.as_str())
-                + UnicodeWidthStr::width(right_l2.as_str())
-                + 1,
-        );
-        frame.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::styled(
-                    l2_trim,
-                    Style::default().fg(status_color).bg(theme.panel_bg),
-                ),
-                Span::styled(" ".repeat(l2_pad), theme.panel_style()),
-                Span::styled(right_l2, right_l2_style),
-                Span::styled(" ", theme.panel_style()),
-            ]))
-            .style(theme.panel_style()),
-            areas.header_line2,
-        );
-
-        if let Some(div) = areas.divider_line {
-            let rule = sym.h_rule.repeat(div.width as usize);
-            frame.render_widget(
-                Paragraph::new(Line::styled(
-                    rule,
-                    Style::default().fg(theme.border).bg(theme.panel_bg),
-                ))
-                .style(theme.panel_style()),
-                div,
-            );
-        }
+        render_main_header(frame, areas.header_line1, left_spans, right_spans, theme);
     }
 
     let body_area = areas.body;
@@ -2507,7 +2596,7 @@ pub fn render(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
         body_area.height,
     );
     frame.render_widget(
-        Paragraph::new(visible_lines).style(theme.panel_style()),
+        Paragraph::new(visible_lines).style(theme.surface_0_style()),
         text_area,
     );
 
@@ -2522,6 +2611,128 @@ pub fn render(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
     }
 }
 
+fn render_external_seat_pane(
+    state: &AppState,
+    frame: &mut Frame,
+    areas: &LiveTranscriptAreas,
+    entry: &LiveRoleEntry,
+    theme: &Theme,
+    sym: &SymbolSet,
+) {
+    let sep = if state.ascii { " | " } else { " · " };
+    let transport_short = entry
+        .transport
+        .as_deref()
+        .map(short_transport_tag)
+        .unwrap_or_else(|| "external".to_string());
+    let role_col = theme.role_color(&entry.role);
+    let seat_id = entry
+        .session_id
+        .as_deref()
+        .unwrap_or(entry.seat_label.as_str());
+
+    if areas.header_line1.height > 0 {
+        let left_spans = vec![
+            Span::styled(
+                format!(" [{}]", entry.role),
+                Style::default()
+                    .fg(role_col)
+                    .bg(theme.surface_1)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!(" {seat_id} ({transport_short})"),
+                Style::default()
+                    .fg(theme.fg)
+                    .bg(theme.surface_1)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!("{sep}{} external", sym.dot_off),
+                Style::default().fg(theme.muted).bg(theme.surface_1),
+            ),
+        ];
+        let right_spans = vec![
+            Span::styled(
+                format!(" {} ", transport_short.to_uppercase()),
+                Style::default().fg(theme.muted).bg(theme.surface_2),
+            ),
+            Span::styled(" ", Style::default().bg(theme.surface_1)),
+        ];
+        render_main_header(frame, areas.header_line1, left_spans, right_spans, theme);
+    }
+
+    let body = areas.body;
+    if body.width < 12 || body.height < 6 {
+        return;
+    }
+    let card_w = body.width.saturating_sub(4).clamp(28, 72);
+    let card_h = body.height.saturating_sub(2).clamp(6, 13);
+    let card_x = body.x + body.width.saturating_sub(card_w) / 2;
+    let card_y = body.y + body.height.saturating_sub(card_h) / 3;
+    let card_rect = Rect::new(card_x, card_y, card_w, card_h);
+    let inner = render_surface_card(
+        state,
+        frame,
+        card_rect,
+        &format!("External Seat · {transport_short}"),
+        "[i] details",
+        role_col,
+    );
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+    let bg = theme.surface_1;
+    let handle_str = entry.handle.as_deref().unwrap_or("-");
+    let harness_str = entry.harness.as_deref().unwrap_or("-");
+    let status_str = entry.status.short_label();
+    let cta_label = match state.lang {
+        crate::i18n::UiLang::Zh => "[n] 在此任务新建 termd 席位",
+        crate::i18n::UiLang::En => "[n] Spawn native termd seat in this task",
+    };
+    let note_label = match state.lang {
+        crate::i18n::UiLang::Zh => "该席位运行在外部终端中，无法直接在 Orbit TUI 内嵌交互。",
+        crate::i18n::UiLang::En => "This seat runs in an external terminal outside orbit-tui.",
+    };
+    let lines = vec![
+        Line::from(vec![
+            Span::styled("  Seat:      ", Style::default().fg(theme.muted).bg(bg)),
+            Span::styled(
+                format!("{seat_id} ({})", entry.role),
+                Style::default()
+                    .fg(role_col)
+                    .bg(bg)
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled("  Transport: ", Style::default().fg(theme.muted).bg(bg)),
+            Span::styled(
+                format!("{transport_short}{sep}handle: {handle_str}"),
+                Style::default().fg(theme.fg).bg(bg),
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled("  Harness:   ", Style::default().fg(theme.muted).bg(bg)),
+            Span::styled(
+                format!("{harness_str}{sep}status: {status_str}"),
+                Style::default().fg(theme.fg).bg(bg),
+            ),
+        ]),
+        Line::default(),
+        Line::styled(
+            format!("  {note_label}"),
+            Style::default().fg(theme.muted).bg(bg),
+        ),
+        Line::default(),
+        Line::from(vec![
+            Span::styled("  ", Style::default().bg(bg)),
+            Span::styled(format!(" {cta_label} "), theme.accent_pill_style()),
+        ]),
+    ];
+    frame.render_widget(Paragraph::new(lines).style(theme.surface_1_style()), inner);
+}
+
 fn render_native_terminal_pane(
     state: &AppState,
     frame: &mut Frame,
@@ -2531,149 +2742,125 @@ fn render_native_terminal_pane(
     sym: &SymbolSet,
 ) {
     let mirror = state.term_mirrors.get(term_id);
+    let sep = if state.ascii { " | " } else { " · " };
+
+    // Compressed 1-line main header (`surface_1` bg):
+    // Left: `[role] <seat_id> (<harness>) · ● live`
+    // Right: solid `TERMINAL · ctrl+] Esc` (passthrough) or soft `NAV · Enter` (navigation)
+    // Low-level `termd://...`, `colsxrows`, `gen N` live cleanly in the `i` Seat Details modal.
     if areas.header_line1.height > 0 {
-        let w = areas.header_line1.width as usize;
-        let left_l1 = if let Some(entry) = state.live.selected_entry() {
+        let mut left_spans: Vec<Span<'static>> = Vec::new();
+        if let Some(entry) = state.live.selected_entry() {
+            let role_col = theme.role_color(&entry.role);
+            let seat_id = entry
+                .session_id
+                .as_deref()
+                .unwrap_or(entry.seat_label.as_str());
             let harness = entry
                 .harness
                 .as_deref()
                 .map(|h| format!(" ({h})"))
                 .unwrap_or_default();
-            format!(
-                " {} / {} / {}{harness}",
-                entry.task_id, entry.role, entry.seat_label
-            )
+            left_spans.push(Span::styled(
+                format!(" [{}]", entry.role),
+                Style::default()
+                    .fg(role_col)
+                    .bg(theme.surface_1)
+                    .add_modifier(Modifier::BOLD),
+            ));
+            left_spans.push(Span::styled(
+                format!(" {seat_id}{harness}"),
+                Style::default()
+                    .fg(theme.fg)
+                    .bg(theme.surface_1)
+                    .add_modifier(Modifier::BOLD),
+            ));
         } else {
-            format!(" termd://{term_id}")
-        };
-        let mode_badge = if state.term_input.prefix_pending {
-            format!("[PREFIX {} ...]", state.term_input.prefix.label)
-        } else {
-            state.term_input.mode.badge(&state.term_input.prefix.label)
-        };
-        let badge_color = match state.term_input.mode {
-            crate::input_router::TerminalInputMode::Navigation => theme.muted,
-            crate::input_router::TerminalInputMode::Passthrough => theme.success,
-            crate::input_router::TerminalInputMode::CopyScrollback => theme.warning,
-        };
-        let l1_avail = w.saturating_sub(UnicodeWidthStr::width(mode_badge.as_str()) + 2);
-        let l1_trim = truncate_display(&left_l1, l1_avail, state.ascii);
-        let l1_pad = w.saturating_sub(
-            UnicodeWidthStr::width(l1_trim.as_str())
-                + UnicodeWidthStr::width(mode_badge.as_str())
-                + 1,
-        );
-        frame.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::styled(
-                    l1_trim,
-                    Style::default()
-                        .fg(theme.fg)
-                        .bg(theme.panel_bg)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(" ".repeat(l1_pad), theme.panel_style()),
-                Span::styled(
-                    mode_badge,
-                    Style::default()
-                        .fg(badge_color)
-                        .bg(theme.panel_bg)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(" ", theme.panel_style()),
-            ]))
-            .style(theme.panel_style()),
-            areas.header_line1,
-        );
+            left_spans.push(Span::styled(
+                format!(" {term_id}"),
+                Style::default()
+                    .fg(theme.fg)
+                    .bg(theme.surface_1)
+                    .add_modifier(Modifier::BOLD),
+            ));
+        }
 
-        let (left_l2, l2_color) = if let Some(m) = mirror {
+        let (live_txt, live_col) = if let Some(m) = mirror {
             if let Some((code, ref sig)) = m.exited {
                 let reason = match (code, sig.as_deref()) {
                     (Some(c), _) => format!("code {c}"),
-                    (None, Some(s)) => format!("signal {s}"),
+                    (None, Some(s)) => format!("sig {s}"),
                     (None, None) => "exited".to_string(),
                 };
                 (
-                    format!(" termd://{term_id} · exited ({reason}) · [r] Restart · [u] Unbind"),
+                    format!("{sep}{} exited ({reason}) [r/u]", sym.error),
                     theme.warning,
                 )
-            } else {
-                let dims = m
-                    .size_control
-                    .as_ref()
-                    .map(|sc| format!(" · {}x{}", sc.cols, sc.rows))
-                    .unwrap_or_default();
-                let gen_str = if m.generation > 0 {
-                    format!(" · gen {}", m.generation)
-                } else {
-                    String::new()
-                };
+            } else if m.new_lines_while_scrolled > 0 {
+                let arrow = if state.ascii { "v" } else { "↓" };
                 (
-                    format!(" termd://{term_id}{dims}{gen_str} · [n] Spawn"),
-                    theme.info,
+                    format!("{sep}{arrow} {} new", m.new_lines_while_scrolled),
+                    theme.warning,
                 )
+            } else if m.scroll_offset > 0 {
+                (format!("{sep}scroll -{}", m.scroll_offset), theme.warning)
+            } else if state.readonly {
+                (format!("{sep}{} observer", sym.dot_off), theme.muted)
+            } else {
+                (format!("{sep}{} live", sym.dot_on), theme.success)
             }
         } else {
-            (format!(" termd://{term_id} · connecting..."), theme.muted)
+            (format!("{sep}{} connecting...", sym.dot_off), theme.muted)
         };
-        let (right_l2, right_style) = if let Some(m) = mirror
-            && m.new_lines_while_scrolled > 0
-        {
-            let arrow = if state.ascii { "v" } else { "↓" };
-            (
-                format!("{arrow} {} new", m.new_lines_while_scrolled),
-                Style::default()
-                    .fg(theme.warning)
-                    .bg(theme.panel_bg)
-                    .add_modifier(Modifier::BOLD),
-            )
-        } else if let Some(m) = mirror
-            && m.scroll_offset > 0
-        {
-            (
-                format!("[scroll -{}]", m.scroll_offset),
-                Style::default().fg(theme.warning).bg(theme.panel_bg),
-            )
-        } else if state.readonly {
-            (
-                "[observer]".to_string(),
-                Style::default().fg(theme.muted).bg(theme.panel_bg),
-            )
-        } else {
-            (
-                "[live]".to_string(),
-                Style::default().fg(theme.success).bg(theme.panel_bg),
-            )
-        };
-        let l2_avail = w.saturating_sub(UnicodeWidthStr::width(right_l2.as_str()) + 2);
-        let l2_trim = truncate_display(&left_l2, l2_avail, state.ascii);
-        let l2_pad = w.saturating_sub(
-            UnicodeWidthStr::width(l2_trim.as_str())
-                + UnicodeWidthStr::width(right_l2.as_str())
-                + 1,
-        );
-        frame.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::styled(l2_trim, Style::default().fg(l2_color).bg(theme.panel_bg)),
-                Span::styled(" ".repeat(l2_pad), theme.panel_style()),
-                Span::styled(right_l2, right_style),
-                Span::styled(" ", theme.panel_style()),
-            ]))
-            .style(theme.panel_style()),
-            areas.header_line2,
-        );
+        left_spans.push(Span::styled(
+            live_txt,
+            Style::default().fg(live_col).bg(theme.surface_1),
+        ));
 
-        if let Some(div) = areas.divider_line {
-            let rule = sym.h_rule.repeat(div.width as usize);
-            frame.render_widget(
-                Paragraph::new(Line::styled(
-                    rule,
-                    Style::default().fg(theme.border).bg(theme.panel_bg),
-                ))
-                .style(theme.panel_style()),
-                div,
-            );
-        }
+        let pfx = state.term_input.prefix.label.as_str();
+        let right_spans = if state.term_input.prefix_pending {
+            vec![
+                Span::styled(
+                    format!(" PREFIX {pfx} ... "),
+                    Style::default()
+                        .fg(theme.accent_fg)
+                        .bg(theme.warning)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(" ", Style::default().bg(theme.surface_1)),
+            ]
+        } else {
+            match state.term_input.mode {
+                crate::input_router::TerminalInputMode::Passthrough => vec![
+                    Span::styled(
+                        format!(" TERMINAL{sep}{pfx} Esc "),
+                        theme.accent_pill_style(),
+                    ),
+                    Span::styled(" ", Style::default().bg(theme.surface_1)),
+                ],
+                crate::input_router::TerminalInputMode::CopyScrollback => vec![
+                    Span::styled(
+                        format!(" COPY{sep}q/Esc "),
+                        Style::default()
+                            .fg(theme.accent_fg)
+                            .bg(theme.warning)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(" ", Style::default().bg(theme.surface_1)),
+                ],
+                crate::input_router::TerminalInputMode::Navigation => {
+                    let nav_hint = match state.lang {
+                        crate::i18n::UiLang::Zh => format!(" NAV{sep}Enter 聚焦 "),
+                        crate::i18n::UiLang::En => format!(" NAV{sep}Enter "),
+                    };
+                    vec![
+                        Span::styled(nav_hint, theme.soft_pill_style()),
+                        Span::styled(" ", Style::default().bg(theme.surface_1)),
+                    ]
+                }
+            }
+        };
+        render_main_header(frame, areas.header_line1, left_spans, right_spans, theme);
     }
 
     let mut vt_area = areas.body;
@@ -2694,10 +2881,10 @@ fn render_native_terminal_pane(
                 " --inline mode: interactive terminal passthrough disabled (run full-screen `orbit tui` to type)",
                 Style::default()
                     .fg(theme.warning)
-                    .bg(theme.subtle_bg)
+                    .bg(theme.surface_2)
                     .add_modifier(Modifier::BOLD),
             ))
-            .style(Style::default().bg(theme.subtle_bg)),
+            .style(Style::default().bg(theme.surface_2)),
             notice,
         );
     }
@@ -2708,15 +2895,15 @@ fn render_native_terminal_pane(
         let placeholder = vec![
             Line::styled(
                 format!(" Attaching to native termd session termd://{term_id}..."),
-                Style::default().fg(theme.muted).bg(theme.panel_bg),
+                Style::default().fg(theme.muted).bg(theme.surface_0),
             ),
             Line::styled(
-                " Press Enter or click inside the terminal once attached to enter Passthrough mode.",
-                Style::default().fg(theme.muted).bg(theme.panel_bg),
+                " Press Enter or click inside the terminal once attached to enter TERMINAL mode.",
+                Style::default().fg(theme.muted).bg(theme.surface_0),
             ),
         ];
         frame.render_widget(
-            Paragraph::new(placeholder).style(theme.panel_style()),
+            Paragraph::new(placeholder).style(theme.surface_0_style()),
             vt_area,
         );
     }
@@ -3328,13 +3515,4 @@ fn pretty_tool_result(res: &str) -> Option<String> {
         }
     }
     Some(single_line_summary(trimmed))
-}
-
-fn pad_to_width(s: &str, width: usize) -> String {
-    let cur = UnicodeWidthStr::width(s);
-    if cur >= width {
-        s.to_string()
-    } else {
-        format!("{s}{}", " ".repeat(width - cur))
-    }
 }

@@ -16,9 +16,12 @@ use crate::v5_adapter::{
     RoleActivity, compute_stage_progress_for_path, stage_is_completed_with_progress,
     stage_number_from_stem,
 };
+use crate::views::shell::{
+    render_main_frame, render_main_header, render_surface_card, split_main_header,
+};
 use crate::views::{
-    apply_search_highlight_line, render_pane_frame, render_scrollbar_track, render_search_bar,
-    section_header_line,
+    apply_search_highlight_line, render_scrollbar_track, render_search_bar, section_header_line,
+    truncate_display,
 };
 
 pub fn render(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
@@ -39,11 +42,61 @@ pub fn render(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
 }
 
 fn render_board_view(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
+    let theme = &state.theme;
+    let sym = SymbolSet::for_ascii(state.ascii);
     let focused = state.focus == FocusPane::Main;
     let header_title = build_context_title(state, ui);
-    let _inner = render_pane_frame(state, frame, ui.main_area, &header_title, focused);
+    let outer_inner = render_main_frame(state, frame, ui.main_area, focused);
+    let (header_opt, _) = split_main_header(outer_inner);
 
-    if let Some(cards_area) = ui.cards_strip
+    if let Some(hdr) = header_opt {
+        let task_prefix = state
+            .selected_task
+            .as_deref()
+            .map(|t| format!(" {t} · "))
+            .unwrap_or_else(|| " ".to_string());
+        let left_spans = vec![
+            Span::styled(
+                task_prefix,
+                Style::default()
+                    .fg(theme.accent)
+                    .bg(theme.surface_1)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                header_title,
+                Style::default().fg(theme.fg).bg(theme.surface_1),
+            ),
+        ];
+        let right_spans = if let Some(t) = state.selected_task_summary() {
+            let st_str = t.state.as_str();
+            let col = theme.state_color(st_str);
+            let icon = if state.live_runtime.is_any_role_working() {
+                sym.working_spinner(state.anim_frame)
+            } else {
+                sym.state_icon(st_str)
+            };
+            vec![
+                Span::styled(
+                    format!(" {icon} {st_str} "),
+                    Style::default()
+                        .fg(col)
+                        .bg(theme.surface_2)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(" ", Style::default().bg(theme.surface_1)),
+            ]
+        } else {
+            Vec::new()
+        };
+        render_main_header(frame, hdr, left_spans, right_spans, theme);
+    }
+
+    if let Some(goal_area) = ui.board_goal_card
+        && let Some(v5) = state.selected_v5_task.as_ref()
+    {
+        render_goal_and_approvals_card(state, v5, frame, goal_area);
+    } else if let Some(cards_area) = ui.cards_strip
         && let Some(v5) = state.selected_v5_task.as_ref()
     {
         render_pending_cards_strip(state, v5, frame, cards_area);
@@ -52,16 +105,206 @@ fn render_board_view(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
     if let Some(seats_area) = ui.seats_strip
         && let Some(v5) = state.selected_v5_task.as_ref()
     {
-        render_role_roster_strip(state, v5, frame, seats_area);
+        if ui.board_goal_card.is_some() {
+            let inner = render_surface_card(
+                state,
+                frame,
+                seats_area,
+                state.lang.role_roster_title(),
+                "click seat -> Agents",
+                theme.accent,
+            );
+            render_role_roster_rows(state, v5, frame, inner, false);
+        } else {
+            render_role_roster_strip(state, v5, frame, seats_area);
+        }
     }
 
     if let Some(slices_area) = ui.slices_strip
         && let Some(v5) = state.selected_v5_task.as_ref()
     {
-        render_slices_strip(state, v5, frame, slices_area);
+        if ui.board_goal_card.is_some() {
+            let total = v5.slices.len();
+            let done_n = v5
+                .slices
+                .iter()
+                .filter(|s| s.state.as_str() == "done")
+                .count();
+            let active_n = total.saturating_sub(done_n);
+            let card_title = if state.show_all_slices {
+                format!("All Slices ({total})")
+            } else {
+                format!("{} ({active_n})", state.lang.active_slices_title())
+            };
+            let hint = if done_n > 0 {
+                format!("{done_n} done · z toggle")
+            } else {
+                "z toggle".to_string()
+            };
+            let inner =
+                render_surface_card(state, frame, slices_area, &card_title, &hint, theme.info);
+            render_slices_rows(state, v5, frame, inner);
+        } else {
+            render_slices_strip(state, v5, frame, slices_area);
+        }
+    }
+
+    if let Some(coord_card) = ui.board_body_card {
+        let _ = render_surface_card(
+            state,
+            frame,
+            coord_card,
+            "Recent Coordination",
+            "j/k scroll · / search",
+            theme.accent,
+        );
     }
 
     render_document_body(state, frame, ui);
+}
+
+fn render_goal_and_approvals_card(
+    state: &AppState,
+    v5: &TaskStateV5,
+    frame: &mut Frame,
+    area: Rect,
+) {
+    let theme = &state.theme;
+    let sym = SymbolSet::for_ascii(state.ascii);
+    let pending_cards = crate::v5_adapter::board_pending_cards(v5);
+    let (title, hint, accent) = if pending_cards.is_empty() {
+        (
+            format!("Goal · {}", v5.stage),
+            format!("next: {}", truncate_display(&v5.next, 24, state.ascii)),
+            theme.accent,
+        )
+    } else {
+        (
+            format!(
+                "{} {} ({})",
+                sym.blocked,
+                state.lang.pending_cards_title(),
+                pending_cards.len()
+            ),
+            "a answer".to_string(),
+            theme.warning,
+        )
+    };
+    let inner = render_surface_card(state, frame, area, &title, &hint, accent);
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+    let bg = theme.surface_1;
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    let goal_text = if v5.goal.trim().is_empty() {
+        "(no goal set)".to_string()
+    } else {
+        truncate_display(
+            v5.goal.trim(),
+            inner.width.saturating_sub(2) as usize,
+            state.ascii,
+        )
+    };
+    lines.push(Line::from(vec![
+        Span::styled(" ", Style::default().bg(bg)),
+        Span::styled(goal_text, Style::default().fg(theme.fg).bg(bg)),
+    ]));
+    for c in pending_cards.iter().take(4) {
+        let prompt = truncate_display(
+            &format!("{}: {}", c.title, c.prompt),
+            inner.width.saturating_sub(14) as usize,
+            state.ascii,
+        );
+        lines.push(Line::from(vec![
+            Span::styled(
+                format!(" {} {} ", sym.blocked, c.kind.kind_name()),
+                Style::default()
+                    .fg(theme.warning)
+                    .bg(theme.surface_2)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(" ", Style::default().bg(bg)),
+            Span::styled(prompt, Style::default().fg(theme.fg).bg(bg)),
+        ]));
+    }
+    frame.render_widget(Paragraph::new(lines).style(theme.surface_1_style()), inner);
+}
+
+fn load_recent_effects_lines(
+    root: &std::path::Path,
+    task_id: &str,
+    theme: &Theme,
+    sym: &SymbolSet,
+    max_width: usize,
+    ascii: bool,
+) -> Vec<Line<'static>> {
+    let path = root.join(format!(".orbit/tasks/{task_id}/effects.jsonl"));
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        return Vec::new();
+    };
+    let bg = theme.surface_1;
+    let mut parsed: Vec<(String, String, String)> = Vec::new();
+    for line in raw.lines().rev().take(6) {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) {
+            let kind = val
+                .get("kind")
+                .or_else(|| val.get("effect_type"))
+                .or_else(|| val.get("event"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("effect")
+                .to_string();
+            let role = val
+                .get("target_role")
+                .or_else(|| val.get("role"))
+                .or_else(|| val.get("by"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let summary = val
+                .get("summary")
+                .or_else(|| val.get("status"))
+                .or_else(|| val.get("msg"))
+                .or_else(|| val.get("reason"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            parsed.push((kind, role, summary));
+        }
+    }
+    if parsed.is_empty() {
+        return Vec::new();
+    }
+    let sep = if ascii { " | " } else { " · " };
+    let mut out = Vec::with_capacity(parsed.len() + 1);
+    for (kind, role, summary) in parsed {
+        let col = if role.is_empty() {
+            theme.info
+        } else {
+            theme.role_color(&role)
+        };
+        let detail = if role.is_empty() {
+            summary
+        } else if summary.is_empty() {
+            role
+        } else {
+            format!("{role}{sep}{summary}")
+        };
+        let body = truncate_display(&detail, max_width.saturating_sub(kind.len() + 6), ascii);
+        out.push(Line::from(vec![
+            Span::styled(format!(" {} ", sym.bullet), Style::default().fg(col).bg(bg)),
+            Span::styled(
+                format!("{kind} "),
+                Style::default().fg(col).bg(bg).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(body, Style::default().fg(theme.muted).bg(bg)),
+        ]));
+    }
+    out.push(Line::styled("", Style::default().bg(bg)));
+    out
 }
 
 fn build_context_title(state: &AppState, ui: &UiLayout) -> String {
@@ -256,24 +499,32 @@ fn activity_label(
 }
 
 fn render_role_roster_strip(state: &AppState, v5: &TaskStateV5, frame: &mut Frame, area: Rect) {
+    render_role_roster_rows(state, v5, frame, area, true);
+}
+
+fn render_role_roster_rows(
+    state: &AppState,
+    v5: &TaskStateV5,
+    frame: &mut Frame,
+    area: Rect,
+    include_header: bool,
+) {
     let theme = &state.theme;
     let sym = SymbolSet::for_ascii(state.ascii);
-    let bg = theme.panel_bg;
+    let bg = theme.surface_1;
     let sep = if state.ascii { " | " } else { " · " };
 
-    // Clean bold Role Seat Roster heading (`orbitd` + `auto-wake`/`manual` live in the bottom status bar;
-    // keybinds live in `?` Help and `Ctrl-P`).
-    let header = Line::from(vec![Span::styled(
-        state.lang.role_roster_title(),
-        Style::default()
-            .fg(theme.accent)
-            .bg(bg)
-            .add_modifier(Modifier::BOLD),
-    )]);
-
     let roles = state.displayed_roster_roles();
-    let mut lines = Vec::with_capacity(1 + roles.len() + 1);
-    lines.push(header);
+    let mut lines = Vec::with_capacity(usize::from(include_header) + roles.len() + 1);
+    if include_header {
+        lines.push(Line::from(vec![Span::styled(
+            state.lang.role_roster_title(),
+            Style::default()
+                .fg(theme.accent)
+                .bg(bg)
+                .add_modifier(Modifier::BOLD),
+        )]));
+    }
 
     for role in roles {
         let live_rec = state
@@ -282,6 +533,7 @@ fn render_role_roster_strip(state: &AppState, v5: &TaskStateV5, frame: &mut Fram
             .find(|s| s.seat_key() == role || s.role == role);
         let seat_fb = v5.seats.get(&role);
         let base_role = role.split(':').next().unwrap_or(role.as_str());
+        let role_col = theme.role_color(base_role);
         let activity = state
             .live_runtime
             .role_activity
@@ -302,7 +554,14 @@ fn render_role_roster_strip(state: &AppState, v5: &TaskStateV5, frame: &mut Fram
 
         let (session_lbl, transport_name, transport_detail) = if let Some(rec) = live_rec {
             let detail = if let Some(h) = rec.handle.as_deref() {
-                format!(" {h}")
+                if rec.transport == orbit_core::v5::sessions::TransportKind::NativeTermd {
+                    rec.harness
+                        .as_deref()
+                        .map(|hn| format!(" ({hn})"))
+                        .unwrap_or_default()
+                } else {
+                    format!(" {h}")
+                }
             } else if rec.transport == orbit_core::v5::sessions::TransportKind::Acp {
                 let short_sid = rec
                     .acp_session_id
@@ -339,15 +598,24 @@ fn render_role_roster_strip(state: &AppState, v5: &TaskStateV5, frame: &mut Fram
             ("-".to_string(), "unbound".to_string(), String::new())
         };
 
+        let is_termd = transport_name == "native_termd";
+        let transport_display = match transport_name.as_str() {
+            "native_termd" => format!("{} termd", sym.dot_on),
+            "rex_block" => format!("{} rex", sym.dot_off),
+            "herdr_pane" => format!("{} herdr", sym.dot_off),
+            "tmux_pane" => format!("{} tmux", sym.dot_off),
+            other => other.to_string(),
+        };
         let transport_style = match transport_name.as_str() {
+            "native_termd" => Style::default()
+                .fg(theme.accent)
+                .bg(bg)
+                .add_modifier(Modifier::BOLD),
             "acp" => Style::default()
                 .fg(theme.info)
                 .bg(bg)
                 .add_modifier(Modifier::BOLD),
-            "rex_block" | "herdr_pane" | "tmux_pane" | "native_termd" => Style::default()
-                .fg(theme.accent)
-                .bg(bg)
-                .add_modifier(Modifier::BOLD),
+            "rex_block" | "herdr_pane" | "tmux_pane" => Style::default().fg(theme.muted).bg(bg),
             "pi_rpc" | "orbit_pty" => Style::default()
                 .fg(theme.badge_protected)
                 .bg(bg)
@@ -365,15 +633,26 @@ fn render_role_roster_strip(state: &AppState, v5: &TaskStateV5, frame: &mut Fram
         );
         let icon = if activity == RoleActivity::Working {
             sym.working_spinner(state.anim_frame)
+        } else if activity == RoleActivity::Idle {
+            if is_termd { sym.dot_on } else { sym.idle_dot }
         } else {
             sym.state_icon(activity.label())
         };
-        let color = theme.state_color(activity.label());
+        let color = if activity == RoleActivity::Working {
+            role_col
+        } else if activity == RoleActivity::Idle && is_termd {
+            theme.success
+        } else {
+            theme.state_color(activity.label())
+        };
         let now_ms = orbit_core::v5::acp_events::now_epoch_ms();
         let mut row_spans = vec![
             Span::styled(
-                format!("  {role:<10} "),
-                Style::default().fg(theme.muted).bg(bg),
+                format!(" {role:<11} "),
+                Style::default()
+                    .fg(role_col)
+                    .bg(bg)
+                    .add_modifier(Modifier::BOLD),
             ),
             Span::styled(
                 format!("{icon} {status_lbl:<8} "),
@@ -386,7 +665,7 @@ fn render_role_roster_strip(state: &AppState, v5: &TaskStateV5, frame: &mut Fram
                 format!("{session_lbl:<18} "),
                 Style::default().fg(theme.fg).bg(bg),
             ),
-            Span::styled(transport_name, transport_style),
+            Span::styled(transport_display, transport_style),
         ];
         if status.is_some_and(|s| s.unacked) {
             row_spans.insert(
@@ -416,9 +695,9 @@ fn render_role_roster_strip(state: &AppState, v5: &TaskStateV5, frame: &mut Fram
         if has_acp_perm {
             row_spans.push(Span::styled(
                 if state.ascii {
-                    "  [PERM -> 2 Live]"
+                    "  [PERM -> 2 Agents]"
                 } else {
-                    "  [PERM · 2 Live]"
+                    "  [PERM · 2 Agents]"
                 },
                 Style::default()
                     .fg(theme.warning)
@@ -440,12 +719,14 @@ fn render_role_roster_strip(state: &AppState, v5: &TaskStateV5, frame: &mut Fram
         if let Some(dw) = deferred_for_seat {
             let badge = if area.width < 95 {
                 format!(
-                    "  [{}]",
+                    "  {} [{}]",
+                    sym.deferred,
                     dw.short_inline_label(now_ms, state.live_runtime.daemon_running)
                 )
             } else {
                 format!(
-                    "  [{}]",
+                    "  {} [{}]",
+                    sym.deferred,
                     dw.compact_label(now_ms, state.live_runtime.daemon_running, state.ascii)
                 )
             };
@@ -460,9 +741,7 @@ fn render_role_roster_strip(state: &AppState, v5: &TaskStateV5, frame: &mut Fram
 
         lines.push(Line::from(row_spans));
     }
-    if state.live_runtime.deferred_wakes.is_empty() {
-        lines.push(Line::styled("", theme.panel_style()));
-    } else {
+    if !state.live_runtime.deferred_wakes.is_empty() {
         let now_ms = orbit_core::v5::acp_events::now_epoch_ms();
         let hints: Vec<String> = state
             .live_runtime
@@ -477,12 +756,12 @@ fn render_role_roster_strip(state: &AppState, v5: &TaskStateV5, frame: &mut Fram
             })
             .collect();
         let prefix = if state.ascii {
-            "  ! Wake deferred: "
+            " ! Wake deferred: "
         } else {
-            "  ⏳ Wake deferred: "
+            " ◔ Wake deferred: "
         };
         let avail = (area.width as usize).saturating_sub(UnicodeWidthStr::width(prefix));
-        let body = crate::views::truncate_display(&hints.join(sep), avail, state.ascii);
+        let body = truncate_display(&hints.join(sep), avail, state.ascii);
         lines.push(Line::from(vec![
             Span::styled(
                 prefix,
@@ -493,9 +772,75 @@ fn render_role_roster_strip(state: &AppState, v5: &TaskStateV5, frame: &mut Fram
             ),
             Span::styled(body, Style::default().fg(theme.warning).bg(bg)),
         ]));
+    } else if include_header {
+        lines.push(Line::styled("", theme.surface_1_style()));
     }
 
-    frame.render_widget(Paragraph::new(lines).style(theme.panel_style()), area);
+    frame.render_widget(Paragraph::new(lines).style(theme.surface_1_style()), area);
+}
+
+fn render_slices_rows(state: &AppState, v5: &TaskStateV5, frame: &mut Frame, area: Rect) {
+    let theme = &state.theme;
+    let sym = SymbolSet::for_ascii(state.ascii);
+    let bg = theme.surface_1;
+    let visible: Vec<_> = if state.show_all_slices {
+        v5.slices.iter().collect()
+    } else {
+        v5.slices
+            .iter()
+            .filter(|s| s.state.as_str() != "done")
+            .collect()
+    };
+    let mut lines = Vec::new();
+    for s in visible.iter().take(area.height as usize) {
+        let blockers = unresolved_blockers_for_slice(v5, s);
+        let blocker_txt = if blockers.is_empty() {
+            String::new()
+        } else {
+            format!("  blocked by {}", blockers.join(", "))
+        };
+        let outcome_txt = s
+            .outcome
+            .map(|o| format!("  {}", o.as_str()))
+            .unwrap_or_default();
+        let meta_txt = match s.owner.as_deref().filter(|o| !o.trim().is_empty()) {
+            Some(owner) => format!("att#{} owner={owner}", s.attempt_id),
+            None => format!("att#{}", s.attempt_id),
+        };
+        let st_str = s.state.as_str();
+        let icon = if st_str == "running" {
+            sym.working_spinner(state.anim_frame)
+        } else {
+            sym.state_icon(st_str)
+        };
+        let st_color = theme.state_color(st_str);
+        lines.push(Line::from(vec![
+            Span::styled(
+                format!(" {icon} {st_str:<8} "),
+                Style::default()
+                    .fg(st_color)
+                    .bg(bg)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!("{} ", s.slice_id),
+                Style::default()
+                    .fg(theme.fg)
+                    .bg(bg)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(meta_txt, Style::default().fg(theme.muted).bg(bg)),
+            Span::styled(outcome_txt, Style::default().fg(theme.success).bg(bg)),
+            Span::styled(blocker_txt, Style::default().fg(theme.error).bg(bg)),
+        ]));
+    }
+    if lines.is_empty() {
+        lines.push(Line::styled(
+            " All slices done (press z to show all)",
+            Style::default().fg(theme.muted).bg(bg),
+        ));
+    }
+    frame.render_widget(Paragraph::new(lines).style(theme.surface_1_style()), area);
 }
 
 fn render_slices_strip(state: &AppState, v5: &TaskStateV5, frame: &mut Frame, area: Rect) {
@@ -654,7 +999,30 @@ fn render_document_body(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
         (area, None)
     };
     let content_w = AppState::board_content_width(content_area.width);
+    let body_style = if ui.board_body_card.is_some() {
+        theme.surface_1_style()
+    } else {
+        theme.surface_0_style()
+    };
     let mut rendered = state.render_document(content_w);
+    if ui.board_body_card.is_some()
+        && let Some(tid) = state.selected_task.as_deref()
+    {
+        let sym = SymbolSet::for_ascii(state.ascii);
+        let eff_lines = load_recent_effects_lines(
+            &state.root,
+            tid,
+            theme,
+            &sym,
+            content_w as usize,
+            state.ascii,
+        );
+        if !eff_lines.is_empty() {
+            let mut combined = eff_lines;
+            combined.extend(rendered.lines);
+            rendered.lines = combined;
+        }
+    }
     if matches!(state.active_doc, BoardDocKind::State) {
         let sym = SymbolSet::for_ascii(state.ascii);
         if (!state.live_runtime.waiting_user_roles.is_empty()
@@ -794,7 +1162,7 @@ fn render_document_body(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
         state.main_h_scroll
     };
     let para = Paragraph::new(visible_lines)
-        .style(theme.panel_style())
+        .style(body_style)
         .scroll((0, h_scroll));
     frame.render_widget(para, text_area);
     if let Some(sa) = search_area {

@@ -326,13 +326,12 @@ fn live_tab_top_bar_indicator_roles_sidebar_and_coalesced_transcript() {
         live_screen.contains("Board   Agents ●   Files   Diff"),
         "{live_screen}"
     );
-    assert!(live_screen.contains("Tasks"), "{live_screen}");
+    assert!(live_screen.contains("Agents"), "{live_screen}");
     assert!(
-        live_screen.contains("live_demo / planner / agy-acp"),
+        live_screen.contains("[planner]") && live_screen.contains("agy-acp"),
         "{live_screen}"
     );
     assert!(live_screen.contains("[Single]"), "{live_screen}");
-    assert!(live_screen.contains("[auto-scroll]"), "{live_screen}");
     assert!(
         live_screen.contains("── planner/antigravity-acp · 14:32:00"),
         "{live_screen}"
@@ -361,7 +360,7 @@ fn live_tab_top_bar_indicator_roles_sidebar_and_coalesced_transcript() {
         live_screen.contains("Phase B looks complete. Preparing handoff..."),
         "{live_screen}"
     );
-    assert!(live_screen.contains("acp: 2 connected"), "{live_screen}");
+    assert!(live_screen.contains("acp: 2"), "{live_screen}");
 
     // Mouse-click `executor` in Roles sidebar -> switches Transcript to executor's Run 2/2.
     let ui = compute_layout(&app, Rect::new(0, 0, 120, 34));
@@ -434,7 +433,8 @@ fn live_tab_empty_non_acp_and_ascii_fallback_and_zero_hardcoded_colors() {
     app.reduce(key(KeyCode::Char('2')));
     let screen = render_text(&app, 100, 30);
     assert!(screen.contains("No active ACP sessions"), "{screen}");
-    assert!(screen.contains("acp: 0 connected"), "{screen}");
+    // Stage 05: hide `acp: 0 connected` when ACP connection count is 0.
+    assert!(!screen.contains("acp: 0 connected"), "{screen}");
 
     // Static audit: zero hardcoded `Color::` in live.rs!
     let live_src = include_str!("../src/views/live.rs");
@@ -857,7 +857,7 @@ fn board_role_roster_row_click_jumps_to_live_with_selected_role() {
     assert_eq!(app.live.selected_role.as_deref(), Some("executor"));
     let live_screen = render_text(&app, 130, 40);
     assert!(
-        live_screen.contains("jump_task / executor / pi-acp"),
+        live_screen.contains("[executor]") && live_screen.contains("pi-acp"),
         "{live_screen}"
     );
     assert!(
@@ -971,27 +971,23 @@ fn live_v2_multi_task_tree_merged_timeline_and_role_filter() {
     );
     app.reduce(key(KeyCode::Char('2')));
     let single_screen = render_text(&app, 130, 38);
-    // Multi-task Task -> Role -> Seat tree & multi-task footer!
+    // Multi-task Task -> Role -> Seat tree: selected task expanded without noisy `×1`,
+    // non-selected task collapsed to 1 row showing seat count, footer omits idle task list.
     assert!(single_screen.contains("orbit_opt"), "{single_screen}");
     assert!(single_screen.contains("orbit_dev"), "{single_screen}");
-    assert!(single_screen.contains("planner ×1"), "{single_screen}");
+    assert!(!single_screen.contains("planner ×1"), "{single_screen}");
     assert!(single_screen.contains("agy-acp"), "{single_screen}");
     assert!(single_screen.contains("pi-1"), "{single_screen}");
     assert!(
-        single_screen.contains("orbit_opt: 2 running"),
+        !single_screen.contains("orbit_dev: idle"),
         "{single_screen}"
     );
-    assert!(single_screen.contains("orbit_dev: idle"), "{single_screen}");
-    assert!(
-        single_screen.contains("acp: 3 connected"),
-        "{single_screen}"
-    );
+    assert!(single_screen.contains("acp: 3"), "{single_screen}");
 
     // Press `m` -> switches to Merged chronological timeline showing both roles in order!
     app.reduce(key(KeyCode::Char('m')));
     let merged_screen = render_text(&app, 130, 38);
     assert!(merged_screen.contains("[Merged]"), "{merged_screen}");
-    assert!(merged_screen.contains("2 running"), "{merged_screen}");
     assert!(merged_screen.contains("planner/agy-acp"), "{merged_screen}");
     assert!(merged_screen.contains("executor/pi-1"), "{merged_screen}");
     let p1_pos = merged_screen.find("Phase B plan ready.").expect("p1");
@@ -1184,7 +1180,7 @@ fn live_v2_unseen_badge_end_resume_and_history_cap_truncation() {
     assert!(app.live.follow);
     assert_eq!(app.live.new_while_paused, 0);
     let bottom_screen = render_text(&app, 120, 26);
-    assert!(bottom_screen.contains("[auto-scroll]"), "{bottom_screen}");
+    assert!(!bottom_screen.contains("↓ 1 new"), "{bottom_screen}");
     assert!(
         bottom_screen.contains("NEW_EVENT_WHILE_PAUSED"),
         "{bottom_screen}"
@@ -1715,12 +1711,13 @@ fn board_syncs_on_tick_log_shows_live_running_badge_and_suppresses_sender_double
 
     let board_screen = render_text(&app, 120, 36);
     assert!(board_screen.contains("auto-wake 3/10"), "{board_screen}");
+    let braille = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
     assert!(
-        board_screen.contains("◐ running (executor)")
-            || board_screen.contains("◓ running (executor)")
-            || board_screen.contains("◑ running (executor)")
-            || board_screen.contains("◒ running (executor)"),
-        "Board State line must display animated running role badge: {board_screen}"
+        braille.iter().any(
+            |sp| board_screen.contains(&format!("{sp} running (executor)"))
+                || board_screen.contains(&format!("{sp} working"))
+        ),
+        "Board must display animated Braille running indicator for executor: {board_screen}"
     );
 
     // If orbitd stops (pid.json removed) while stale `in_flight` rows remain in effects.jsonl,

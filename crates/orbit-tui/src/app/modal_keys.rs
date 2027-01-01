@@ -1253,6 +1253,43 @@ impl AppState {
                 });
                 Vec::new()
             }
+            ModalState::SeatDetail {
+                task_id,
+                role,
+                seat_id,
+                harness,
+                transport,
+                handle,
+                liveness,
+                dimensions,
+                generation,
+                pid,
+                cwd,
+                size_leader,
+                osc_summary,
+            } => {
+                if !matches!(
+                    key.code,
+                    KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('i') | KeyCode::Enter
+                ) {
+                    self.modal = Some(ModalState::SeatDetail {
+                        task_id,
+                        role,
+                        seat_id,
+                        harness,
+                        transport,
+                        handle,
+                        liveness,
+                        dimensions,
+                        generation,
+                        pid,
+                        cwd,
+                        size_leader,
+                        osc_summary,
+                    });
+                }
+                Vec::new()
+            }
         }
     }
 }

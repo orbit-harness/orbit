@@ -205,20 +205,10 @@ impl AppState {
         Vec::new()
     }
 
-    /// Contextual visibility for the `termd` status chip: shown on the `Agents` tab,
-    /// whenever `termd` is connected, or whenever any task has a bound `native_termd` seat.
+    /// Always show the `termd` chip in the unified bottom-left status bar alongside `orbitd`
+    /// and `auto-wake` so runtime health stays aligned across all 4 tabs.
     pub fn should_show_termd_chip(&self) -> bool {
-        self.active_mode == ViewMode::Live
-            || self.termd_connected
-            || self
-                .selected_task_sessions
-                .iter()
-                .any(|s| s.transport == orbit_core::v5::sessions::TransportKind::NativeTermd)
-            || self.task_live.values().any(|snap| {
-                snap.sessions
-                    .iter()
-                    .any(|s| s.transport == orbit_core::v5::sessions::TransportKind::NativeTermd)
-            })
+        true
     }
 
     pub fn handle_termd_chip_click(&mut self) -> Vec<AppAction> {

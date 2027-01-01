@@ -13,12 +13,15 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::app::{AppState, FocusPane, SearchPane};
 use crate::highlight;
-use crate::layout::{ScrollbarHit, UiLayout};
+use crate::layout::{ScrollbarHit, UiLayout, diff_header_scope_badge};
 use crate::symbols::SymbolSet;
 use crate::theme::Theme;
+use crate::views::shell::{
+    render_main_frame, render_main_header, render_sidebar_frame, selection_bar_span,
+    split_main_header,
+};
 use crate::views::{
-    apply_search_highlight_line, render_pane_frame, render_scrollbar_track, render_search_bar,
-    truncate_display,
+    apply_search_highlight_line, render_scrollbar_track, render_search_bar, truncate_display,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -1053,66 +1056,11 @@ fn filler_cell(sym: &SymbolSet, width: usize, style: Style) -> Vec<Span<'static>
 }
 
 pub fn render_layout(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
-    if let Some(bar) = ui.diff_scope_bar {
-        render_scope_bar(state, frame, bar, ui);
-    }
     if let Some(sidebar) = ui.diff_files_area {
         render_sidebar(state, frame, sidebar, ui);
     }
     let viewer = ui.diff_area.unwrap_or(ui.main_area);
     render_viewer(state, frame, viewer);
-}
-
-fn scope_tab_label(scope: DiffScope) -> &'static str {
-    match scope {
-        DiffScope::Head => "Local",
-        _ => scope.label(),
-    }
-}
-
-fn render_scope_bar(state: &AppState, frame: &mut Frame, bar: Rect, ui: &UiLayout) {
-    if bar.width == 0 || bar.height == 0 {
-        return;
-    }
-    let theme = &state.theme;
-    let bg = theme.subtle_bg;
-    let mut spans: Vec<Span<'static>> = Vec::new();
-    let mut cursor = bar.x;
-    for (rect, scope) in &ui.diff_scope_tabs {
-        if rect.x > cursor {
-            spans.push(Span::styled(
-                " ".repeat((rect.x - cursor) as usize),
-                Style::default().bg(bg),
-            ));
-        }
-        let label = scope_tab_label(*scope);
-        let text = format!(" {label} ");
-        let active = state.diff.scope == *scope;
-        let style = if active {
-            let mut st = Style::default()
-                .fg(theme.accent)
-                .bg(bg)
-                .add_modifier(Modifier::BOLD);
-            if state.theme.kind == crate::theme::ThemeKind::Terminal {
-                st = st.add_modifier(Modifier::UNDERLINED);
-            }
-            st
-        } else {
-            Style::default().fg(theme.muted).bg(bg)
-        };
-        spans.push(Span::styled(text, style));
-        cursor = rect.right();
-    }
-    if cursor < bar.right() {
-        spans.push(Span::styled(
-            " ".repeat((bar.right() - cursor) as usize),
-            Style::default().bg(bg),
-        ));
-    }
-    frame.render_widget(
-        Paragraph::new(Line::from(spans)).style(Style::default().bg(bg)),
-        bar,
-    );
 }
 
 /// Legacy viewer-only entrypoint (kept for compatibility).
@@ -1122,20 +1070,17 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect) {
 
 fn render_sidebar(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
     let theme = &state.theme;
-    let sym = SymbolSet::for_ascii(state.ascii);
-    let focused = state.diff.focus_sidebar;
+    let focused = state.focus == FocusPane::Main && state.diff.focus_sidebar;
     let title = if state.diff.scope == DiffScope::History {
         format!("Commits ({})", state.diff.commits.len())
     } else {
-        format!(
-            "Changes ({}) · b hide",
-            state.diff.panel.len().saturating_sub(1)
-        )
+        format!("Changes ({})", state.diff.panel.len().saturating_sub(1))
     };
-    let inner = render_pane_frame(state, frame, area, &title, focused);
+    let inner = render_sidebar_frame(state, frame, area, &title, "", focused);
     if inner.width == 0 || inner.height == 0 {
         return;
     }
+    let inner_w = inner.width as usize;
     let inner_h = inner.height as usize;
     let start = state
         .diff
@@ -1144,56 +1089,98 @@ fn render_sidebar(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout
     let end = (start + inner_h).min(state.diff.panel.len());
     let items: Vec<ListItem> = state.diff.panel[start..end]
         .iter()
-        .map(|entry| {
-            let mut spans: Vec<Span<'static>> = Vec::new();
+        .enumerate()
+        .map(|(rel_i, entry)| {
+            let abs_i = start + rel_i;
+            let is_cursor = abs_i == state.diff.panel_cursor;
+            let row_bg = if is_cursor {
+                theme.surface_2
+            } else {
+                theme.surface_1
+            };
+            let bar = selection_bar_span(is_cursor, theme.accent, row_bg, state.ascii);
+            let mut spans: Vec<Span<'static>> = vec![bar];
             if state.diff.scope == DiffScope::History {
                 spans.push(Span::styled(
-                    format!(" {}", entry.label),
-                    Style::default().fg(theme.fg),
-                ));
-            } else if entry.file_path.is_none() {
-                spans.push(Span::styled(
-                    format!(" {}", entry.label),
-                    Style::default()
-                        .fg(theme.accent)
-                        .add_modifier(Modifier::BOLD),
-                ));
-                spans.push(Span::styled(
-                    format!("  +{}", entry.added),
-                    Style::default().fg(theme.success),
-                ));
-                spans.push(Span::styled(
-                    format!(" -{}", entry.deleted),
-                    Style::default().fg(theme.error),
+                    truncate_display(
+                        &format!(" {}", entry.label),
+                        inner_w.saturating_sub(1),
+                        state.ascii,
+                    ),
+                    Style::default().fg(theme.fg).bg(row_bg),
                 ));
             } else {
-                let status = entry.status.unwrap_or('M');
-                let status_color = match status {
-                    'A' => theme.success,
-                    'D' => theme.error,
-                    '?' => theme.info,
-                    _ => theme.warning,
-                };
-                spans.push(Span::styled(
-                    format!(" {status} "),
-                    Style::default()
-                        .fg(status_color)
-                        .add_modifier(Modifier::BOLD),
-                ));
-                spans.push(Span::styled(
-                    entry.label.clone(),
-                    Style::default().fg(theme.fg),
-                ));
-                spans.push(Span::styled(
-                    format!(" +{}", entry.added),
-                    Style::default().fg(theme.success),
-                ));
-                spans.push(Span::styled(
-                    format!(" -{}", entry.deleted),
-                    Style::default().fg(theme.error),
-                ));
+                let stats_txt = format!(" +{} -{}", entry.added, entry.deleted);
+                let stats_w = UnicodeWidthStr::width(stats_txt.as_str());
+                if entry.file_path.is_none() {
+                    let lbl = truncate_display(
+                        &format!(" {}", entry.label),
+                        inner_w.saturating_sub(1 + stats_w).max(4),
+                        state.ascii,
+                    );
+                    let pad =
+                        inner_w.saturating_sub(1 + UnicodeWidthStr::width(lbl.as_str()) + stats_w);
+                    spans.push(Span::styled(
+                        lbl,
+                        Style::default()
+                            .fg(theme.accent)
+                            .bg(row_bg)
+                            .add_modifier(Modifier::BOLD),
+                    ));
+                    if pad > 0 {
+                        spans.push(Span::styled(" ".repeat(pad), Style::default().bg(row_bg)));
+                    }
+                    spans.push(Span::styled(
+                        format!(" +{}", entry.added),
+                        Style::default().fg(theme.diff_add_fg).bg(row_bg),
+                    ));
+                    spans.push(Span::styled(
+                        format!(" -{}", entry.deleted),
+                        Style::default().fg(theme.diff_del_fg).bg(row_bg),
+                    ));
+                } else {
+                    let status = entry.status.unwrap_or('M');
+                    let status_color = match status {
+                        'A' => theme.success,
+                        'D' => theme.error,
+                        '?' => theme.info,
+                        _ => theme.warning,
+                    };
+                    let lbl_budget = inner_w.saturating_sub(4 + stats_w).max(4);
+                    let lbl = truncate_display(&entry.label, lbl_budget, state.ascii);
+                    let pad =
+                        inner_w.saturating_sub(4 + UnicodeWidthStr::width(lbl.as_str()) + stats_w);
+                    spans.push(Span::styled(
+                        format!(" {status} "),
+                        Style::default()
+                            .fg(status_color)
+                            .bg(row_bg)
+                            .add_modifier(Modifier::BOLD),
+                    ));
+                    spans.push(Span::styled(
+                        lbl,
+                        Style::default()
+                            .fg(if is_cursor {
+                                theme.selected_fg
+                            } else {
+                                theme.fg
+                            })
+                            .bg(row_bg),
+                    ));
+                    if pad > 0 {
+                        spans.push(Span::styled(" ".repeat(pad), Style::default().bg(row_bg)));
+                    }
+                    spans.push(Span::styled(
+                        format!(" +{}", entry.added),
+                        Style::default().fg(theme.diff_add_fg).bg(row_bg),
+                    ));
+                    spans.push(Span::styled(
+                        format!(" -{}", entry.deleted),
+                        Style::default().fg(theme.diff_del_fg).bg(row_bg),
+                    ));
+                }
             }
-            ListItem::new(Line::from(spans))
+            ListItem::new(Line::from(spans)).style(Style::default().bg(row_bg))
         })
         .collect();
     let mut ls = ListState::default();
@@ -1204,7 +1191,7 @@ fn render_sidebar(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout
         ls.select(Some(state.diff.panel_cursor - start));
     }
     let list = List::new(items)
-        .style(theme.panel_style())
+        .style(theme.surface_1_style())
         .highlight_style(theme.selected_row_style());
     frame.render_stateful_widget(list, inner, &mut ls);
     if let Some(hit) = ui.diff_files_scrollbar {
@@ -1218,42 +1205,93 @@ fn render_sidebar(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout
             focused,
         );
     }
-    let _ = sym;
 }
 
 fn render_viewer(state: &AppState, frame: &mut Frame, area: Rect) {
     let theme = &state.theme;
     let sym = SymbolSet::for_ascii(state.ascii);
-    let focused = state.focus == FocusPane::Main;
-    let mode_lbl = if state.diff.side_by_side {
-        "Side-by-Side"
-    } else {
-        "Unified"
-    };
-    let vis_lbl = if state.diff.visual_anchor.is_some() {
-        " [VISUAL · h: quote]"
-    } else {
-        ""
-    };
-    let ctx_lbl = if state.diff.full_context {
-        "Uall"
-    } else {
-        "U3"
-    };
-    let wrap_lbl = if state.diff.wrap_lines {
-        "wrap:on"
-    } else {
-        "wrap:off"
-    };
-    let title = format!(
-        "Diff [{} · {} · {} hunks · {} · {}]{vis_lbl}",
-        state.diff.scope.label(),
-        mode_lbl,
-        state.diff.hunk_indices.len(),
-        ctx_lbl,
-        wrap_lbl
-    );
-    let inner = render_pane_frame(state, frame, area, &title, focused);
+    let focused = state.focus == FocusPane::Main && !state.diff.focus_sidebar;
+    let outer_inner = render_main_frame(state, frame, area, focused);
+    let (header_opt, inner) = split_main_header(outer_inner);
+
+    if let Some(hdr) = header_opt {
+        let sep = if state.ascii { " | " } else { " · " };
+        let (path_label, added, deleted) = if let Some(ref sel) = state.diff.selected_file {
+            let st = state.diff.changed_files.iter().find(|f| &f.path == sel);
+            (
+                sel.clone(),
+                st.map(|s| s.added).unwrap_or(0),
+                st.map(|s| s.deleted).unwrap_or(0),
+            )
+        } else if state.diff.scope == DiffScope::History {
+            let commit_lbl = state
+                .diff
+                .selected_commit
+                .as_deref()
+                .map(|s| &s[..s.len().min(8)])
+                .unwrap_or("History");
+            let a: usize = state.diff.changed_files.iter().map(|f| f.added).sum();
+            let d: usize = state.diff.changed_files.iter().map(|f| f.deleted).sum();
+            (format!("commit {commit_lbl}"), a, d)
+        } else {
+            let a: usize = state.diff.changed_files.iter().map(|f| f.added).sum();
+            let d: usize = state.diff.changed_files.iter().map(|f| f.deleted).sum();
+            (
+                format!("All files ({})", state.diff.changed_files.len()),
+                a,
+                d,
+            )
+        };
+        let mut left_spans = vec![
+            Span::styled(
+                format!(" {path_label}"),
+                Style::default()
+                    .fg(theme.fg)
+                    .bg(theme.surface_1)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!("  +{added}"),
+                Style::default()
+                    .fg(theme.diff_add_fg)
+                    .bg(theme.surface_1)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!(" -{deleted}"),
+                Style::default()
+                    .fg(theme.diff_del_fg)
+                    .bg(theme.surface_1)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!("{sep}{} hunks", state.diff.hunk_indices.len()),
+                Style::default().fg(theme.muted).bg(theme.surface_1),
+            ),
+        ];
+        if state.diff.visual_anchor.is_some() {
+            left_spans.push(Span::styled(
+                format!("{sep}VISUAL"),
+                Style::default()
+                    .fg(theme.warning)
+                    .bg(theme.surface_1)
+                    .add_modifier(Modifier::BOLD),
+            ));
+        }
+        let scope_capsule = diff_header_scope_badge(state.diff.scope);
+        let right_spans = vec![
+            Span::styled(
+                format!(" {scope_capsule} "),
+                Style::default()
+                    .fg(theme.accent)
+                    .bg(theme.surface_2)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(" ", Style::default().bg(theme.surface_1)),
+        ];
+        render_main_header(frame, hdr, left_spans, right_spans, theme);
+    }
+
     if inner.width == 0 || inner.height == 0 {
         return;
     }
@@ -1275,7 +1313,7 @@ fn render_viewer(state: &AppState, frame: &mut Frame, area: Rect) {
 
     if let Some(ref notice) = state.diff.notice {
         let p = Paragraph::new(notice.as_str())
-            .style(Style::default().fg(theme.muted).bg(theme.panel_bg));
+            .style(Style::default().fg(theme.muted).bg(theme.surface_0));
         frame.render_widget(p, content);
         if let Some(sa) = search_area {
             render_search_bar(state, frame, sa, SearchPane::Diff);
@@ -1308,7 +1346,10 @@ fn render_viewer(state: &AppState, frame: &mut Frame, area: Rect) {
             content.width as usize,
             query,
         );
-        frame.render_widget(Paragraph::new(lines).style(theme.panel_style()), content);
+        frame.render_widget(
+            Paragraph::new(lines).style(theme.surface_0_style()),
+            content,
+        );
     } else {
         let end = (start + inner_h).min(total);
         let mut unified: Vec<Line<'static>> = Vec::new();
@@ -1450,7 +1491,7 @@ fn render_viewer(state: &AppState, frame: &mut Frame, area: Rect) {
                 *line = apply_search_highlight_line(line, Some(q), theme);
             }
         }
-        let mut para = Paragraph::new(unified).style(theme.panel_style());
+        let mut para = Paragraph::new(unified).style(theme.surface_0_style());
         if state.diff.wrap_lines {
             para = para.wrap(Wrap { trim: false });
         }
@@ -1486,10 +1527,10 @@ fn build_side_by_side_lines<'a>(
 ) -> Vec<Line<'static>> {
     let left_w = width.saturating_sub(1) / 2;
     let right_w = width.saturating_sub(1).saturating_sub(left_w);
-    let center_style = Style::default().fg(theme.border).bg(theme.panel_bg);
+    let center_style = Style::default().fg(theme.border_subtle).bg(theme.surface_0);
     let header_left = " Old";
     let header_right = " New";
-    let header_bg = theme.subtle_bg;
+    let header_bg = theme.surface_1;
     let header_pad = Style::default().fg(theme.muted).bg(header_bg);
     let mut header_spans = vec![Span::styled(
         format!(
@@ -1636,8 +1677,8 @@ fn build_side_by_side_lines<'a>(
             vec![truncate_spans(&right_raw, right_w)]
         };
         let height = left_wrapped.len().max(right_wrapped.len()).max(1);
-        let empty_left_bg = left_bg.unwrap_or(theme.panel_bg);
-        let empty_right_bg = right_bg.unwrap_or(theme.panel_bg);
+        let empty_left_bg = left_bg.unwrap_or(theme.surface_0);
+        let empty_right_bg = right_bg.unwrap_or(theme.surface_0);
         for line_idx in 0..height {
             let l_raw = left_wrapped.get(line_idx).cloned().unwrap_or_default();
             let r_raw = right_wrapped.get(line_idx).cloned().unwrap_or_default();

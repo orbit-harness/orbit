@@ -498,7 +498,15 @@ fn terminal_view_cjk_emoji_colors_clipping_resync_scrollback_and_exited_banner()
         Color::Reset,
         "Color::Default must map to Color::Reset"
     );
-    assert_eq!(def_cell.bg, Color::Reset);
+    assert_eq!(def_cell.bg, theme.surface_0);
+    // On transparent `Theme::terminal()`, default background remains `Color::Reset`.
+    let mut term_buf = Buffer::empty(Rect::new(0, 0, 20, 4));
+    mirror.render_cells_to_buffer(
+        &mut term_buf,
+        Rect::new(0, 0, 20, 4),
+        TerminalInputMode::Navigation,
+    );
+    assert_eq!(term_buf[(0, 0)].bg, Color::Reset);
 
     // Wide CJK glyphs + zero-width continuation cells (never corrupted trailing cells).
     assert_eq!(cell_text(buf, 0, 1), "中");
@@ -890,13 +898,19 @@ fn agents_tab_mouse_matrix_spawn_modal_and_inline_readonly_guards() {
     );
     let screen = render_text(&app, 120, 36);
     assert!(
-        screen.contains("Agents · Terminal"),
-        "missing terminal pane title: {screen}"
+        screen.contains("[executor]")
+            && screen.contains("executor/term-demo")
+            && screen.contains("NAV"),
+        "missing compressed 1-line terminal header: {screen}"
     );
+    // Low-level `termd://...`, dims, and generation live inside the `[i]` Seat Details modal.
+    press(&mut app, KeyCode::Char('i'));
+    let detail_screen = render_text(&app, 120, 36);
     assert!(
-        screen.contains("termd://term_demo"),
-        "missing termd handle: {screen}"
+        detail_screen.contains("termd://term_demo"),
+        "missing termd handle in [i] Seat Details modal: {detail_screen}"
     );
+    press(&mut app, KeyCode::Esc);
     assert!(
         screen.contains("HELLO_AGENTS_TERMINAL"),
         "missing live terminal screen: {screen}"
@@ -1565,15 +1579,15 @@ fn contextual_termd_status_chip_visibility_click_and_palette_actions() {
     create_task(repo.path(), "chip_task");
     let mut app = app_state(repo.path(), "chip_task", false, false, (120, 34));
 
-    // On Board with no native_termd seats and termd disconnected, chip is hidden to keep Board clean.
+    // Constant bottom-left cluster (`● orbitd · ○ termd · auto-wake`) stays aligned across all tabs.
     assert_eq!(app.active_mode, ViewMode::Board);
-    assert!(!app.should_show_termd_chip());
+    assert!(app.should_show_termd_chip());
     let board_ui = compute_layout(&app, Rect::new(0, 0, 120, 34));
-    assert!(board_ui.status_termd_chip.is_none());
+    assert!(board_ui.status_termd_chip.is_some());
     let board_screen = render_text(&app, 120, 34);
-    assert!(!board_screen.contains("termd off"), "{board_screen}");
+    assert!(board_screen.contains("○ termd"), "{board_screen}");
 
-    // Switching to Agents (`2`) reveals calm `○ termd off` chip in the status bar.
+    // Switching to Agents (`2`) keeps the clickable `○ termd` chip aligned in the status bar.
     press(&mut app, KeyCode::Char('2'));
     assert!(app.should_show_termd_chip());
     let agents_ui = compute_layout(&app, Rect::new(0, 0, 120, 34));
@@ -1581,7 +1595,7 @@ fn contextual_termd_status_chip_visibility_click_and_palette_actions() {
         .status_termd_chip
         .expect("termd chip must appear on Agents tab");
     let agents_screen = render_text(&app, 120, 34);
-    assert!(agents_screen.contains("○ termd off"), "{agents_screen}");
+    assert!(agents_screen.contains("○ termd"), "{agents_screen}");
 
     // Clicking `○ termd off` emits AppAction::StartTermd.
     let click_actions = app.reduce(mouse_click(chip.x, chip.y));

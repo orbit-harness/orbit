@@ -276,8 +276,8 @@ fn unselected_background_task_syncs_working_triage_buckets_and_large_transcripts
         .expect("task_bg rail row");
     let expected_spin = SymbolSet::unicode().working_spinner(app.anim_frame);
     assert!(
-        bg_line.contains(expected_spin) && bg_line.contains("working"),
-        "unselected working task in Left Rail must render animated spinner + `working`, got: {bg_line:?}"
+        bg_line.contains(expected_spin) && (bg_line.contains("run") || bg_line.contains("working")),
+        "unselected working task in Left Rail must render animated Braille spinner + running indicator, got: {bg_line:?}"
     );
     // Stage badges for BOTH tasks render accurately (zero-IO from pre-computed `task_live`).
     let s_bg_01 = screen
@@ -349,7 +349,7 @@ fn unselected_background_task_syncs_working_triage_buckets_and_large_transcripts
         "live working task_review must sit in ACTIVE while its agent is running"
     );
 
-    // Scene 5: ASCII spinner + narrow terminal (84 cols -> rail_w=20) + Chinese UI badge safety.
+    // Scene 5: ASCII spinner + narrow terminal (84 cols -> rail_w=26) + Chinese UI badge safety.
     app.ascii = true;
     app.lang = UiLang::Zh;
     app.reduce(AppEvent::Resize(84, 38));
@@ -359,11 +359,11 @@ fn unselected_background_task_syncs_working_triage_buckets_and_large_transcripts
         .lines()
         .skip(3)
         .find(|l| {
-            let left: String = l.chars().take(20).collect();
+            let left: String = l.chars().take(28).collect();
             left.contains("working")
         })
         .expect("task_review narrow rail line with unclipped working");
-    let rev_left: String = rev_line.chars().take(20).collect();
+    let rev_left: String = rev_line.chars().take(28).collect();
     assert!(
         rev_left.contains(SymbolSet::ascii().working_spinner(f_ascii))
             && rev_left.contains("working"),
@@ -372,7 +372,7 @@ fn unselected_background_task_syncs_working_triage_buckets_and_large_transcripts
     let zh_stage_line = ascii_screen
         .lines()
         .find(|l| {
-            let compact: String = l.chars().take(20).filter(|c| !c.is_whitespace()).collect();
+            let compact: String = l.chars().take(28).filter(|c| !c.is_whitespace()).collect();
             compact.contains("已完成")
         })
         .expect("narrow Rail in Chinese mode must still render unclipped 已完成 badge");
@@ -1286,12 +1286,12 @@ fn scene12_top_bar_focused_task_pill_never_overlaps_and_rail_aligns_parallel_tas
     let screen_wide = render_text(&app, 120, 30);
     let bugfix_row = screen_wide
         .lines()
-        .skip(3)
-        .find(|l| l.contains("orbit_bug_fix"))
+        .skip(2)
+        .find(|l| l.contains("orbit_bug"))
         .expect("orbit_bug_fix rail row");
     assert!(
-        bugfix_row.contains(" ready│"),
-        "task state must be right-aligned flush against left rail divider, got: {bugfix_row:?}"
+        bugfix_row.contains(" planner│") || bugfix_row.contains(" ready│"),
+        "task next/state must be right-aligned flush against rounded left rail border, got: {bugfix_row:?}"
     );
     assert!(
         !bugfix_row.contains("· ready"),

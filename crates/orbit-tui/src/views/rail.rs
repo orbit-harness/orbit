@@ -8,15 +8,20 @@ use unicode_width::UnicodeWidthStr;
 use crate::app::{AppState, BoardDocKind, FocusPane, RailRow};
 use crate::layout::UiLayout;
 use crate::symbols::SymbolSet;
-use crate::views::{render_pane_frame, render_scrollbar_track, truncate_display};
+use crate::views::shell::{render_sidebar_frame, selection_bar_span};
+use crate::views::{render_scrollbar_track, truncate_display};
 
 pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
     let theme = &state.theme;
     let sym = SymbolSet::for_ascii(state.ascii);
     let focused = state.focus == FocusPane::Rail;
 
-    let ro_tag = if state.readonly { " · readonly" } else { "" };
-    let inner = render_pane_frame(state, frame, area, &format!("Orbit{ro_tag}"), focused);
+    let right_hint = if state.readonly {
+        "readonly"
+    } else {
+        "[n] new"
+    };
+    let inner = render_sidebar_frame(state, frame, area, "Tasks", right_hint, focused);
     if inner.width == 0 || inner.height == 0 {
         return;
     }
@@ -37,11 +42,15 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
         .iter()
         .enumerate()
         .map(|(idx, row)| {
-            let is_cur = idx == state.rail_cursor && focused;
+            let is_cursor = idx == state.rail_cursor;
+            let row_bg = if is_cursor {
+                theme.surface_2
+            } else {
+                theme.surface_1
+            };
             match row {
                 RailRow::Spacer => ListItem::new(Line::default()),
                 RailRow::SectionHeader(raw_title) => {
-                    // Parse "ACTIVE (1)" -> left="ACTIVE", right="1" on subtle_bg band
                     let (title, count) = split_header_count(raw_title);
                     let display_title = if title.eq_ignore_ascii_case("ACTIVE") {
                         state.lang.section_active()
@@ -75,6 +84,7 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                     let task_waiting_user = runtime.is_some_and(|rt| rt.needs_review());
                     let task_working =
                         !task_waiting_user && runtime.is_some_and(|rt| rt.is_any_role_working());
+                    let has_deferred = runtime.is_some_and(|rt| !rt.deferred_wakes.is_empty());
                     let display_state = if task_waiting_user {
                         "review"
                     } else if task_working {
@@ -86,6 +96,10 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                     };
                     let icon = if task_working {
                         sym.working_spinner(state.anim_frame)
+                    } else if has_deferred {
+                        sym.deferred
+                    } else if *closed {
+                        sym.idle_dot
                     } else {
                         sym.state_icon(display_state)
                     };
@@ -99,7 +113,7 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                     };
                     let state_color = if *closed {
                         theme.muted
-                    } else if task_waiting_user {
+                    } else if task_waiting_user || has_deferred {
                         theme.warning
                     } else if task_working {
                         theme.accent
@@ -110,51 +124,87 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                     } else {
                         theme.state_color(state_str)
                     };
-                    let fold_color = if is_cur || is_selected_task {
-                        theme.accent
-                    } else {
-                        theme.muted
-                    };
-                    let fold_prefix = format!(" {fold_ic} ");
-                    let state_prefix = format!("{icon} ");
-                    let right_state = if let Some(a) = attention
-                        && (task_working || task_waiting_user)
-                    {
-                        format!(" {} {display_state}", sym.state_icon(a.label()))
+
+                    let next_role = state
+                        .v5_task(task_id)
+                        .map(|v5| short_next_role(&v5.next))
+                        .or_else(|| t.map(|ts| short_next_role(&ts.next)))
+                        .unwrap_or_default();
+                    let right_meta = if *closed {
+                        format!(" {state_str}")
+                    } else if task_working {
+                        " working".to_string()
+                    } else if task_waiting_user {
+                        " review".to_string()
+                    } else if !next_role.is_empty() {
+                        format!(" {next_role}")
                     } else {
                         format!(" {display_state}")
                     };
-                    let lead_w = UnicodeWidthStr::width(fold_prefix.as_str())
+                    let bar_color = if !next_role.is_empty() {
+                        theme.role_color(&next_role)
+                    } else {
+                        theme.accent
+                    };
+                    let highlighted = is_cursor || is_selected_task;
+                    let item_bg = if is_cursor {
+                        theme.surface_2
+                    } else {
+                        theme.surface_1
+                    };
+                    let bar = selection_bar_span(highlighted, bar_color, item_bg, state.ascii);
+                    let fold_prefix = format!("{fold_ic} ");
+                    let state_prefix = format!("{icon} ");
+                    let lead_w = 1
+                        + UnicodeWidthStr::width(fold_prefix.as_str())
                         + UnicodeWidthStr::width(state_prefix.as_str());
-                    let right_w = UnicodeWidthStr::width(right_state.as_str());
+                    let right_w = UnicodeWidthStr::width(right_meta.as_str());
                     let name_budget = content_w.saturating_sub(lead_w + right_w).max(1);
                     let name = truncate_display(task_id, name_budget, state.ascii);
                     let name_w = UnicodeWidthStr::width(name.as_str());
                     let pad = content_w.saturating_sub(lead_w + name_w + right_w);
 
                     let name_st = if *closed {
-                        Style::default().fg(theme.muted)
-                    } else if is_selected_task {
+                        Style::default().fg(theme.muted).bg(item_bg)
+                    } else if is_selected_task || is_cursor {
                         Style::default()
-                            .fg(theme.accent)
+                            .fg(theme.selected_fg)
+                            .bg(item_bg)
                             .add_modifier(Modifier::BOLD)
                     } else {
-                        Style::default().fg(theme.fg).add_modifier(Modifier::BOLD)
+                        Style::default().fg(theme.fg).bg(item_bg)
                     };
-                    let mut state_st = Style::default().fg(state_color);
+                    let mut state_st = Style::default().fg(state_color).bg(item_bg);
                     if task_working || task_waiting_user {
                         state_st = state_st.add_modifier(Modifier::BOLD);
                     }
+                    let right_st = if task_working || task_waiting_user {
+                        state_st
+                    } else if !next_role.is_empty() && !*closed {
+                        Style::default().fg(theme.muted).bg(item_bg)
+                    } else {
+                        Style::default().fg(state_color).bg(item_bg)
+                    };
                     let mut spans = vec![
-                        Span::styled(fold_prefix, Style::default().fg(fold_color)),
+                        bar,
+                        Span::styled(
+                            fold_prefix,
+                            Style::default()
+                                .fg(if highlighted {
+                                    theme.accent
+                                } else {
+                                    theme.muted
+                                })
+                                .bg(item_bg),
+                        ),
                         Span::styled(state_prefix, state_st),
                         Span::styled(name, name_st),
                     ];
                     if pad > 0 {
-                        spans.push(Span::raw(" ".repeat(pad)));
+                        spans.push(Span::styled(" ".repeat(pad), Style::default().bg(item_bg)));
                     }
-                    spans.push(Span::styled(right_state, state_st));
-                    ListItem::new(Line::from(spans))
+                    spans.push(Span::styled(right_meta, right_st));
+                    ListItem::new(Line::from(spans)).style(Style::default().bg(item_bg))
                 }
                 RailRow::TaskDoc {
                     task_id,
@@ -163,17 +213,24 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                 } => {
                     let active = state.selected_task.as_deref() == Some(task_id.as_str())
                         && &state.active_doc == doc;
+                    let bar =
+                        selection_bar_span(active || is_cursor, theme.accent, row_bg, state.ascii);
                     let mark = if active { sym.bullet } else { " " };
-                    let text =
-                        truncate_display(&format!("   {mark} {label}"), content_w, state.ascii);
+                    let text = truncate_display(
+                        &format!("  {mark} {label}"),
+                        content_w.saturating_sub(1),
+                        state.ascii,
+                    );
                     let st = if active {
                         Style::default()
                             .fg(theme.accent)
+                            .bg(row_bg)
                             .add_modifier(Modifier::BOLD)
                     } else {
-                        Style::default().fg(theme.muted)
+                        Style::default().fg(theme.muted).bg(row_bg)
                     };
-                    ListItem::new(Line::from(Span::styled(text, st)))
+                    ListItem::new(Line::from(vec![bar, Span::styled(text, st)]))
+                        .style(Style::default().bg(row_bg))
                 }
                 RailRow::StagesToggle { task_id, count } => {
                     let expanded = state.expanded_stages.contains(task_id);
@@ -182,12 +239,15 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                     } else {
                         sym.fold_closed
                     };
-                    let left = format!("   {ic} stages/");
+                    let bar = selection_bar_span(is_cursor, theme.accent, row_bg, state.ascii);
+                    let left = format!("  {ic} stages/");
                     let count_str = format!(" ({count})");
                     ListItem::new(Line::from(vec![
-                        Span::styled(left, Style::default().fg(theme.muted)),
-                        Span::styled(count_str, Style::default().fg(theme.muted)),
+                        bar,
+                        Span::styled(left, Style::default().fg(theme.muted).bg(row_bg)),
+                        Span::styled(count_str, Style::default().fg(theme.muted).bg(row_bg)),
                     ]))
+                    .style(Style::default().bg(row_bg))
                 }
                 RailRow::TaskDirToggle {
                     dir_key,
@@ -202,18 +262,21 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                     } else {
                         sym.fold_closed
                     };
-                    let indent = format!("   {}", "  ".repeat(*depth));
+                    let bar = selection_bar_span(is_cursor, theme.accent, row_bg, state.ascii);
+                    let indent = format!("  {}", "  ".repeat(*depth));
                     let count_str = format!(" ({count})");
                     let count_w = UnicodeWidthStr::width(count_str.as_str());
                     let left = truncate_display(
                         &format!("{indent}{ic} {label}"),
-                        content_w.saturating_sub(count_w).max(4),
+                        content_w.saturating_sub(count_w + 1).max(4),
                         state.ascii,
                     );
                     ListItem::new(Line::from(vec![
-                        Span::styled(left, Style::default().fg(theme.muted)),
-                        Span::styled(count_str, Style::default().fg(theme.muted)),
+                        bar,
+                        Span::styled(left, Style::default().fg(theme.muted).bg(row_bg)),
+                        Span::styled(count_str, Style::default().fg(theme.muted).bg(row_bg)),
                     ]))
+                    .style(Style::default().bg(row_bg))
                 }
                 RailRow::TaskSubFile {
                     task_id,
@@ -227,6 +290,8 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                             &state.active_doc,
                             BoardDocKind::Stage(p) | BoardDocKind::File(p) if p == path
                         );
+                    let bar =
+                        selection_bar_span(active || is_cursor, theme.accent, row_bg, state.ascii);
                     let is_stage_file = path
                         .parent()
                         .and_then(|p| p.file_name())
@@ -240,7 +305,7 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                         None
                     };
                     let stage_done = cached_badge.is_some_and(|b| b.done);
-                    let indent = format!("   {}", "  ".repeat(*depth));
+                    let indent = format!(" {}", " ".repeat(*depth));
                     let (mark, mark_color) = if *is_active_stage {
                         (
                             if stage_done { sym.done } else { sym.dot_on },
@@ -259,13 +324,11 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                     } else {
                         (" ", theme.muted)
                     };
-                    // Right-aligned stage status column (ONLY on stage files, zero render-time I/O):
-                    // unified semantic — finished stages show `done`, in-progress show `k/n` or state.
                     let raw_badge = cached_badge
                         .map(|b| b.display_badge(state.lang, *is_active_stage))
                         .unwrap_or_default();
                     let lead = format!("{indent}{mark} ");
-                    let lead_w = UnicodeWidthStr::width(lead.as_str());
+                    let lead_w = 1 + UnicodeWidthStr::width(lead.as_str());
                     let right_ratio = if raw_badge.is_empty() {
                         String::new()
                     } else {
@@ -279,28 +342,35 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                     let st = if active {
                         Style::default()
                             .fg(theme.accent)
+                            .bg(row_bg)
                             .add_modifier(Modifier::BOLD)
                     } else if *is_active_stage {
-                        Style::default().fg(theme.fg).add_modifier(Modifier::BOLD)
+                        Style::default()
+                            .fg(theme.fg)
+                            .bg(row_bg)
+                            .add_modifier(Modifier::BOLD)
                     } else {
-                        Style::default().fg(theme.muted)
+                        Style::default().fg(theme.muted).bg(row_bg)
                     };
                     let mut spans = vec![
-                        Span::styled(lead, Style::default().fg(mark_color)),
+                        bar,
+                        Span::styled(lead, Style::default().fg(mark_color).bg(row_bg)),
                         Span::styled(lbl, st),
                     ];
                     if !right_ratio.is_empty() {
-                        spans.push(Span::raw(" ".repeat(pad)));
+                        spans.push(Span::styled(" ".repeat(pad), Style::default().bg(row_bg)));
                         spans.push(Span::styled(
                             right_ratio,
-                            Style::default().fg(if stage_done {
-                                theme.success
-                            } else {
-                                theme.accent
-                            }),
+                            Style::default()
+                                .fg(if stage_done {
+                                    theme.success
+                                } else {
+                                    theme.accent
+                                })
+                                .bg(row_bg),
                         ));
                     }
-                    ListItem::new(Line::from(spans))
+                    ListItem::new(Line::from(spans)).style(Style::default().bg(row_bg))
                 }
                 RailRow::ClosedToggle => {
                     let count_str = closed_count.to_string();
@@ -328,6 +398,7 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                 }
                 RailRow::WorktreeRow(wi) => {
                     if let Some(wt) = state.worktrees.get(*wi) {
+                        let bar = selection_bar_span(is_cursor, theme.accent, row_bg, state.ascii);
                         let br = wt.branch.as_deref().unwrap_or(if wt.detached {
                             "detached"
                         } else {
@@ -335,19 +406,19 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                         });
                         let shared = wt.active_tasks.len() >= 2;
                         let prefix = if shared {
-                            if state.ascii { "  ! " } else { "  ⚠ " }
+                            if state.ascii { " ! " } else { " ⚠ " }
                         } else if state.ascii {
-                            "  @ "
+                            " @ "
                         } else {
-                            "  ⎇ "
+                            " ⎇ "
                         };
                         let count_str = wt.active_tasks.len().to_string();
                         let count_w = UnicodeWidthStr::width(count_str.as_str());
-                        let left_budget = content_w.saturating_sub(count_w + 1).max(1);
+                        let left_budget = content_w.saturating_sub(count_w + 2).max(1);
                         let left_txt =
                             truncate_display(&format!("{prefix}{br}"), left_budget, state.ascii);
                         let left_w = UnicodeWidthStr::width(left_txt.as_str());
-                        let pad = content_w.saturating_sub(left_w + count_w).max(1);
+                        let pad = content_w.saturating_sub(1 + left_w + count_w).max(1);
 
                         let (color, bold) = if shared {
                             (theme.warning, true)
@@ -358,37 +429,52 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                         } else {
                             (theme.muted, false)
                         };
-                        let mut br_style = Style::default().fg(color);
+                        let mut br_style = Style::default().fg(color).bg(row_bg);
                         if bold {
                             br_style = br_style.add_modifier(Modifier::BOLD);
                         }
                         let count_style = if shared {
                             Style::default()
                                 .fg(theme.warning)
+                                .bg(row_bg)
                                 .add_modifier(Modifier::BOLD)
                         } else {
-                            Style::default().fg(theme.muted)
+                            Style::default().fg(theme.muted).bg(row_bg)
                         };
                         ListItem::new(Line::from(vec![
+                            bar,
                             Span::styled(left_txt, br_style),
-                            Span::raw(" ".repeat(pad)),
+                            Span::styled(" ".repeat(pad), Style::default().bg(row_bg)),
                             Span::styled(count_str, count_style),
                         ]))
+                        .style(Style::default().bg(row_bg))
                     } else {
                         ListItem::new(Line::default())
                     }
                 }
                 RailRow::WorktreeTaskRow { wt_idx: _, task_id } => {
                     let is_active_task = state.selected_task.as_deref() == Some(task_id.as_str());
-                    let text = truncate_display(&format!("    {task_id}"), content_w, state.ascii);
+                    let bar = selection_bar_span(
+                        is_active_task || is_cursor,
+                        theme.accent,
+                        row_bg,
+                        state.ascii,
+                    );
+                    let text = truncate_display(
+                        &format!("   {task_id}"),
+                        content_w.saturating_sub(1),
+                        state.ascii,
+                    );
                     let style = if is_active_task {
                         Style::default()
                             .fg(theme.accent)
+                            .bg(row_bg)
                             .add_modifier(Modifier::BOLD)
                     } else {
-                        Style::default().fg(theme.fg)
+                        Style::default().fg(theme.fg).bg(row_bg)
                     };
-                    ListItem::new(Line::from(Span::styled(text, style)))
+                    ListItem::new(Line::from(vec![bar, Span::styled(text, style)]))
+                        .style(Style::default().bg(row_bg))
                 }
                 RailRow::ClaimsToggle => {
                     let count_str = claims_count.to_string();
@@ -404,6 +490,7 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                 }
                 RailRow::ClaimRow(ci) => {
                     if let Some(c) = state.status.claims.get(*ci) {
+                        let bar = selection_bar_span(is_cursor, theme.accent, row_bg, state.ascii);
                         let stale_tag = if c.stale_hints.is_empty() {
                             ""
                         } else {
@@ -411,8 +498,8 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                         };
                         let res = c.resources.join(",");
                         let text = truncate_display(
-                            &format!("  {stale_tag}{} {res}", c.task),
-                            content_w,
+                            &format!(" {stale_tag}{} {res}", c.task),
+                            content_w.saturating_sub(1),
                             state.ascii,
                         );
                         let color = if c.stale_hints.is_empty() {
@@ -420,7 +507,11 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
                         } else {
                             theme.error
                         };
-                        ListItem::new(Line::from(Span::styled(text, Style::default().fg(color))))
+                        ListItem::new(Line::from(vec![
+                            bar,
+                            Span::styled(text, Style::default().fg(color).bg(row_bg)),
+                        ]))
+                        .style(Style::default().bg(row_bg))
                     } else {
                         ListItem::new(Line::default())
                     }
@@ -434,7 +525,7 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
         list_state.select(Some(state.rail_cursor.min(rows.len() - 1)));
     }
     let list = List::new(items)
-        .style(theme.panel_style())
+        .style(theme.surface_1_style())
         .highlight_style(theme.selected_row_style());
 
     frame.render_stateful_widget(list, inner, &mut list_state);
@@ -449,6 +540,23 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect, ui: &UiLayout) {
             state.rail_cursor.saturating_sub(inner.height as usize / 2),
             focused,
         );
+    }
+}
+
+fn short_next_role(next: &str) -> String {
+    let tok = next
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .trim_matches(|c: char| matches!(c, ',' | ';' | '.' | '(' | ')' | '[' | ']'));
+    let base = tok.split(['/', '@', '—', '–']).next().unwrap_or(tok).trim();
+    if matches!(
+        base.to_ascii_lowercase().as_str(),
+        "planner" | "executor" | "reviewer" | "tracker" | "solo" | "human"
+    ) {
+        base.to_ascii_lowercase()
+    } else {
+        String::new()
     }
 }
 
@@ -471,7 +579,7 @@ fn section_band_item(
     ascii: bool,
 ) -> ListItem<'static> {
     let sym = SymbolSet::for_ascii(ascii);
-    let bg = theme.subtle_bg;
+    let bg = theme.surface_1;
     let lead = if collapsible {
         let ic = if collapsed {
             sym.fold_closed
@@ -490,7 +598,7 @@ fn section_band_item(
     let used = UnicodeWidthStr::width(lead.as_str()) + UnicodeWidthStr::width(count_part.as_str());
     let pad = width.saturating_sub(used);
 
-    let title_fg = if collapsed { theme.muted } else { theme.fg };
+    let title_fg = theme.muted;
     ListItem::new(Line::from(vec![
         Span::styled(
             lead,

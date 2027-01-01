@@ -243,7 +243,7 @@ fn diff_panel_side_by_side_filler_controls_and_scope_keys() {
     fx.add_task("diff_task", "repo", "running");
 
     let mut state = fx.app("diff_task", 140, 36);
-    state.set_theme_kind(orbit_tui::theme::ThemeKind::Dark);
+    state.set_theme_kind(orbit_tui::theme::ThemeKind::Slate);
     assert!(state.reduce(key(KeyCode::Char('4'))).is_empty());
     assert_eq!(state.active_mode, ViewMode::Diff);
     assert_eq!(state.diff.scope, DiffScope::Unstaged);
@@ -276,7 +276,10 @@ fn diff_panel_side_by_side_filler_controls_and_scope_keys() {
     assert!(screen.contains("src/gone.rs"), "{screen}");
     assert!(screen.contains("src/fresh.rs"), "{screen}");
     assert!(screen.contains("Old") && screen.contains("New"), "{screen}");
-    assert!(screen.contains("Diff [Unstaged · Side-by-Side"), "{screen}");
+    assert!(
+        screen.contains("[m] WORKING TREE") && screen.contains("3 hunks"),
+        "{screen}"
+    );
     assert!(
         screen.contains('╱'),
         "empty opposing side needs diagonal filler: {screen}"
@@ -286,7 +289,11 @@ fn diff_panel_side_by_side_filler_controls_and_scope_keys() {
     assert!(state.reduce(key(KeyCode::Char('b'))).is_empty());
     assert!(!state.diff.sidebar_visible);
     assert!(ui_for(&state).diff_files_area.is_none());
-    assert!(!render_screen(&state, 140, 36).contains("All files"));
+    assert!(
+        compute_layout(&state, Rect::new(0, 0, 140, 36))
+            .diff_files_area
+            .is_none()
+    );
     assert!(state.reduce(key(KeyCode::Char('b'))).is_empty());
     assert!(state.diff.sidebar_visible);
     assert!(ui_for(&state).diff_files_area.is_some());
@@ -332,7 +339,7 @@ fn diff_panel_side_by_side_filler_controls_and_scope_keys() {
     assert!(state.diff.rows.iter().all(|r| r.file_path == "src/calc.rs"));
     let ui = ui_for(&state);
     let panel_inner =
-        orbit_tui::layout::pane_inner_rect(ui.diff_files_area.expect("panel"), ui.bordered);
+        orbit_tui::layout::sidebar_body_rect(ui.diff_files_area.expect("panel"), ui.bordered);
     let all_start = state
         .diff
         .effective_panel_scroll(panel_inner.height as usize);
@@ -365,14 +372,24 @@ fn diff_panel_side_by_side_filler_controls_and_scope_keys() {
     let base_rows = state.diff.rows.len();
     assert!(state.reduce(key(KeyCode::Char('v'))).is_empty());
     assert!(!state.diff.side_by_side);
-    assert!(render_screen(&state, 140, 36).contains("Unified"));
+    assert!(
+        state
+            .toast
+            .as_ref()
+            .is_some_and(|t| t.text.contains("Unified"))
+    );
     assert!(state.reduce(key(KeyCode::Char('z'))).is_empty());
     assert!(state.diff.full_context);
     assert!(state.diff.rows.len() >= base_rows);
     let before_wrap = state.diff.wrap_lines;
     assert!(state.reduce(key(KeyCode::Char('w'))).is_empty());
     assert_ne!(state.diff.wrap_lines, before_wrap);
-    assert!(render_screen(&state, 140, 36).contains("wrap:off"));
+    assert!(
+        state
+            .toast
+            .as_ref()
+            .is_some_and(|t| t.text.contains("Diff wrap: off"))
+    );
 
     // g cycles extended scopes; H jumps straight to History with commits panel.
     assert!(state.reduce(key(KeyCode::Char('g'))).is_empty());
@@ -382,7 +399,7 @@ fn diff_panel_side_by_side_filler_controls_and_scope_keys() {
     assert!(!state.diff.commits.is_empty());
     assert!(state.diff.selected_commit.is_some());
     let history_screen = render_screen(&state, 140, 36);
-    assert!(history_screen.contains("History"), "{history_screen}");
+    assert!(history_screen.contains("[m] HISTORY"), "{history_screen}");
     assert!(
         history_screen.contains("secondary") || history_screen.contains("second"),
         "{history_screen}"
@@ -513,7 +530,7 @@ fn in_pane_search_board_files_diff_logs_and_log_tinting() {
     fx.write(".orbit/tasks/search_task/runs/r1/test.log", log);
 
     let mut state = fx.app("search_task", 110, 26);
-    state.set_theme_kind(orbit_tui::theme::ThemeKind::Dark);
+    state.set_theme_kind(orbit_tui::theme::ThemeKind::Slate);
     state.focus = FocusPane::Main;
 
     // Board `/` search + highlight + n/N wrapping + Esc clear.

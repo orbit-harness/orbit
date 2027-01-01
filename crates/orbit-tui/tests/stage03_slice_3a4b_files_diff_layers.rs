@@ -224,7 +224,7 @@ fn files_small_window_wrap_non_overlap_scrollbar_margin_and_resize_clamp() {
     // Wrapped code stays inside the code pane; the status bar remains intact.
     assert!(text.contains("LINE_00_START"), "{text}");
     assert!(text.contains("Files"), "{text}");
-    assert!(text.lines().last().unwrap().contains("q quit"), "{text}");
+    assert!(text.lines().last().unwrap().contains("? help"), "{text}");
     assert!(!text.lines().last().unwrap().contains("LINE_"), "{text}");
 
     // Reserve the rightmost column for the vertical scrollbar when content overflows.
@@ -255,8 +255,8 @@ fn files_small_window_wrap_non_overlap_scrollbar_margin_and_resize_clamp() {
         .nth(ui_small.status_bar.y as usize)
         .unwrap();
     assert!(
-        small_status.contains("orbitd") && small_status.contains("q quit"),
-        "small-window status bar must keep daemon chip and quit hint visible: {small_status:?}"
+        small_status.contains("orbitd") && small_status.contains("? help"),
+        "small-window status bar must keep daemon chip and help hint visible: {small_status:?}"
     );
     for y in small_inner.y..small_inner.bottom() {
         let row: String = (small_inner.x..small_inner.right())
@@ -365,7 +365,8 @@ fn files_markdown_renders_table_and_r_toggles_raw() {
     assert!(!state.files.raw_markdown);
     assert!(state.files.is_rendered_markdown());
     let rendered = render_screen(&state, 120, 34);
-    assert!(rendered.contains("md:rendered · r raw"), "{rendered}");
+    assert!(rendered.contains("md:rendered"), "{rendered}");
+    assert!(rendered.contains("[d] Diff"), "{rendered}");
     assert!(rendered.contains("Rendered Title"), "{rendered}");
     assert!(
         rendered.contains("Role") && rendered.contains("Planner"),
@@ -402,7 +403,7 @@ fn files_markdown_renders_table_and_r_toggles_raw() {
     assert!(state.reduce(key(KeyCode::Char('r'))).is_empty());
     assert!(state.files.raw_markdown);
     let raw = render_screen(&state, 120, 34);
-    assert!(raw.contains("md:raw · r render"), "{raw}");
+    assert!(raw.contains("md:raw"), "{raw}");
     assert!(raw.contains("| Role | State |"), "{raw}");
     assert!(raw.contains("   1 │ # Rendered Title"), "{raw}");
     assert!(!state.files.is_rendered_markdown());
@@ -410,10 +411,7 @@ fn files_markdown_renders_table_and_r_toggles_raw() {
     assert!(state.reduce(key(KeyCode::Char('r'))).is_empty());
     assert!(!state.files.raw_markdown);
     let rendered_again = render_screen(&state, 120, 34);
-    assert!(
-        rendered_again.contains("md:rendered · r raw"),
-        "{rendered_again}"
-    );
+    assert!(rendered_again.contains("md:rendered"), "{rendered_again}");
     assert!(
         rendered_again.contains("Rendered Title"),
         "{rendered_again}"
@@ -436,61 +434,40 @@ fn diff_clickable_multi_layer_bar_switches_all_six_scopes() {
     let mut state = fx.app("layers_task", 140, 36);
     assert!(state.reduce(key(KeyCode::Char('4'))).is_empty());
     let ui = ui_for(&state);
-    assert_eq!(ui.diff_scope_tabs.len(), 6);
-    assert!(ui.diff_scope_bar.is_some());
-    let labels: Vec<&str> = ui
-        .diff_scope_tabs
-        .iter()
-        .map(|(_, s)| match s {
-            DiffScope::Head => "Local",
-            other => other.label(),
-        })
-        .collect();
-    assert_eq!(
-        labels,
-        vec![
-            "Unstaged", "Staged", "Local", "Unpushed", "Branch", "History"
-        ]
-    );
+    // Unified ShellLayout removes the separate top scope bar so Diff aligns with Board/Agents/Files;
+    // the clickable scope toggle capsule lives inside the single-line Diff header.
+    assert!(ui.diff_scope_bar.is_none());
+    assert_eq!(ui.diff_scope_tabs.len(), 1);
     let screen = render_screen(&state, 140, 36);
-    for label in &labels {
-        assert!(
-            screen.contains(label),
-            "missing diff layer label {label}: {screen}"
-        );
-    }
-    // Viewer header is compact (no long keybind cram list).
     let header = screen
         .lines()
-        .find(|line| line.contains("Diff ["))
-        .expect("diff header");
-    assert!(header.contains("Diff [Unstaged"), "{header}");
+        .find(|line| line.contains("[m] WORKING TREE"))
+        .expect("diff single-line header");
     assert!(!header.contains("v layout"), "{header}");
     assert!(!header.contains("g scope"), "{header}");
 
-    let expected = [
-        (DiffScope::Unstaged, "Unstaged"),
-        (DiffScope::Staged, "Staged"),
-        (DiffScope::Head, "Local"),
-        (DiffScope::Unpushed, "Unpushed"),
-        (DiffScope::Branch, "Branch"),
-        (DiffScope::History, "History"),
-    ];
-    for (scope, label) in expected {
-        let ui = ui_for(&state);
-        let (rect, _) = ui
-            .diff_scope_tabs
-            .iter()
-            .find(|(_, s)| *s == scope)
-            .unwrap_or_else(|| panic!("missing tab for {label}"));
-        let col = rect.x + rect.width / 2;
-        assert!(state.reduce(click(col, rect.y)).is_empty());
-        assert_eq!(state.diff.scope, scope, "clicking {label} switched scope");
-        let rendered = render_screen(&state, 140, 36);
-        assert!(
-            rendered.contains(&format!("Diff [{}", scope.label())),
-            "scope {label} not reflected in header: {rendered}"
-        );
+    // Clicking the header capsule toggles Working Tree <-> Branch (`main...HEAD`).
+    let (badge_rect, _) = ui.diff_scope_tabs[0];
+    assert!(
+        state
+            .reduce(click(badge_rect.x + badge_rect.width / 2, badge_rect.y))
+            .is_empty()
+    );
+    assert_eq!(state.diff.scope, DiffScope::Branch);
+    assert!(render_screen(&state, 140, 36).contains("[m] main...HEAD"));
+
+    // Pressing `m` toggles back to Working Tree, and `g` cycles all 6 scopes cleanly.
+    assert!(state.reduce(key(KeyCode::Char('m'))).is_empty());
+    assert_eq!(state.diff.scope, DiffScope::Unstaged);
+    for expected_scope in [
+        DiffScope::Staged,
+        DiffScope::Head,
+        DiffScope::Unpushed,
+        DiffScope::Branch,
+        DiffScope::History,
+    ] {
+        assert!(state.reduce(key(KeyCode::Char('g'))).is_empty());
+        assert_eq!(state.diff.scope, expected_scope);
     }
     assert_eq!(state.diff.scope, DiffScope::History);
 }

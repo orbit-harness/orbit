@@ -12,8 +12,21 @@ impl AppState {
 
     pub fn enter_live_mode_for_role(&mut self, role: &str) {
         self.enter_live_mode();
-        if self.live.roles.iter().any(|r| r.role == role) {
-            self.live.select_role(role);
+        let matched = self
+            .live
+            .roles
+            .iter()
+            .find(|r| {
+                r.seat_key() == role
+                    || r.role == role
+                    || r.session_id
+                        .as_deref()
+                        .is_some_and(|sid| sid == role || sid.starts_with(&format!("{role}/")))
+            })
+            .cloned();
+        if let Some(entry) = matched {
+            self.live
+                .select_seat(&entry.task_id, &entry.role, &entry.seat_key());
         } else {
             self.live.selected_role = Some(role.to_string());
             self.live.selected_run_idx = None;
@@ -26,6 +39,180 @@ impl AppState {
         }
         self.live.focus = LiveFocus::Transcript;
         self.sync_live_viewport_scroll();
+    }
+
+    /// Toggle the left sidebar across any of the 4 modes (`b`, `[` in Navigation, or `ctrl+] b`).
+    /// When collapsing/expanding inside `Agents` with a ready native `termd` terminal, emits
+    /// `AppAction::TermdResize` for the updated PTY dimensions.
+    pub fn toggle_active_sidebar(&mut self) -> Vec<AppAction> {
+        match self.active_mode {
+            ViewMode::Diff => {
+                self.diff.sidebar_visible = !self.diff.sidebar_visible;
+                if !self.diff.sidebar_visible {
+                    self.diff.focus_sidebar = false;
+                }
+                self.set_toast(
+                    ToastLevel::Info,
+                    if self.diff.sidebar_visible {
+                        "Diff sidebar: shown"
+                    } else {
+                        "Diff sidebar: hidden"
+                    },
+                );
+                Vec::new()
+            }
+            ViewMode::Live => {
+                self.live.sidebar_visible = !self.live.sidebar_visible;
+                if !self.live.sidebar_visible {
+                    self.live.focus = LiveFocus::Transcript;
+                }
+                self.set_toast(
+                    ToastLevel::Info,
+                    if self.live.sidebar_visible {
+                        "Agents sidebar: shown"
+                    } else {
+                        "Agents sidebar: hidden"
+                    },
+                );
+                if !self.readonly
+                    && !self.inline
+                    && let Some(term_id) = self.selected_native_term_id()
+                    && self.is_native_term_ready(&term_id)
+                    && let Some((cols, rows)) = self.native_terminal_viewport_dims()
+                    && self
+                        .term_mirrors
+                        .get(&term_id)
+                        .and_then(|m| m.last_sent_resize)
+                        != Some((cols, rows))
+                {
+                    if let Some(m) = self.term_mirrors.get_mut(&term_id) {
+                        m.last_sent_resize = Some((cols, rows));
+                    }
+                    return vec![AppAction::TermdResize {
+                        term_id,
+                        cols,
+                        rows,
+                    }];
+                }
+                Vec::new()
+            }
+            ViewMode::Board | ViewMode::Files => {
+                self.rail_visible = !self.rail_visible;
+                self.rail_user_override = Some(self.rail_visible);
+                if !self.rail_visible && self.focus == FocusPane::Rail {
+                    self.focus = FocusPane::Main;
+                }
+                Vec::new()
+            }
+        }
+    }
+
+    /// Open the `[i]` Seat Details modal showing low-level metadata (`termd://...`, logical
+    /// dimensions, generation, PID, CWD, size leader, OSC 7501 summary) kept out of the 1-line header.
+    pub fn open_seat_detail_modal(&mut self) {
+        let Some(entry) = self.live.selected_entry().cloned() else {
+            self.set_toast(ToastLevel::Info, "No seat selected");
+            return;
+        };
+        let seat_id = entry
+            .session_id
+            .clone()
+            .unwrap_or_else(|| entry.seat_label.clone());
+        let handle = entry.handle.clone().unwrap_or_else(|| "-".to_string());
+        let harness = entry.harness.clone().unwrap_or_else(|| "-".to_string());
+        let transport = entry.transport.clone().unwrap_or_else(|| "-".to_string());
+        let mirror = entry
+            .handle
+            .as_deref()
+            .and_then(crate::termd_client::parse_termd_handle)
+            .and_then(|tid| self.term_mirrors.get(&tid));
+        let (liveness, dimensions, generation, pid, cwd, size_leader, osc_summary) =
+            if let Some(m) = mirror {
+                let liv = if let Some((code, ref sig)) = m.exited {
+                    match (code, sig.as_deref()) {
+                        (Some(c), _) => format!("exited (code {c})"),
+                        (None, Some(s)) => format!("exited (signal {s})"),
+                        (None, None) => "exited".to_string(),
+                    }
+                } else {
+                    "live".to_string()
+                };
+                let dims = m
+                    .size_control
+                    .as_ref()
+                    .map(|sc| format!("{}x{}", sc.cols, sc.rows))
+                    .unwrap_or_else(|| {
+                        use orbit_vt::VtEngine as _;
+                        let (c, r) = m.vt.size();
+                        format!("{c}x{r}")
+                    });
+                let gen_s = if m.generation > 0 {
+                    format!("gen {}", m.generation)
+                } else {
+                    entry
+                        .termd_generation
+                        .map(|g| format!("gen {g}"))
+                        .unwrap_or_else(|| "-".to_string())
+                };
+                let pid_s = entry
+                    .pid
+                    .map(|p| p.to_string())
+                    .unwrap_or_else(|| "-".to_string());
+                let cwd_s = m
+                    .facts
+                    .cwd
+                    .clone()
+                    .or_else(|| entry.cwd.clone())
+                    .unwrap_or_else(|| "-".to_string());
+                let leader_s = m
+                    .size_control
+                    .as_ref()
+                    .and_then(|sc| sc.leader_client_id.clone())
+                    .unwrap_or_else(|| "-".to_string());
+                let osc_s = if !m.facts.osc_7501_records.is_empty() {
+                    m.facts
+                        .osc_7501_records
+                        .iter()
+                        .map(|(k, rec)| format!("{k}={:?}", rec.state))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                } else {
+                    entry.status.short_label()
+                };
+                (liv, dims, gen_s, pid_s, cwd_s, leader_s, osc_s)
+            } else {
+                (
+                    entry.status.short_label(),
+                    "-".to_string(),
+                    entry
+                        .termd_generation
+                        .map(|g| format!("gen {g}"))
+                        .unwrap_or_else(|| "-".to_string()),
+                    entry
+                        .pid
+                        .map(|p| p.to_string())
+                        .unwrap_or_else(|| "-".to_string()),
+                    entry.cwd.clone().unwrap_or_else(|| "-".to_string()),
+                    "-".to_string(),
+                    entry.status.short_label(),
+                )
+            };
+        self.term_input.exit_to_navigation();
+        self.modal = Some(ModalState::SeatDetail {
+            task_id: entry.task_id,
+            role: entry.role,
+            seat_id,
+            harness,
+            transport,
+            handle,
+            liveness,
+            dimensions,
+            generation,
+            pid,
+            cwd,
+            size_leader,
+            osc_summary,
+        });
     }
 
     pub(super) fn live_transcript_content_width(&self, ui: &UiLayout) -> usize {

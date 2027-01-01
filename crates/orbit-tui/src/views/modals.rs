@@ -49,12 +49,8 @@ fn modal_block<'a>(
     sym: &SymbolSet,
 ) -> Block<'a> {
     let title_bg = border_style.fg.unwrap_or(theme.accent);
-    let border_set = if sym.border_set.top_left == "+" {
-        sym.border_set
-    } else {
-        ratatui::symbols::border::DOUBLE
-    };
-    let modal_bg = theme.modal_surface_style().bg.unwrap_or(theme.surface_bg);
+    let border_set = sym.border_set;
+    let modal_bg = theme.modal_surface_style().bg.unwrap_or(theme.surface_2);
     Block::default()
         .title(Span::styled(
             title,
@@ -829,11 +825,12 @@ pub fn render(state: &AppState, modal: &ModalState, frame: &mut Frame, area: Rec
         } => {
             let popup = centered_rect(74, 16, area);
             frame.render_widget(Clear, popup);
-            let modal_bg = theme.modal_surface_style().bg.unwrap_or(theme.surface_bg);
+            let modal_bg = theme.modal_surface_style().bg.unwrap_or(theme.surface_2);
             let sep = if sym.ascii { " | " } else { " · " };
             let arrows = if sym.ascii { "< / >" } else { "← / →" };
             let task_val = tasks.get(*task_idx).map(String::as_str).unwrap_or("(none)");
             let role_val = roles.get(*role_idx).map(String::as_str).unwrap_or("(none)");
+            let role_col = theme.role_color(role_val);
             let seat_preview = if slot.is_empty() {
                 role_val.to_string()
             } else {
@@ -849,46 +846,132 @@ pub fn render(state: &AppState, modal: &ModalState, frame: &mut Frame, area: Rec
             } else {
                 slot.clone()
             };
-            let harness_val = harnesses
-                .get(*harness_idx)
-                .map(String::as_str)
-                .unwrap_or("(none)");
             let replace_val = if *replace {
                 "yes (replace existing seat)"
             } else {
                 "no (add new seat)"
             };
-            let fields: [(&str, String); 5] = [
-                ("Task", task_val.to_string()),
-                ("Role", role_display),
-                ("Slot", format!("{slot_display} -> {seat_preview}")),
-                ("Harness", harness_val.to_string()),
-                ("Replace", replace_val.to_string()),
-            ];
             let mut lines = vec![
                 Line::styled(
-                    "  Spawn a native termd interactive agent and bind it to a seat.",
+                    "  Spawn a native termd agent and bind it directly to the selected task.",
                     Style::default().fg(theme.muted).bg(modal_bg),
                 ),
                 Line::default(),
             ];
-            for (idx, (label, val)) in fields.iter().enumerate() {
-                let focused = idx == *active_field;
-                let marker = if focused { sym.cursor } else { " " };
-                let label_style = field_style(focused, theme).bg(modal_bg);
-                let val_style = if focused {
+
+            // Task row
+            let f0 = *active_field == 0;
+            lines.push(Line::from(vec![
+                Span::styled(
+                    format!("  {} {:<10}", if f0 { sym.cursor } else { " " }, "Task"),
+                    field_style(f0, theme).bg(modal_bg),
+                ),
+                Span::styled(
+                    format!(" {task_val} "),
+                    if f0 {
+                        theme.accent_pill_style()
+                    } else {
+                        Style::default().fg(theme.fg).bg(theme.surface_1)
+                    },
+                ),
+            ]));
+
+            // Card-style Role chips row
+            let f1 = *active_field == 1;
+            let mut role_spans = vec![Span::styled(
+                format!("  {} {:<10}", if f1 { sym.cursor } else { " " }, "Role"),
+                field_style(f1, theme).bg(modal_bg),
+            )];
+            for (ri, r) in roles.iter().take(5).enumerate() {
+                let selected = ri == *role_idx;
+                let rc = theme.role_color(r);
+                let st = if selected && f1 {
                     Style::default()
-                        .fg(theme.selected_fg)
-                        .bg(theme.selected_bg)
+                        .fg(theme.accent_fg)
+                        .bg(rc)
+                        .add_modifier(Modifier::BOLD)
+                } else if selected {
+                    Style::default()
+                        .fg(rc)
+                        .bg(theme.surface_1)
                         .add_modifier(Modifier::BOLD)
                 } else {
-                    Style::default().fg(theme.fg).bg(modal_bg)
+                    Style::default().fg(theme.muted).bg(modal_bg)
                 };
-                lines.push(Line::from(vec![
-                    Span::styled(format!("  {marker} {label:<10}"), label_style),
-                    Span::styled(format!(" [{val}] "), val_style),
-                ]));
+                role_spans.push(Span::styled(format!(" {r} "), st));
+                role_spans.push(Span::styled(" ", Style::default().bg(modal_bg)));
             }
+            if *role_occupied && !*replace {
+                role_spans.push(Span::styled(
+                    format!("({role_display})"),
+                    Style::default().fg(theme.warning).bg(modal_bg),
+                ));
+            }
+            lines.push(Line::from(role_spans));
+
+            // Slot row
+            let f2 = *active_field == 2;
+            lines.push(Line::from(vec![
+                Span::styled(
+                    format!("  {} {:<10}", if f2 { sym.cursor } else { " " }, "Slot"),
+                    field_style(f2, theme).bg(modal_bg),
+                ),
+                Span::styled(
+                    format!(" [{slot_display} -> {seat_preview}] "),
+                    if f2 {
+                        Style::default()
+                            .fg(theme.selected_fg)
+                            .bg(theme.surface_1)
+                            .add_modifier(Modifier::BOLD)
+                    } else {
+                        Style::default().fg(role_col).bg(modal_bg)
+                    },
+                ),
+            ]));
+
+            // Card-style Harness chips row
+            let f3 = *active_field == 3;
+            let mut harness_spans = vec![Span::styled(
+                format!("  {} {:<10}", if f3 { sym.cursor } else { " " }, "Harness"),
+                field_style(f3, theme).bg(modal_bg),
+            )];
+            for (hi, h) in harnesses.iter().take(5).enumerate() {
+                let selected = hi == *harness_idx;
+                let st = if selected && f3 {
+                    theme.accent_pill_style()
+                } else if selected {
+                    Style::default()
+                        .fg(theme.accent)
+                        .bg(theme.surface_1)
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(theme.muted).bg(modal_bg)
+                };
+                harness_spans.push(Span::styled(format!(" {h} "), st));
+                harness_spans.push(Span::styled(" ", Style::default().bg(modal_bg)));
+            }
+            lines.push(Line::from(harness_spans));
+
+            // Replace row
+            let f4 = *active_field == 4;
+            lines.push(Line::from(vec![
+                Span::styled(
+                    format!("  {} {:<10}", if f4 { sym.cursor } else { " " }, "Replace"),
+                    field_style(f4, theme).bg(modal_bg),
+                ),
+                Span::styled(
+                    format!(" [{replace_val}] "),
+                    if f4 {
+                        Style::default()
+                            .fg(theme.selected_fg)
+                            .bg(theme.surface_1)
+                            .add_modifier(Modifier::BOLD)
+                    } else {
+                        Style::default().fg(theme.fg).bg(modal_bg)
+                    },
+                ),
+            ]));
+
             lines.push(Line::default());
             if let Some(err) = error {
                 lines.push(Line::styled(
@@ -908,7 +991,62 @@ pub fn render(state: &AppState, modal: &ModalState, frame: &mut Frame, area: Rec
             }
             let p = Paragraph::new(lines).block(modal_block(
                 " Spawn & Bind Agent ".to_string(),
-                Style::default().fg(theme.accent),
+                Style::default().fg(theme.border_focus),
+                theme,
+                &sym,
+            ));
+            frame.render_widget(p, popup);
+        }
+        ModalState::SeatDetail {
+            task_id,
+            role,
+            seat_id,
+            harness,
+            transport,
+            handle,
+            liveness,
+            dimensions,
+            generation,
+            pid,
+            cwd,
+            size_leader,
+            osc_summary,
+        } => {
+            let popup = centered_rect(70, 16, area);
+            frame.render_widget(Clear, popup);
+            let modal_bg = theme.modal_surface_style().bg.unwrap_or(theme.surface_2);
+            let role_col = theme.role_color(role);
+            let row = |k: &str, v: &str, val_color| {
+                Line::from(vec![
+                    Span::styled(
+                        format!("  {k:<13} "),
+                        Style::default().fg(theme.muted).bg(modal_bg),
+                    ),
+                    Span::styled(v.to_string(), Style::default().fg(val_color).bg(modal_bg)),
+                ])
+            };
+            let lines = vec![
+                row("Task", task_id, theme.fg),
+                row("Seat", &format!("[{role}] {seat_id}"), role_col),
+                row("Harness", harness, theme.fg),
+                row("Transport", transport, theme.accent),
+                row("Handle", handle, theme.info),
+                row("Liveness", liveness, theme.state_color(liveness)),
+                row("Dimensions", dimensions, theme.fg),
+                row("Generation", generation, theme.fg),
+                row("Size leader", size_leader, theme.fg),
+                row("PID", pid, theme.fg),
+                row("CWD", cwd, theme.muted),
+                row("OSC 7501", osc_summary, theme.muted),
+                Line::default(),
+                Line::styled(
+                    "  [Esc / q / i] Close",
+                    Style::default().fg(theme.accent).bg(modal_bg),
+                ),
+            ];
+            let p = Paragraph::new(lines).block(modal_block(
+                format!(" Seat Details · {seat_id} "),
+                Style::default().fg(role_col),
                 theme,
                 &sym,
             ));

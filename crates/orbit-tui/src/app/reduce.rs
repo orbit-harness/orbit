@@ -16,7 +16,7 @@ impl AppState {
                 }
                 let ui = compute_layout(self, Rect::new(0, 0, cols, rows));
                 if let Some(code_area) = ui.files_code_area {
-                    let inner = pane_inner_rect(code_area, ui.bordered);
+                    let inner = main_body_rect(code_area, ui.bordered);
                     let search_h = if self.search.open
                         && self.search.pane == Some(SearchPane::Files)
                         && inner.height > 1
@@ -412,6 +412,9 @@ impl AppState {
                                 focused: mode
                                     == crate::input_router::TerminalInputMode::Passthrough,
                             }];
+                        }
+                        crate::input_router::KeyRouteDecision::ToggleSidebar => {
+                            return self.toggle_active_sidebar();
                         }
                         crate::input_router::KeyRouteDecision::CopyScroll(act) => {
                             return self.apply_copy_scroll_action(&term_id, act);

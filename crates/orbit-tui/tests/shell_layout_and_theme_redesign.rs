@@ -1,0 +1,402 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use orbit_core::storage::{CreateTaskRequest, JsonlDirStorage, OpenMode, Storage};
+use orbit_core::v5::sessions::{BindRoleRequest, TransportKind, bind_role};
+use orbit_protocol::{
+    SessionFacts, SizeControlAction, SizeControlPayload, TermLiveness, WireTermModes,
+};
+use orbit_tui::app::{AppAction, AppEvent, AppState, ModalState};
+use orbit_tui::i18n::UiLang;
+use orbit_tui::input_router::TerminalInputMode;
+use orbit_tui::layout::compute_layout;
+use orbit_tui::termd_client::TermdClientEvent;
+use orbit_tui::theme::{OrbitTheme, Theme, ThemeKind, resolve_theme_kind};
+use orbit_tui::v5_adapter::load_status_auto;
+use orbit_tui::views;
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::layout::Rect;
+use ratatui::style::{Color, Modifier};
+
+static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+
+struct TempRepo {
+    path: PathBuf,
+}
+
+impl TempRepo {
+    fn new(tag: &str) -> Self {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("time")
+            .as_nanos();
+        let seq = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "orbit-shell-{tag}-{}-{seq}-{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir_all(path.join(".orbit/tasks")).expect("mkdir");
+        fs::write(
+            path.join(".orbit/settings.json"),
+            "{\"schema_version\":5,\"storage\":{\"backend\":\"jsonl_dir\"}}\n",
+        )
+        .expect("settings");
+        let path = fs::canonicalize(&path).expect("canonicalize");
+        Self { path }
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TempRepo {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+fn key(code: KeyCode) -> AppEvent {
+    AppEvent::Key(KeyEvent::new(code, KeyModifiers::NONE))
+}
+
+fn ctrl_key(ch: char) -> AppEvent {
+    AppEvent::Key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::CONTROL))
+}
+
+fn render_buf(state: &AppState, w: u16, h: u16) -> ratatui::buffer::Buffer {
+    let backend = TestBackend::new(w, h);
+    let mut term = Terminal::new(backend).expect("backend");
+    term.draw(|f| views::render(state, f)).expect("draw");
+    term.backend().buffer().clone()
+}
+
+fn buf_text(buf: &ratatui::buffer::Buffer) -> String {
+    let mut out = String::new();
+    for y in 0..buf.area.height {
+        for x in 0..buf.area.width {
+            out.push_str(buf[(x, y)].symbol());
+        }
+        out.push('\n');
+    }
+    out
+}
+
+fn create_v5_task(root: &Path, id: &str, stage: &str) {
+    let mut db = JsonlDirStorage::open(root, OpenMode::ReadWrite).expect("open db");
+    let mut req = CreateTaskRequest::simple(id, format!("Goal for {id}"), "planner");
+    req.stage = stage.to_string();
+    req.workspace = root.to_string_lossy().to_string();
+    db.create_task(req).expect("create task");
+}
+
+#[test]
+fn shell_layout_zero_jump_alignment_across_all_four_tabs() {
+    let repo = TempRepo::new("zero-jump");
+    create_v5_task(repo.path(), "shell_task", "05_shell");
+    fs::write(repo.path().join("demo.rs"), "fn main() {}\n").unwrap();
+
+    let status = load_status_auto(repo.path()).unwrap();
+    let mut app = AppState::new(
+        repo.path().to_path_buf(),
+        status,
+        Some("shell_task".to_string()),
+        false,
+        false,
+        (120, 32),
+    );
+    let area = Rect::new(0, 0, 120, 32);
+
+    let ui_board = compute_layout(&app, area);
+    app.reduce(key(KeyCode::Char('2')));
+    let ui_agents = compute_layout(&app, area);
+    app.reduce(key(KeyCode::Char('3')));
+    let ui_files = compute_layout(&app, area);
+    app.reduce(key(KeyCode::Char('4')));
+    let ui_diff = compute_layout(&app, area);
+
+    // Identical ShellLayout across all 4 tabs: top bar, sidebar width (26-28 cols),
+    // 1-cell outer margin & column gutter, main pane rect, and bottom bar.
+    assert_eq!(ui_board.shell, ui_agents.shell);
+    assert_eq!(ui_board.shell, ui_files.shell);
+    assert_eq!(ui_board.shell, ui_diff.shell);
+
+    let sidebar = ui_board.shell.sidebar.expect("sidebar");
+    assert_eq!(sidebar.x, 1, "1-cell outer left margin");
+    assert!(
+        (26..=28).contains(&sidebar.width),
+        "sidebar width must be in 26..=28, got {}",
+        sidebar.width
+    );
+    assert_eq!(
+        ui_board.shell.main.x,
+        sidebar.right() + 1,
+        "1-cell column gutter between sidebar and main"
+    );
+    assert_eq!(ui_board.top_bar.height, 1);
+    assert_eq!(ui_board.status_bar.height, 1);
+    assert_eq!(ui_board.rail_area, ui_agents.live_roles_area);
+    assert_eq!(ui_board.rail_area, ui_files.files_tree_area);
+    assert_eq!(ui_board.rail_area, ui_diff.diff_files_area);
+    assert_eq!(ui_board.main_area, ui_agents.live_transcript_area.unwrap());
+    assert_eq!(ui_board.main_area, ui_files.files_code_area.unwrap());
+    assert_eq!(ui_board.main_area, ui_diff.diff_area.unwrap());
+
+    // Verify `[` collapses/expands sidebar in Navigation mode on Board and Files.
+    app.reduce(key(KeyCode::Char('1')));
+    assert!(app.rail_visible);
+    app.reduce(key(KeyCode::Char('[')));
+    assert!(!app.rail_visible);
+    app.reduce(key(KeyCode::Char('[')));
+    assert!(app.rail_visible);
+}
+
+#[test]
+fn agents_height_gain_focus_dimming_prefix_b_resize_and_seat_details_modal() {
+    let repo = TempRepo::new("agents-polish");
+    create_v5_task(repo.path(), "active_task", "05_shell");
+    create_v5_task(repo.path(), "other_task", "01_init");
+
+    bind_role(
+        repo.path(),
+        BindRoleRequest {
+            task_id: "active_task".to_string(),
+            role: "executor".to_string(),
+            session_id: "executor/termd-1".to_string(),
+            harness: Some("pi".to_string()),
+            transport: TransportKind::NativeTermd,
+            handle: Some("termd://term_0001_polish".to_string()),
+            acp_session_id: None,
+            cwd: Some(repo.path().to_string_lossy().to_string()),
+            model: None,
+            thinking: None,
+            host: None,
+            pid: Some(std::process::id()),
+            replace: false,
+            liveness_override: None,
+        },
+        2.0,
+    )
+    .unwrap();
+    bind_role(
+        repo.path(),
+        BindRoleRequest {
+            task_id: "active_task".to_string(),
+            role: "planner".to_string(),
+            session_id: "planner/rex-1".to_string(),
+            harness: Some("claude".to_string()),
+            transport: TransportKind::RexBlock,
+            handle: Some("rex-block-42".to_string()),
+            acp_session_id: None,
+            cwd: None,
+            model: None,
+            thinking: None,
+            host: None,
+            pid: Some(std::process::id()),
+            replace: false,
+            liveness_override: None,
+        },
+        2.0,
+    )
+    .unwrap();
+    bind_role(
+        repo.path(),
+        BindRoleRequest {
+            task_id: "other_task".to_string(),
+            role: "reviewer".to_string(),
+            session_id: "reviewer/other-1".to_string(),
+            harness: Some("codex".to_string()),
+            transport: TransportKind::RexBlock,
+            handle: Some("rex-other".to_string()),
+            acp_session_id: None,
+            cwd: None,
+            model: None,
+            thinking: None,
+            host: None,
+            pid: Some(std::process::id()),
+            replace: false,
+            liveness_override: None,
+        },
+        2.0,
+    )
+    .unwrap();
+
+    let status = load_status_auto(repo.path()).unwrap();
+    let mut app = AppState::new(
+        repo.path().to_path_buf(),
+        status,
+        Some("active_task".to_string()),
+        false,
+        false,
+        (120, 32),
+    );
+    app.reduce(key(KeyCode::Char('2')));
+
+    // Left task tree defaults to expanding ONLY `active_task`; `other_task` is collapsed to 1 line.
+    assert!(!app.live.collapsed_tasks.contains("active_task"));
+    assert!(app.live.collapsed_tasks.contains("other_task"));
+
+    // Select external `rex` seat first -> renders External Seat Summary Card + `[n]` CTA (EN & ZH).
+    app.live
+        .select_seat("active_task", "planner", "planner/rex-1");
+    let ext_en = buf_text(&render_buf(&app, 120, 32));
+    assert!(ext_en.contains("External Seat · rex"), "{ext_en}");
+    assert!(ext_en.contains("Spawn native termd seat"), "{ext_en}");
+    assert!(!ext_en.contains("×1"), "no noisy ×1 badges: {ext_en}");
+    assert!(!ext_en.contains("acp: 0 connected"), "{ext_en}");
+
+    app.lang = UiLang::Zh;
+    let ext_zh = buf_text(&render_buf(&app, 120, 32));
+    assert!(
+        ext_zh.replace(' ', "").contains("[n]在此任务新建termd席位"),
+        "{ext_zh}"
+    );
+    app.lang = UiLang::En;
+
+    // Select native `termd` seat and attach.
+    app.live
+        .select_seat("active_task", "executor", "executor/termd-1");
+    let attach_actions = app.sync_native_term_attachment();
+    assert!(
+        attach_actions
+            .iter()
+            .any(|a| matches!(a, AppAction::TermdAttach { .. }))
+    );
+
+    // Effective PTY height at height=32 must be >= 27 (at least +2 rows over old 25 borderless / 24 bordered).
+    let (cols_before, rows_before) = app
+        .native_terminal_viewport_dims()
+        .expect("native viewport dims");
+    assert!(
+        rows_before >= 27,
+        "expected >= 27 PTY rows at height=32 (+2 rows gain), got {rows_before}"
+    );
+
+    // Acknowledge attach so passthrough is ready.
+    let _ = app.reduce(AppEvent::Termd(TermdClientEvent::Attached {
+        term_id: "term_0001_polish".to_string(),
+        channel_id: 7,
+        generation: 3,
+        history_end_line: 0,
+        modes: WireTermModes::default(),
+        facts: SessionFacts {
+            term_id: "term_0001_polish".to_string(),
+            liveness: TermLiveness::Live,
+            cwd: Some("/tmp/demo".to_string()),
+            ..SessionFacts::default()
+        },
+        size_control: SizeControlPayload {
+            action: SizeControlAction::Grant,
+            cols: cols_before,
+            rows: rows_before,
+            leader_client_id: Some("tui-1".to_string()),
+        },
+    }));
+
+    // Entering TERMINAL mode via Enter MUST NOT emit TermdResize, and MUST dim left sidebar + focus terminal frame.
+    app.live.focus = orbit_tui::views::live::LiveFocus::Transcript;
+    let enter_actions = app.reduce(key(KeyCode::Enter));
+    assert_eq!(app.term_input.mode, TerminalInputMode::Passthrough);
+    assert!(
+        !enter_actions
+            .iter()
+            .any(|a| matches!(a, AppAction::TermdResize { .. })),
+        "entering TERMINAL passthrough must NOT trigger PTY resize: {enter_actions:?}"
+    );
+
+    let pass_buf = render_buf(&app, 120, 32);
+    let pass_ui = compute_layout(&app, Rect::new(0, 0, 120, 32));
+    let sidebar = pass_ui.live_roles_area.expect("sidebar");
+    let main = pass_ui.live_transcript_area.expect("main");
+    assert!(
+        pass_buf[(sidebar.x + 2, sidebar.y + 1)]
+            .modifier
+            .contains(Modifier::DIM),
+        "left sidebar must be dimmed in TERMINAL mode"
+    );
+    assert_eq!(
+        pass_buf[(main.x, main.y)].fg,
+        Theme::obsidian().border_focus,
+        "terminal frame must illuminate border_focus in TERMINAL mode"
+    );
+    let pass_text = buf_text(&pass_buf);
+    assert!(pass_text.contains("TERMINAL · ctrl+] Esc"), "{pass_text}");
+    assert!(
+        !pass_text.contains("termd://term_0001_polish"),
+        "low-level termd URI must be moved out of the 1-line header into [i] modal"
+    );
+
+    // Pressing `ctrl+] b` in TERMINAL mode collapses sidebar WITHOUT leaving Passthrough and emits TermdResize!
+    assert!(app.reduce(ctrl_key(']')).is_empty());
+    let toggle_actions = app.reduce(key(KeyCode::Char('b')));
+    assert!(!app.live.sidebar_visible);
+    assert_eq!(app.term_input.mode, TerminalInputMode::Passthrough);
+    let (cols_after, _) = app.native_terminal_viewport_dims().unwrap();
+    assert!(cols_after > cols_before);
+    assert!(
+        toggle_actions.contains(&AppAction::TermdResize {
+            term_id: "term_0001_polish".to_string(),
+            cols: cols_after,
+            rows: rows_before,
+        }),
+        "collapsing sidebar via ctrl+] b must emit TermdResize: {toggle_actions:?}"
+    );
+
+    // Exit to NAV (`ctrl+] Esc`) and open `[i]` Seat Details modal.
+    assert!(app.reduce(ctrl_key(']')).is_empty());
+    let _ = app.reduce(key(KeyCode::Esc));
+    assert_eq!(app.term_input.mode, TerminalInputMode::Navigation);
+    app.reduce(key(KeyCode::Char('i')));
+    assert!(matches!(app.modal, Some(ModalState::SeatDetail { .. })));
+    let detail_text = buf_text(&render_buf(&app, 120, 32));
+    assert!(
+        detail_text.contains("termd://term_0001_polish"),
+        "{detail_text}"
+    );
+    assert!(detail_text.contains("gen 3"), "{detail_text}");
+    assert!(detail_text.contains("/tmp/demo"), "{detail_text}");
+    assert!(detail_text.contains("tui-1"), "{detail_text}");
+    app.reduce(key(KeyCode::Esc));
+    assert!(app.modal.is_none());
+}
+
+#[test]
+fn orbit_theme_presets_and_config_resolution() {
+    let obs: OrbitTheme = Theme::obsidian();
+    assert_eq!(obs.surface_0, Color::Rgb(11, 15, 14));
+    assert_eq!(obs.surface_1, Color::Rgb(17, 23, 22));
+    assert_eq!(obs.surface_2, Color::Rgb(26, 36, 33));
+    assert_eq!(obs.surface_bar, Color::Rgb(14, 19, 18));
+    assert_eq!(obs.border_subtle, Color::Rgb(34, 46, 42));
+    assert_eq!(obs.border_focus, Color::Rgb(62, 207, 142));
+    assert_eq!(obs.diff_add_line_bg, Color::Rgb(19, 41, 30));
+    assert_eq!(obs.diff_add_fg, Color::Rgb(124, 232, 180));
+    assert_eq!(obs.diff_del_line_bg, Color::Rgb(45, 22, 25));
+    assert_eq!(obs.diff_del_fg, Color::Rgb(242, 139, 148));
+
+    let repo = TempRepo::new("theme-cfg");
+    assert_eq!(
+        resolve_theme_kind(Some("obsidian"), repo.path()),
+        ThemeKind::Obsidian
+    );
+    assert_eq!(
+        resolve_theme_kind(Some("slate"), repo.path()),
+        ThemeKind::Slate
+    );
+    assert_eq!(
+        resolve_theme_kind(Some("light"), repo.path()),
+        ThemeKind::Light
+    );
+    assert_eq!(
+        resolve_theme_kind(Some("terminal"), repo.path()),
+        ThemeKind::Terminal
+    );
+    assert_eq!(
+        resolve_theme_kind(Some("dark"), repo.path()),
+        ThemeKind::Slate
+    );
+}

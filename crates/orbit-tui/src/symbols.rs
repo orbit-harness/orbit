@@ -24,8 +24,11 @@ pub struct TableBorderSet {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SymbolSet {
     pub ascii: bool,
+    pub brand: &'static str,
     pub running: &'static str,
     pub idle: &'static str,
+    pub idle_dot: &'static str,
+    pub deferred: &'static str,
     pub done: &'static str,
     pub stalled: &'static str,
     pub blocked: &'static str,
@@ -64,8 +67,11 @@ impl SymbolSet {
     pub const fn unicode() -> Self {
         Self {
             ascii: false,
+            brand: "◈",
             running: "●",
             idle: "●",
+            idle_dot: "·",
+            deferred: "◔",
             done: "✓",
             stalled: "Ⅱ",
             blocked: "⚠",
@@ -85,7 +91,7 @@ impl SymbolSet {
             quote_bar: "▎",
             ellipsis: "…",
             close: "×",
-            border_set: border::PLAIN,
+            border_set: border::ROUNDED,
             table: TableBorderSet {
                 tl: "┌",
                 tm: "┬",
@@ -105,8 +111,11 @@ impl SymbolSet {
     pub const fn ascii() -> Self {
         Self {
             ascii: true,
+            brand: "*",
             running: ">",
             idle: "*",
+            idle_dot: ".",
+            deferred: "~",
             done: "v",
             stalled: "=",
             blocked: "!",
@@ -166,15 +175,14 @@ impl SymbolSet {
         }
     }
 
-    /// Subtle 4-frame orbital working spinner (`◐ ◓ ◑ ◒` in Unicode, `| / - \` in ASCII).
+    /// 10-frame Braille working spinner (`⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏` in Unicode, `| / - \` in ASCII).
     pub fn working_spinner(&self, frame: u64) -> &'static str {
-        const UNICODE_FRAMES: [&str; 4] = ["◐", "◓", "◑", "◒"];
+        const UNICODE_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
         const ASCII_FRAMES: [&str; 4] = ["|", "/", "-", "\\"];
-        let idx = (frame % 4) as usize;
         if self.ascii {
-            ASCII_FRAMES[idx]
+            ASCII_FRAMES[(frame % 4) as usize]
         } else {
-            UNICODE_FRAMES[idx]
+            UNICODE_FRAMES[(frame % 10) as usize]
         }
     }
 }

@@ -21,8 +21,9 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::graphics::GraphicsProtocol;
 use crate::layout::{
-    Divider, LOGS_LIMITS, RAIL_LIMITS, UiLayout, compute_layout, inner_rect, pane_inner_rect,
-    rect_contains, scrollbar_click_to_offset,
+    Divider, LOGS_LIMITS, RAIL_LIMITS, UiLayout, compute_layout, inner_rect, main_body_rect,
+    pane_inner_rect, rect_contains, scrollbar_click_to_offset, shell_sidebar_default_width,
+    sidebar_body_rect,
 };
 use crate::theme::{BorderMode, Theme, ThemeKind};
 use crate::v5_adapter::{

@@ -354,7 +354,7 @@ impl TerminalMirror {
         }
 
         let buf = frame.buffer_mut();
-        let cursor = self.render_cells_to_buffer(buf, vt_area, mode);
+        let cursor = self.render_cells_to_buffer_with_bg(buf, vt_area, mode, theme.surface_0);
         if let Some((cx, cy)) = cursor {
             frame.set_cursor_position((cx, cy));
         }
@@ -368,6 +368,18 @@ impl TerminalMirror {
         area: Rect,
         mode: TerminalInputMode,
     ) -> Option<(u16, u16)> {
+        self.render_cells_to_buffer_with_bg(buf, area, mode, Color::Reset)
+    }
+
+    /// Paint VT cells into `buf`, filling default-background cells with `default_bg`
+    /// (`theme.surface_0` in dark/light presets, `Color::Reset` on `ThemeKind::Terminal`).
+    pub fn render_cells_to_buffer_with_bg(
+        &self,
+        buf: &mut Buffer,
+        area: Rect,
+        mode: TerminalInputMode,
+        default_bg: Color,
+    ) -> Option<(u16, u16)> {
         if area.width == 0 || area.height == 0 {
             return None;
         }
@@ -376,12 +388,12 @@ impl TerminalMirror {
         let local_offset = self.scroll_offset.min(local_max);
         let snap = self.vt.snapshot_cells(local_offset);
 
-        // Clear target area with `Color::Reset` so host terminal background stays native.
+        // Clear target area with `default_bg` so PTY integrates seamlessly with `surface_0`.
         for y in area.y..area.bottom() {
             for x in area.x..area.right() {
                 if let Some(cell) = buf.cell_mut((x, y)) {
                     cell.set_symbol(" ");
-                    cell.set_style(Style::default().fg(Color::Reset).bg(Color::Reset));
+                    cell.set_style(Style::default().fg(Color::Reset).bg(default_bg));
                 }
             }
         }
@@ -411,9 +423,14 @@ impl TerminalMirror {
                     col += 1;
                     continue;
                 }
+                let fg = vt_color_to_ratatui(cell.fg);
+                let bg = match vt_color_to_ratatui(cell.bg) {
+                    Color::Reset => default_bg,
+                    other => other,
+                };
                 let style = Style::default()
-                    .fg(vt_color_to_ratatui(cell.fg))
-                    .bg(vt_color_to_ratatui(cell.bg))
+                    .fg(fg)
+                    .bg(bg)
                     .add_modifier(attrs_to_modifier(cell.attrs));
                 let glyph = cell.grapheme_string();
                 let w = usize::from(cell.width).max(1);

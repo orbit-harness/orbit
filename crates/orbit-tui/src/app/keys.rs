@@ -4,16 +4,22 @@ use super::*;
 impl AppState {
     pub(super) fn reduce_normal_key(&mut self, key: KeyEvent) -> Vec<AppAction> {
         // Consume the trailing `c` of vim-style `]c` / `[c` chords (`]`/`[` already jumped one hunk)
-        // so `]c` never double-jumps or accidentally toggles CLOSED.
-        if let Some(_bracket) = self.pending_bracket.take()
-            && self.active_mode == ViewMode::Diff
-            && key.code == KeyCode::Char('c')
-        {
-            return Vec::new();
+        // and handle `ctrl+] b` universal sidebar toggle in Navigation mode.
+        if let Some(bracket) = self.pending_bracket.take() {
+            if bracket == '\x1d' && key.code == KeyCode::Char('b') && key.modifiers.is_empty() {
+                return self.toggle_active_sidebar();
+            }
+            if self.active_mode == ViewMode::Diff && key.code == KeyCode::Char('c') {
+                return Vec::new();
+            }
         }
 
         if key.modifiers.contains(KeyModifiers::CONTROL) {
             match key.code {
+                KeyCode::Char(']') => {
+                    self.pending_bracket = Some('\x1d');
+                    return Vec::new();
+                }
                 KeyCode::Char('p') => {
                     self.modal = Some(ModalState::CommandPalette {
                         query: String::new(),
@@ -172,42 +178,7 @@ impl AppState {
                 }
                 Vec::new()
             }
-            KeyCode::Char('b') => {
-                if self.active_mode == ViewMode::Diff {
-                    self.diff.sidebar_visible = !self.diff.sidebar_visible;
-                    if !self.diff.sidebar_visible {
-                        self.diff.focus_sidebar = false;
-                    }
-                    self.set_toast(
-                        ToastLevel::Info,
-                        if self.diff.sidebar_visible {
-                            "Diff panel: shown"
-                        } else {
-                            "Diff panel: hidden"
-                        },
-                    );
-                } else if self.active_mode == ViewMode::Live {
-                    self.live.sidebar_visible = !self.live.sidebar_visible;
-                    if !self.live.sidebar_visible {
-                        self.live.focus = LiveFocus::Transcript;
-                    }
-                    self.set_toast(
-                        ToastLevel::Info,
-                        if self.live.sidebar_visible {
-                            "Live roles: shown"
-                        } else {
-                            "Live roles: hidden"
-                        },
-                    );
-                } else {
-                    self.rail_visible = !self.rail_visible;
-                    self.rail_user_override = Some(self.rail_visible);
-                    if !self.rail_visible && self.focus == FocusPane::Rail {
-                        self.focus = FocusPane::Main;
-                    }
-                }
-                Vec::new()
-            }
+            KeyCode::Char('b') => self.toggle_active_sidebar(),
             KeyCode::Char('B') => {
                 let next = self.border_mode.next();
                 self.set_border_mode(next);
@@ -428,6 +399,45 @@ impl AppState {
                 self.set_toast(ToastLevel::Info, format!("Theme: {}", next.as_str()));
                 Vec::new()
             }
+            KeyCode::Char('i') if self.active_mode == ViewMode::Live => {
+                self.open_seat_detail_modal();
+                Vec::new()
+            }
+            KeyCode::Char('d') if self.active_mode == ViewMode::Files => {
+                let target_rel = self.files.open_rel_path.clone();
+                self.enter_diff_mode();
+                if let Some(rel) = target_rel
+                    && self.diff.changed_files.iter().any(|f| f.path == rel)
+                {
+                    self.diff.selected_file = Some(rel.clone());
+                    self.diff.apply_filter();
+                    if let Some(pos) = self
+                        .diff
+                        .panel
+                        .iter()
+                        .position(|e| e.file_path.as_deref() == Some(rel.as_str()))
+                    {
+                        self.diff.panel_cursor = pos;
+                    }
+                }
+                Vec::new()
+            }
+            KeyCode::Char('m') if self.active_mode == ViewMode::Diff => {
+                self.diff.scope = match self.diff.scope {
+                    DiffScope::Branch => DiffScope::Unstaged,
+                    _ => DiffScope::Branch,
+                };
+                self.diff.selected_file = None;
+                self.reload_diff();
+                self.set_toast(
+                    ToastLevel::Info,
+                    format!(
+                        "Diff mode: {}",
+                        crate::layout::diff_header_scope_badge(self.diff.scope)
+                    ),
+                );
+                Vec::new()
+            }
             KeyCode::Char('m') if self.active_mode == ViewMode::Live => {
                 self.live.toggle_view_mode();
                 self.refresh_live_state();
@@ -565,9 +575,17 @@ impl AppState {
                 Vec::new()
             }
             KeyCode::Char('[') if self.active_mode == ViewMode::Live => {
-                self.live.step_run(-1);
-                self.sync_live_viewport_scroll();
-                Vec::new()
+                let has_multi_runs = self.live.selected_entry().is_some_and(|e| e.runs.len() > 1);
+                if has_multi_runs {
+                    self.live.step_run(-1);
+                    self.sync_live_viewport_scroll();
+                    Vec::new()
+                } else {
+                    self.toggle_active_sidebar()
+                }
+            }
+            KeyCode::Char('[') if matches!(self.active_mode, ViewMode::Board | ViewMode::Files) => {
+                self.toggle_active_sidebar()
             }
             KeyCode::Char('V') if self.active_mode == ViewMode::Files => {
                 self.files.focus_code = true;

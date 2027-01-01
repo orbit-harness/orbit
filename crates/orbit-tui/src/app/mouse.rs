@@ -292,7 +292,7 @@ impl AppState {
         if let Some(rail_area) = ui.rail_area
             && rect_contains(rail_area, col, row)
         {
-            let inner = pane_inner_rect(rail_area, ui.bordered);
+            let inner = sidebar_body_rect(rail_area, ui.bordered);
             if rect_contains(inner, col, row) {
                 let idx = (row - inner.y) as usize;
                 let rows = self.build_rail_rows();
@@ -342,7 +342,7 @@ impl AppState {
                 {
                     self.focus = FocusPane::Main;
                     self.files.focus_code = false;
-                    let inner = pane_inner_rect(tree_area, ui.bordered);
+                    let inner = sidebar_body_rect(tree_area, ui.bordered);
                     if rect_contains(inner, col, row) {
                         let inner_h = inner.height as usize;
                         let start = self.files.effective_tree_scroll(inner_h);
@@ -363,7 +363,7 @@ impl AppState {
                 {
                     self.focus = FocusPane::Main;
                     self.files.focus_code = true;
-                    let inner = pane_inner_rect(code_area, ui.bordered);
+                    let inner = main_body_rect(code_area, ui.bordered);
                     if rect_contains(inner, col, row) {
                         let total = self.files.open_content.lines().count();
                         if total > 0 {
@@ -393,7 +393,7 @@ impl AppState {
                 {
                     self.focus = FocusPane::Main;
                     self.diff.focus_sidebar = true;
-                    let inner = pane_inner_rect(panel_area, ui.bordered);
+                    let inner = sidebar_body_rect(panel_area, ui.bordered);
                     if rect_contains(inner, col, row) {
                         let inner_h = inner.height as usize;
                         let start = self.diff.effective_panel_scroll(inner_h);
@@ -410,7 +410,7 @@ impl AppState {
                 {
                     self.focus = FocusPane::Main;
                     self.diff.focus_sidebar = false;
-                    let inner = pane_inner_rect(diff_area, ui.bordered);
+                    let inner = main_body_rect(diff_area, ui.bordered);
                     if rect_contains(inner, col, row) && !self.diff.rows.is_empty() {
                         let idx = self.diff.scroll + (row - inner.y) as usize;
                         self.diff.cursor = idx.min(self.diff.rows.len() - 1);
@@ -574,36 +574,12 @@ impl AppState {
 
     pub(super) fn handle_left_drag(&mut self, m: MouseEvent, ui: &UiLayout) {
         if self.rail_divider.dragging() {
-            let gutter: u16 = if ui.bordered { 0 } else { 1 };
-            let (available, default_a, origin) = match self.active_mode {
-                ViewMode::Board => (
-                    ui.area.width.saturating_sub(gutter),
-                    self.rail_width(),
-                    ui.area.x,
-                ),
-                ViewMode::Files => (
-                    ui.main_area.width.saturating_sub(gutter),
-                    ((ui.main_area.width as usize * 28) / 100).clamp(22, 38) as u16,
-                    ui.main_area.x,
-                ),
-                ViewMode::Diff => (
-                    ui.main_area.width.saturating_sub(gutter),
-                    crate::layout::diff_sidebar_default_width(ui.main_area.width),
-                    ui.main_area.x,
-                ),
-                ViewMode::Live => (
-                    ui.main_area.width.saturating_sub(gutter),
-                    ((ui.main_area.width as usize * 25) / 100).clamp(22, 30) as u16,
-                    ui.main_area.x,
-                ),
-            };
-            let coord = if ui.bordered {
-                m.column.saturating_add(1)
-            } else {
-                m.column
-            };
+            let gutter: u16 = 1;
+            let available = ui.shell.workspace.width.saturating_sub(gutter);
+            let default_a = shell_sidebar_default_width(ui.shell.workspace.width);
+            let origin = ui.shell.workspace.x;
             self.rail_divider
-                .drag_to(coord, origin, available, default_a, RAIL_LIMITS);
+                .drag_to(m.column, origin, available, default_a, RAIL_LIMITS);
             return;
         }
         if self.logs_divider.dragging() {
