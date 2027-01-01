@@ -1557,3 +1557,69 @@ fn terminal_mirror_discards_query_responses_and_flushes_expired_dec_2026_sync() 
     );
     assert!(mirror.vt.take_responses().is_empty());
 }
+
+#[test]
+fn contextual_termd_status_chip_visibility_click_and_palette_actions() {
+    let repo = TempRepo::new("termd-status-chip");
+    create_task(repo.path(), "chip_task");
+    let mut app = app_state(repo.path(), "chip_task", false, false, (120, 34));
+
+    // On Board with no native_termd seats and termd disconnected, chip is hidden to keep Board clean.
+    assert_eq!(app.active_mode, ViewMode::Board);
+    assert!(!app.should_show_termd_chip());
+    let board_ui = compute_layout(&app, Rect::new(0, 0, 120, 34));
+    assert!(board_ui.status_termd_chip.is_none());
+    let board_screen = render_text(&app, 120, 34);
+    assert!(!board_screen.contains("termd off"), "{board_screen}");
+
+    // Switching to Agents (`2`) reveals calm `○ termd off` chip in the status bar.
+    press(&mut app, KeyCode::Char('2'));
+    assert!(app.should_show_termd_chip());
+    let agents_ui = compute_layout(&app, Rect::new(0, 0, 120, 34));
+    let chip = agents_ui
+        .status_termd_chip
+        .expect("termd chip must appear on Agents tab");
+    let agents_screen = render_text(&app, 120, 34);
+    assert!(agents_screen.contains("○ termd off"), "{agents_screen}");
+
+    // Clicking `○ termd off` emits AppAction::StartTermd.
+    let click_actions = app.reduce(mouse_click(chip.x, chip.y));
+    assert!(
+        click_actions.contains(&AppAction::StartTermd),
+        "clicking stopped termd chip must emit StartTermd: {click_actions:?}"
+    );
+
+    // Once connected, chip displays `● termd` across tabs and clicking shows safe info toast (no stop).
+    app.reduce(AppEvent::Termd(TermdClientEvent::Connected {
+        server_instance_id: "srv-1".to_string(),
+    }));
+    press(&mut app, KeyCode::Char('1'));
+    assert!(app.should_show_termd_chip());
+    let connected_ui = compute_layout(&app, Rect::new(0, 0, 120, 34));
+    let chip_on = connected_ui
+        .status_termd_chip
+        .expect("termd chip visible while connected");
+    let connected_screen = render_text(&app, 120, 34);
+    assert!(connected_screen.contains("● termd"), "{connected_screen}");
+    let safe_click = app.reduce(mouse_click(chip_on.x, chip_on.y));
+    assert!(
+        !safe_click.contains(&AppAction::StopTermd),
+        "clicking running termd chip must not kill live agents: {safe_click:?}"
+    );
+    assert!(
+        app.toast
+            .as_ref()
+            .is_some_and(|t| t.text.contains("orbit-termd running")),
+        "expected safe running toast: {:?}",
+        app.toast
+    );
+
+    // Command Palette exposes Stop orbit-termd while connected and Start while disconnected.
+    let items_on = app.palette_items("termd");
+    assert!(items_on.iter().any(|i| i.id == "act:termd_stop"));
+    app.reduce(AppEvent::Termd(TermdClientEvent::Disconnected {
+        reason: "stopped".to_string(),
+    }));
+    let items_off = app.palette_items("termd");
+    assert!(items_off.iter().any(|i| i.id == "act:termd_start"));
+}

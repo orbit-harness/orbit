@@ -246,6 +246,8 @@ pub enum AppAction {
     },
     StartDaemon,
     StopDaemon,
+    StartTermd,
+    StopTermd,
     CopyOsc52(String),
     OpenExternalEditor(PathBuf),
     SetMouseCapture(bool),

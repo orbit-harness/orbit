@@ -260,6 +260,13 @@ impl AppState {
             return self.handle_daemon_chip_click();
         }
         if ui
+            .status_termd_chip
+            .is_some_and(|r| rect_contains(r, col, row))
+        {
+            self.term_input.exit_to_navigation();
+            return self.handle_termd_chip_click();
+        }
+        if ui
             .status_mode_chip
             .is_some_and(|r| rect_contains(r, col, row))
         {

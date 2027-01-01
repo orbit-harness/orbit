@@ -132,6 +132,8 @@ pub enum TermdClientCommand {
         term_id: String,
         bytes: u32,
     },
+    /// Nudge the reconnect loop immediately after starting `orbit termd serve`.
+    WakeConnect,
     Shutdown,
 }
 
@@ -289,6 +291,10 @@ impl TermdClientHandle {
         if bytes > 0 {
             self.send(TermdClientCommand::AckBytes { term_id, bytes });
         }
+    }
+
+    pub fn wake_connect(&self) {
+        self.send(TermdClientCommand::WakeConnect);
     }
 
     pub fn shutdown(&self) {
@@ -561,6 +567,36 @@ pub async fn create_session_oneshot(
         ));
     }
     serde_json::from_value(resp.result.unwrap_or(Value::Null)).map_err(|e| e.to_string())
+}
+
+/// Stop the local `orbit termd` daemon cleanly via `orbit termd stop --socket <endpoint>`.
+pub async fn stop_termd_oneshot(endpoint: &TermdEndpoint) -> Result<String, String> {
+    let exe = std::env::current_exe().map_err(|e| format!("resolve orbit binary: {e}"))?;
+    let sock = endpoint.display_path();
+    let output = tokio::task::spawn_blocking(move || {
+        std::process::Command::new(exe)
+            .args(["termd", "stop", "--socket", &sock])
+            .stdin(Stdio::null())
+            .output()
+    })
+    .await
+    .map_err(|e| format!("join termd stop task: {e}"))?
+    .map_err(|e| format!("run `orbit termd stop`: {e}"))?;
+    if output.status.success() {
+        let msg = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        Ok(if msg.is_empty() {
+            "Stopped orbit-termd".to_string()
+        } else {
+            msg
+        })
+    } else {
+        let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        Err(if err.is_empty() {
+            format!("`orbit termd stop` exited with {}", output.status)
+        } else {
+            err
+        })
+    }
 }
 
 /// One-shot rollback helper terminating an orphaned `termd` session if seat binding fails.
@@ -983,7 +1019,7 @@ fn handle_cmd(
                 maybe_flush_credit(ch, st, out_tx, false);
             }
         }
-        TermdClientCommand::Shutdown => {}
+        TermdClientCommand::WakeConnect | TermdClientCommand::Shutdown => {}
     }
 }
 

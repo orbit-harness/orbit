@@ -501,6 +501,23 @@ fn render_status_bar(state: &AppState, frame: &mut Frame, area: Rect) {
             .bg(theme.bar_bg)
             .add_modifier(Modifier::BOLD),
     ));
+    if let Some(termd_lbl) = layout::termd_status_chip_label(state) {
+        let mut termd_style = Style::default()
+            .fg(if state.termd_connected {
+                theme.success
+            } else {
+                theme.muted
+            })
+            .bg(theme.bar_bg);
+        if state.termd_connected {
+            termd_style = termd_style.add_modifier(Modifier::BOLD);
+        }
+        left_spans.push(Span::styled(
+            sep,
+            Style::default().fg(theme.muted).bg(theme.bar_bg),
+        ));
+        left_spans.push(Span::styled(termd_lbl, termd_style));
+    }
     if let Some(mode_lbl) = layout::mode_status_chip_label(state, compact_bar)
         && let Some(v5) = state.selected_v5_task.as_ref()
     {
@@ -614,17 +631,25 @@ fn render_status_bar(state: &AppState, frame: &mut Frame, area: Rect) {
     };
     let theme_chip = format!("T {}", theme.kind.as_str());
     let (full_hints, compact_hints) = if state.active_mode == ViewMode::Live {
-        let thoughts_lbl = if state.live.show_thoughts {
-            "v thoughts:on"
+        if state.selected_native_term_id().is_some() {
+            let pfx = state.term_input.prefix.label.as_str();
+            (
+                format!("n spawn{sep}Enter type{sep}{pfx} Esc nav{sep}? help "),
+                format!("n spawn{sep}? help "),
+            )
         } else {
-            "v thoughts:off"
-        };
-        (
-            format!(
-                "m view{sep}{thoughts_lbl}{sep}t tools{sep}f follow{sep}End bottom{sep}? help "
-            ),
-            format!("m view{sep}{thoughts_lbl}{sep}? help "),
-        )
+            let thoughts_lbl = if state.live.show_thoughts {
+                "v thoughts:on"
+            } else {
+                "v thoughts:off"
+            };
+            (
+                format!(
+                    "n spawn{sep}m view{sep}{thoughts_lbl}{sep}t tools{sep}f follow{sep}End bottom{sep}? help "
+                ),
+                format!("n spawn{sep}m view{sep}{thoughts_lbl}{sep}? help "),
+            )
+        }
     } else {
         (
             format!(

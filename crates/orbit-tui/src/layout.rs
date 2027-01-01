@@ -199,6 +199,7 @@ pub struct UiLayout {
     pub logs_scrollbar: Option<ScrollbarHit>,
     pub status_bar: Rect,
     pub status_daemon_chip: Option<Rect>,
+    pub status_termd_chip: Option<Rect>,
     pub status_mode_chip: Option<Rect>,
     pub status_mouse_chip: Option<Rect>,
     pub status_theme_chip: Option<Rect>,
@@ -441,6 +442,21 @@ pub fn daemon_status_chip_label(state: &AppState) -> String {
     }
 }
 
+/// Shared label for the contextual `termd` runtime chip in the bottom status bar.
+/// Shown in the `Agents` tab, while `termd` is connected, or whenever a task has a bound
+/// `native_termd` seat. Uses a calm muted indicator when stopped since `termd` starts on demand.
+pub fn termd_status_chip_label(state: &AppState) -> Option<String> {
+    if !state.should_show_termd_chip() {
+        return None;
+    }
+    let sym = SymbolSet::for_ascii(state.ascii);
+    if state.termd_connected {
+        Some(format!("{} termd", sym.running))
+    } else {
+        Some(format!("{} termd off", sym.dot_off))
+    }
+}
+
 /// Shared label for the focused task's execution mode chip (`auto-wake X/Y` or `manual`)
 /// rendered right next to `orbitd` in the bottom status bar.
 pub fn mode_status_chip_label(state: &AppState, compact: bool) -> Option<String> {
@@ -479,9 +495,19 @@ fn compute_status_bar_chips(state: &AppState, ui: &mut UiLayout) {
         if daemon_x.saturating_add(daemon_w) <= ui.status_bar.right() {
             let daemon_rect = Rect::new(daemon_x, ui.status_bar.y, daemon_w, 1);
             ui.status_daemon_chip = Some(daemon_rect);
+            let mut prev_right = daemon_rect.right();
+            if let Some(termd_lbl) = termd_status_chip_label(state) {
+                let termd_w = UnicodeWidthStr::width(termd_lbl.as_str()) as u16;
+                let termd_x = prev_right.saturating_add(sep_w);
+                if termd_x.saturating_add(termd_w) <= ui.status_bar.right() {
+                    let termd_rect = Rect::new(termd_x, ui.status_bar.y, termd_w, 1);
+                    ui.status_termd_chip = Some(termd_rect);
+                    prev_right = termd_rect.right();
+                }
+            }
             if let Some(mode_lbl) = mode_status_chip_label(state, compact_bar) {
                 let mode_w = UnicodeWidthStr::width(mode_lbl.as_str()) as u16;
-                let mode_x = daemon_rect.right().saturating_add(sep_w);
+                let mode_x = prev_right.saturating_add(sep_w);
                 if mode_x.saturating_add(mode_w) <= ui.status_bar.right() {
                     ui.status_mode_chip = Some(Rect::new(mode_x, ui.status_bar.y, mode_w, 1));
                 }
@@ -511,6 +537,7 @@ fn compute_status_bar_chips(state: &AppState, ui: &mut UiLayout) {
     let mouse_x = theme_x.saturating_sub(sep_w + mouse_w);
     let left_edge = ui
         .status_mode_chip
+        .or(ui.status_termd_chip)
         .or(ui.status_daemon_chip)
         .map(|r| r.right())
         .unwrap_or(ui.status_bar.x);

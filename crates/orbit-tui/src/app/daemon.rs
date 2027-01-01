@@ -205,6 +205,57 @@ impl AppState {
         Vec::new()
     }
 
+    /// Contextual visibility for the `termd` status chip: shown on the `Agents` tab,
+    /// whenever `termd` is connected, or whenever any task has a bound `native_termd` seat.
+    pub fn should_show_termd_chip(&self) -> bool {
+        self.active_mode == ViewMode::Live
+            || self.termd_connected
+            || self
+                .selected_task_sessions
+                .iter()
+                .any(|s| s.transport == orbit_core::v5::sessions::TransportKind::NativeTermd)
+            || self.task_live.values().any(|snap| {
+                snap.sessions
+                    .iter()
+                    .any(|s| s.transport == orbit_core::v5::sessions::TransportKind::NativeTermd)
+            })
+    }
+
+    pub fn handle_termd_chip_click(&mut self) -> Vec<AppAction> {
+        if self.termd_connected {
+            self.set_toast(
+                ToastLevel::Info,
+                "orbit-termd running — press n in Agents to spawn, or Ctrl-P to stop",
+            );
+            return Vec::new();
+        }
+        self.trigger_start_termd()
+    }
+
+    pub fn trigger_start_termd(&mut self) -> Vec<AppAction> {
+        if self.readonly {
+            self.set_toast(
+                ToastLevel::Warn,
+                "orbit: --readonly mode blocks starting orbit-termd",
+            );
+            return Vec::new();
+        }
+        self.set_toast(ToastLevel::Info, "Starting orbit-termd in background...");
+        vec![AppAction::StartTermd]
+    }
+
+    pub fn trigger_stop_termd(&mut self) -> Vec<AppAction> {
+        if self.readonly {
+            self.set_toast(
+                ToastLevel::Warn,
+                "orbit: --readonly mode blocks stopping orbit-termd",
+            );
+            return Vec::new();
+        }
+        self.set_toast(ToastLevel::Info, "Stopping orbit-termd...");
+        vec![AppAction::StopTermd]
+    }
+
     pub fn handle_daemon_chip_click(&mut self) -> Vec<AppAction> {
         if self.live_runtime.daemon_running {
             let msg = match self.live_runtime.daemon_pid {
@@ -376,6 +427,12 @@ impl AppState {
             }
             "act:daemon_start" => self.trigger_start_daemon(),
             "act:daemon_stop" => self.trigger_stop_daemon(),
+            "act:termd_start" => self.trigger_start_termd(),
+            "act:termd_stop" => self.trigger_stop_termd(),
+            "act:spawn_agent" => {
+                self.open_spawn_agent_modal();
+                Vec::new()
+            }
             "act:tab_board" => {
                 self.switch_view_mode(ViewMode::Board);
                 Vec::new()
