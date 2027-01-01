@@ -1647,3 +1647,177 @@ async fn writer_high_priority_queue_is_bounded_without_evicting_human_or_ctrl_c(
     ));
     handle.shutdown();
 }
+
+#[tokio::test]
+async fn credit_needed_rearms_for_growing_snapshot_and_retries_on_full_outbox() {
+    let temp = TempArea::new("growing-snap-credit");
+    let log_path = temp.path().join("growing.log");
+    let (events_tx, _events_rx) = tokio::sync::broadcast::channel(16);
+
+    let mut env = BTreeMap::new();
+    env.insert(CHILD_ENV.to_string(), "echo".to_string());
+    env.insert(LOG_ENV.to_string(), log_path.display().to_string());
+    let params = SessionCreateParams {
+        cwd: temp.path().display().to_string(),
+        argv: vec![
+            std::env::current_exe()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+            "--exact".to_string(),
+            "fake_agent_child_entry".to_string(),
+            "--nocapture".to_string(),
+        ],
+        env,
+        cols: 80,
+        rows: 24,
+        labels: BTreeMap::new(),
+    };
+    let (handle, created) = orbit_termd::spawn_seat(
+        "term_grow".to_string(),
+        1,
+        params,
+        SeatRuntimeConfig::default(),
+        events_tx,
+    )
+    .unwrap();
+    wait_log_contains(&log_path, "READY:1", Duration::from_secs(5)).await;
+
+    // Seed initial screen via an interactive helper slot so initial snapshot > 4 bytes.
+    let (helper_tx, _helper_rx) = tokio::sync::mpsc::channel::<Frame>(32);
+    let helper_slot = orbit_protocol::ClientSlotKey::new(1, 1);
+    handle
+        .attach(
+            helper_slot,
+            "helper".to_string(),
+            ClientRole::Interactive,
+            SessionAttachParams {
+                term_id: created.term_id.clone(),
+                snapshot: SnapshotMode::None,
+                initial_credit_bytes: 65_536,
+                size_leader_eligible: false,
+            },
+            helper_tx,
+        )
+        .await
+        .unwrap();
+    handle
+        .data_in(helper_slot, b"INITIAL_SCREEN_LINE_01\r\n".to_vec())
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(80)).await;
+
+    // 1. Growing snapshot test: attach with tiny initial credit (4 bytes) so attach returns
+    //    `required_credit_bytes = Some(d1)` and sets `resync_credit_notified`.
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<Frame>(16);
+    let slot = orbit_protocol::ClientSlotKey::new(2, 1);
+    let attach = handle
+        .attach(
+            slot,
+            "growing-client".to_string(),
+            ClientRole::Observer,
+            SessionAttachParams {
+                term_id: created.term_id.clone(),
+                snapshot: SnapshotMode::VtRender,
+                initial_credit_bytes: 4,
+                size_leader_eligible: false,
+            },
+            tx,
+        )
+        .await
+        .unwrap();
+    let d1 = attach
+        .result
+        .required_credit_bytes
+        .expect("attach with 4-byte credit must report initial deficit d1");
+    assert!(d1 > 0);
+    assert!(attach.initial_snapshot.is_none());
+
+    // Grow the screen significantly BEFORE the client sends top-up `d1`!
+    handle
+        .data_in(
+            helper_slot,
+            b"\x1b[31mGROWN_LINE_02_EXTRA_BYTES_1234567890\x1b[0m\r\n\x1b[32mGROWN_LINE_03_MORE_BYTES\x1b[0m\r\n".to_vec(),
+        )
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(80)).await;
+
+    // Client sends the original `d1` top-up -> snapshot grew so it's STILL short by `d2 > 0`;
+    // server MUST re-arm and emit `event.credit_needed` with the remaining deficit `d2`!
+    handle.credit(slot, d1).await;
+    let hint_frame = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        .await
+        .expect("expected re-armed event.credit_needed after snapshot grew")
+        .expect("hint frame");
+    assert_eq!(hint_frame.kind, FrameKind::ControlJson);
+    let notif: orbit_protocol::RpcNotification = hint_frame.decode_json().unwrap();
+    assert_eq!(notif.method, orbit_protocol::EVENT_CREDIT_NEEDED);
+    let d2 = notif.params.as_ref().unwrap()["required_credit_bytes"]
+        .as_u64()
+        .unwrap() as u32;
+    assert!(d2 > 0, "remaining deficit d2 must be positive");
+
+    // Granting `d2` completes the snapshot delivery (`RESYNC` + `DATA_OUT`).
+    handle.credit(slot, d2).await;
+    let resync_f = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        .await
+        .expect("expected RESYNC after d2 top-up")
+        .expect("resync frame");
+    assert_eq!(resync_f.kind, FrameKind::Resync);
+    let data_f = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        .await
+        .expect("expected snapshot DATA_OUT after RESYNC")
+        .expect("data frame");
+    assert_eq!(data_f.kind, FrameKind::DataOut);
+    assert!(
+        String::from_utf8_lossy(&data_f.payload).contains("GROWN_LINE_03_MORE_BYTES"),
+        "snapshot must include grown lines"
+    );
+
+    // 2. Full hint outbox test: attach a 1-slot bounded outbox with 0 initial credit, fill the
+    //    1 slot with a sentinel, then send Credit(1) (insufficient for snapshot) so
+    //    `event.credit_needed` hits `TrySendError::Full`. Draining the sentinel alone MUST
+    //    deliver `event.credit_needed` on the capacity retry!
+    let (tx_full, mut rx_full) = tokio::sync::mpsc::channel::<Frame>(1);
+    let full_slot = orbit_protocol::ClientSlotKey::new(3, 1);
+    let attach_full = handle
+        .attach(
+            full_slot,
+            "full-hint-client".to_string(),
+            ClientRole::Observer,
+            SessionAttachParams {
+                term_id: created.term_id.clone(),
+                snapshot: SnapshotMode::VtRender,
+                initial_credit_bytes: 0,
+                size_leader_eligible: false,
+            },
+            tx_full.clone(),
+        )
+        .await
+        .unwrap();
+    assert!(attach_full.result.required_credit_bytes.is_some());
+
+    tx_full.try_send(Frame::focus(1, false).unwrap()).unwrap();
+    // Insufficient top-up (1 byte) triggers `event.credit_needed` while the 1-slot outbox is Full.
+    handle.credit(full_slot, 1).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    // Drain sentinel alone (no extra Credit!) -> retry MUST deliver `event.credit_needed`!
+    assert_eq!(rx_full.try_recv().expect("sentinel").kind, FrameKind::Focus);
+    let retried_hint = tokio::time::timeout(Duration::from_secs(2), rx_full.recv())
+        .await
+        .expect("expected retried event.credit_needed after outbox drain")
+        .expect("retried hint frame");
+    assert_eq!(retried_hint.kind, FrameKind::ControlJson);
+    let retried_notif: orbit_protocol::RpcNotification = retried_hint.decode_json().unwrap();
+    assert_eq!(retried_notif.method, orbit_protocol::EVENT_CREDIT_NEEDED);
+    assert!(
+        retried_notif.params.as_ref().unwrap()["required_credit_bytes"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
+
+    let _ = handle.terminate().await;
+}

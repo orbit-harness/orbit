@@ -851,6 +851,9 @@ impl SeatActor {
                 if let Ok(outcome) = self.arb.grant_credit_slot(slot, delta_bytes)
                     && outcome.needs_resync_snapshot
                 {
+                    // Re-arm deficit notification after a client top-up so if the snapshot
+                    // grew while the top-up was in flight, the remaining deficit is reported.
+                    self.resync_credit_notified.remove(&slot);
                     self.try_flush_resync_for_slot(slot);
                 }
             }
@@ -1003,7 +1006,7 @@ impl SeatActor {
         };
         let snap = self.vt.render_ansi_snapshot();
         if let Some(deficit) = self.arb.slot_credit_deficit(slot, snap.len()) {
-            if self.resync_credit_notified.insert(slot) {
+            if !self.resync_credit_notified.contains(&slot) {
                 let notif = RpcNotification::new(
                     EVENT_CREDIT_NEEDED,
                     Some(json!({
@@ -1013,7 +1016,23 @@ impl SeatActor {
                     })),
                 );
                 if let Ok(frame) = Frame::control_json(&notif) {
-                    let _ = tx.try_send(frame);
+                    match tx.try_send(frame) {
+                        Ok(()) => {
+                            self.resync_credit_notified.insert(slot);
+                        }
+                        Err(mpsc::error::TrySendError::Full(_)) => {
+                            // Do NOT mark delivered on Full; retry once the outbox drains.
+                            self.resync_pending_slots.insert(slot);
+                            if self.resync_retry_at.is_none() {
+                                self.resync_retry_at =
+                                    Some(Instant::now() + Duration::from_millis(10));
+                            }
+                        }
+                        Err(mpsc::error::TrySendError::Closed(_)) => {
+                            self.resync_pending_slots.remove(&slot);
+                            self.resync_credit_notified.remove(&slot);
+                        }
+                    }
                 }
             }
             return;
