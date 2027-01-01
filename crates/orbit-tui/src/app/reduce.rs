@@ -291,22 +291,32 @@ impl AppState {
                         actions.extend(self.sync_native_term_attachment());
                     }
                     if self.active_mode == ViewMode::Live
-                        && let Some(created_tid) = self.pending_spawn_after_create.clone()
+                        && let Some((created_tid, retries_left)) =
+                            self.pending_spawn_after_create.clone()
                     {
-                        let created_eligible = self.status.tasks.iter().any(|t| {
-                            t.task == created_tid
-                                && !t.archived_only.unwrap_or(false)
-                                && !matches!(t.state.as_str(), "done" | "cancelled")
-                        });
-                        if created_eligible {
-                            self.pending_spawn_after_create = None;
-                            self.selected_task = Some(created_tid.clone());
-                            self.live.selected_task_id = Some(created_tid);
-                            self.open_spawn_agent_modal();
-                        } else {
-                            // Snapshot predates task creation (e.g. an in-flight FetchStatus
-                            // coalesced away our follow-up); keep armed and refetch.
-                            actions.push(AppAction::FetchStatus);
+                        match self.status.tasks.iter().find(|t| t.task == created_tid) {
+                            Some(t)
+                                if !t.archived_only.unwrap_or(false)
+                                    && !matches!(t.state.as_str(), "done" | "cancelled") =>
+                            {
+                                self.pending_spawn_after_create = None;
+                                self.selected_task = Some(created_tid.clone());
+                                self.live.selected_task_id = Some(created_tid);
+                                self.open_spawn_agent_modal();
+                            }
+                            Some(_) => {
+                                // Confirmed ineligible (archived/done/cancelled): clear without refetching.
+                                self.pending_spawn_after_create = None;
+                            }
+                            None => {
+                                // Snapshot predates creation; bound immediate retries to avoid
+                                // tight disk/CPU loops if the task is persistently absent.
+                                if retries_left > 0 {
+                                    self.pending_spawn_after_create =
+                                        Some((created_tid, retries_left - 1));
+                                    actions.push(AppAction::FetchStatus);
+                                }
+                            }
                         }
                     }
                 }
@@ -355,7 +365,7 @@ impl AppState {
                     if let Some(tid) = created_task_id {
                         self.selected_task = Some(tid.clone());
                         if self.active_mode == ViewMode::Live {
-                            self.pending_spawn_after_create = Some(tid);
+                            self.pending_spawn_after_create = Some((tid, 2));
                         }
                     }
                     let mut actions = vec![AppAction::FetchStatus];

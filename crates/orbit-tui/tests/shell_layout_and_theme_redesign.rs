@@ -850,20 +850,29 @@ fn new_task_in_agents_waits_for_fresh_snapshot_and_clears_on_tab_leave() {
         message: "Created task task_b".to_string(),
     }));
     assert!(mut_actions.contains(&AppAction::FetchStatus));
-    assert_eq!(app.pending_spawn_after_create.as_deref(), Some("task_b"));
+    assert_eq!(
+        app.pending_spawn_after_create
+            .as_ref()
+            .map(|(t, _)| t.as_str()),
+        Some("task_b")
+    );
 
     // 2. Stale RefreshDone([task_a]) predates task_b: MUST NOT open SpawnAgent for task_a,
-    //    must keep pending_spawn_after_create armed, and must request another FetchStatus!
-    let stale_actions = app.reduce(AppEvent::RefreshDone(Ok(status_a.clone())));
+    //    must keep pending_spawn_after_create armed, and must bound immediate FetchStatus retries!
+    let stale_1 = app.reduce(AppEvent::RefreshDone(Ok(status_a.clone())));
     assert!(
         app.modal.is_none(),
         "stale snapshot must not open SpawnAgent for unrelated task_a: {:?}",
         app.modal
     );
-    assert_eq!(app.pending_spawn_after_create.as_deref(), Some("task_b"));
+    assert!(stale_1.contains(&AppAction::FetchStatus));
+    let stale_2 = app.reduce(AppEvent::RefreshDone(Ok(status_a.clone())));
+    assert!(stale_2.contains(&AppAction::FetchStatus));
+    // 3rd consecutive stale snapshot hits the retry bound -> stops immediate FetchStatus loop!
+    let stale_3 = app.reduce(AppEvent::RefreshDone(Ok(status_a.clone())));
     assert!(
-        stale_actions.contains(&AppAction::FetchStatus),
-        "stale snapshot must re-trigger FetchStatus: {stale_actions:?}"
+        !stale_3.contains(&AppAction::FetchStatus),
+        "immediate refetch loop must be bounded for persistently absent task: {stale_3:?}"
     );
 
     // 3. Fresh RefreshDone([task_a, task_b]) opens SpawnAgent targeting ONLY task_b!
@@ -883,8 +892,19 @@ fn new_task_in_agents_waits_for_fresh_snapshot_and_clears_on_tab_leave() {
     }
     app.reduce(key(KeyCode::Esc));
 
-    // 4. Leaving Agents clears pending_spawn_after_create so later refreshes never pop SpawnAgent.
-    app.pending_spawn_after_create = Some("task_b".to_string());
+    // 4. Confirmed ineligible (archived/done) task clears immediately with ZERO FetchStatus!
+    app.pending_spawn_after_create = Some(("task_b".to_string(), 2));
+    let mut archived_ab = status_ab.clone();
+    if let Some(tb) = archived_ab.tasks.iter_mut().find(|t| t.task == "task_b") {
+        tb.archived_only = Some(true);
+    }
+    let done_actions = app.reduce(AppEvent::RefreshDone(Ok(archived_ab)));
+    assert!(app.pending_spawn_after_create.is_none());
+    assert!(app.modal.is_none());
+    assert!(!done_actions.contains(&AppAction::FetchStatus));
+
+    // 5. Leaving Agents clears pending_spawn_after_create so later refreshes never pop SpawnAgent.
+    app.pending_spawn_after_create = Some(("task_b".to_string(), 2));
     app.reduce(key(KeyCode::Char('1')));
     assert!(app.pending_spawn_after_create.is_none());
     let _ = app.reduce(AppEvent::RefreshDone(Ok(status_ab)));

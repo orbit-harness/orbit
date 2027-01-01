@@ -95,7 +95,8 @@ pub struct AppState {
     pub attached_term_id: Option<String>,
     pub termd_connected: bool,
     pub pending_spawn_select: Option<(String, String, String)>,
-    pub pending_spawn_after_create: Option<String>,
+    /// `(task_id, remaining_immediate_refetches)` armed when creating a task from `Agents` mode.
+    pub pending_spawn_after_create: Option<(String, u8)>,
     pub pending_auto_passthrough: Option<String>,
     pub search: PaneSearch,
     pub pending_bracket: Option<char>,
