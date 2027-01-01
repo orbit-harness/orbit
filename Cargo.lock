@@ -1055,6 +1055,8 @@ dependencies = [
  "nucleo-matcher",
  "orbit-actions",
  "orbit-core",
+ "orbit-protocol",
+ "orbit-vt",
  "pulldown-cmark",
  "ratatui",
  "serde_json",

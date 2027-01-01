@@ -916,6 +916,101 @@ impl AppState {
                 });
                 Vec::new()
             }
+            ModalState::SpawnAgent {
+                tasks,
+                mut task_idx,
+                mut roles,
+                mut role_idx,
+                harnesses,
+                mut harness_idx,
+                mut replace,
+                mut active_field,
+                mut error,
+            } => {
+                match key.code {
+                    KeyCode::Esc => {
+                        return Vec::new();
+                    }
+                    KeyCode::Tab | KeyCode::Down | KeyCode::Char('j') => {
+                        active_field = (active_field + 1) % 4;
+                    }
+                    KeyCode::BackTab | KeyCode::Up | KeyCode::Char('k') => {
+                        active_field = (active_field + 3) % 4;
+                    }
+                    KeyCode::Right | KeyCode::Char('l') | KeyCode::Char(' ') => {
+                        error = None;
+                        match active_field {
+                            0 if !tasks.is_empty() => {
+                                task_idx = (task_idx + 1) % tasks.len();
+                                roles = self.spawn_roles_for_task(&tasks[task_idx]);
+                                role_idx = role_idx.min(roles.len().saturating_sub(1));
+                            }
+                            1 if !roles.is_empty() => {
+                                role_idx = (role_idx + 1) % roles.len();
+                            }
+                            2 if !harnesses.is_empty() => {
+                                harness_idx = (harness_idx + 1) % harnesses.len();
+                            }
+                            3 => {
+                                replace = !replace;
+                            }
+                            _ => {}
+                        }
+                    }
+                    KeyCode::Left | KeyCode::Char('h') => {
+                        error = None;
+                        match active_field {
+                            0 if !tasks.is_empty() => {
+                                task_idx = (task_idx + tasks.len() - 1) % tasks.len();
+                                roles = self.spawn_roles_for_task(&tasks[task_idx]);
+                                role_idx = role_idx.min(roles.len().saturating_sub(1));
+                            }
+                            1 if !roles.is_empty() => {
+                                role_idx = (role_idx + roles.len() - 1) % roles.len();
+                            }
+                            2 if !harnesses.is_empty() => {
+                                harness_idx = (harness_idx + harnesses.len() - 1) % harnesses.len();
+                            }
+                            3 => {
+                                replace = !replace;
+                            }
+                            _ => {}
+                        }
+                    }
+                    KeyCode::Enter => {
+                        if let (Some(task_id), Some(role), Some(harness)) = (
+                            tasks.get(task_idx).cloned(),
+                            roles.get(role_idx).cloned(),
+                            harnesses.get(harness_idx).cloned(),
+                        ) {
+                            self.set_toast(
+                                ToastLevel::Info,
+                                format!("Spawning {harness} for {task_id}/{role}..."),
+                            );
+                            return vec![AppAction::SpawnNativeAgent(SpawnAgentAction {
+                                task_id,
+                                role,
+                                harness,
+                                replace,
+                            })];
+                        }
+                        error = Some("Select a task, role, and harness".to_string());
+                    }
+                    _ => {}
+                }
+                self.modal = Some(ModalState::SpawnAgent {
+                    tasks,
+                    task_idx,
+                    roles,
+                    role_idx,
+                    harnesses,
+                    harness_idx,
+                    replace,
+                    active_field,
+                    error,
+                });
+                Vec::new()
+            }
         }
     }
 }

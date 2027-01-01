@@ -15,6 +15,9 @@ impl AppState {
             }
             MouseEventKind::Down(MouseButton::Left) => self.handle_left_down(m, &ui),
             MouseEventKind::Drag(MouseButton::Left) => {
+                if let Some(actions) = self.try_forward_native_termd_mouse(m, &ui) {
+                    return actions;
+                }
                 self.handle_left_drag(m, &ui);
                 Vec::new()
             }
@@ -22,6 +25,9 @@ impl AppState {
                 self.rail_divider.end_drag();
                 self.logs_divider.end_drag();
                 self.dragging_scrollbar = None;
+                if let Some(actions) = self.try_forward_native_termd_mouse(m, &ui) {
+                    return actions;
+                }
                 Vec::new()
             }
             _ => Vec::new(),
@@ -113,6 +119,55 @@ impl AppState {
                     {
                         self.live.step_role(if delta >= 0 { 1 } else { -1 });
                         self.sync_live_viewport_scroll();
+                    } else if let Some(term_id) = self.selected_native_term_id() {
+                        let tr_area = ui.live_transcript_area.unwrap_or(ui.main_area);
+                        let inner = pane_inner_rect(tr_area, ui.bordered);
+                        let search_open =
+                            self.search.open && self.search.pane == Some(SearchPane::Live);
+                        let body = split_transcript_inner(inner, search_open).body;
+                        if rect_contains(body, col, row) {
+                            let (modes, scroll_offset) = self
+                                .term_mirrors
+                                .get(&term_id)
+                                .map(|tm| (tm.modes, tm.scroll_offset))
+                                .unwrap_or_default();
+                            if self.term_input.mode
+                                == crate::input_router::TerminalInputMode::Passthrough
+                                && scroll_offset == 0
+                                && modes.mouse_tracking()
+                                && let Some(bytes) = crate::input_router::encode_sgr_mouse(
+                                    m,
+                                    col.saturating_sub(body.x),
+                                    row.saturating_sub(body.y),
+                                    modes,
+                                )
+                            {
+                                return vec![AppAction::TermdDataIn { term_id, bytes }];
+                            }
+                            if delta < 0 {
+                                self.term_input.mode =
+                                    crate::input_router::TerminalInputMode::CopyScrollback;
+                                return self.apply_copy_scroll_action(
+                                    &term_id,
+                                    crate::input_router::CopyScrollAction::Up(delta.unsigned_abs()),
+                                );
+                            } else {
+                                let actions = self.apply_copy_scroll_action(
+                                    &term_id,
+                                    crate::input_router::CopyScrollAction::Down(delta as usize),
+                                );
+                                if self
+                                    .term_mirrors
+                                    .get(&term_id)
+                                    .is_some_and(|tm| tm.scroll_offset == 0)
+                                    && self.term_input.mode
+                                        == crate::input_router::TerminalInputMode::CopyScrollback
+                                {
+                                    self.term_input.exit_to_navigation();
+                                }
+                                return actions;
+                            }
+                        }
                     } else {
                         self.scroll_live_transcript_by(delta);
                     }
@@ -172,6 +227,7 @@ impl AppState {
         // and view mode pills.
         for (rect, task_id) in &ui.task_tabs {
             if rect_contains(*rect, col, row) {
+                self.term_input.exit_to_navigation();
                 if self.selected_task.as_deref() == Some(task_id.as_str())
                     && self.open_tabs.len() > 1
                 {
@@ -190,6 +246,7 @@ impl AppState {
         }
         for (rect, mode) in &ui.mode_pills {
             if rect_contains(*rect, col, row) {
+                self.term_input.exit_to_navigation();
                 self.switch_view_mode(*mode);
                 return Vec::new();
             }
@@ -199,24 +256,28 @@ impl AppState {
             .status_daemon_chip
             .is_some_and(|r| rect_contains(r, col, row))
         {
+            self.term_input.exit_to_navigation();
             return self.handle_daemon_chip_click();
         }
         if ui
             .status_mode_chip
             .is_some_and(|r| rect_contains(r, col, row))
         {
+            self.term_input.exit_to_navigation();
             return self.trigger_toggle_mode();
         }
         if ui
             .status_mouse_chip
             .is_some_and(|r| rect_contains(r, col, row))
         {
+            self.term_input.exit_to_navigation();
             return self.toggle_mouse_capture();
         }
         if ui
             .status_theme_chip
             .is_some_and(|r| rect_contains(r, col, row))
         {
+            self.term_input.exit_to_navigation();
             self.cycle_theme();
             return Vec::new();
         }
@@ -376,6 +437,7 @@ impl AppState {
                 }
                 for (idx, (r, target)) in ui.live_nav_rows.iter().enumerate() {
                     if rect_contains(*r, col, row) {
+                        self.term_input.exit_to_navigation();
                         self.focus = FocusPane::Main;
                         self.live.focus = LiveFocus::Roles;
                         self.live.nav_cursor = self.live.nav_scroll + idx;
@@ -389,6 +451,7 @@ impl AppState {
                 if let Some(roles_area) = ui.live_roles_area
                     && rect_contains(roles_area, col, row)
                 {
+                    self.term_input.exit_to_navigation();
                     self.focus = FocusPane::Main;
                     self.live.focus = LiveFocus::Roles;
                     return Vec::new();
@@ -398,6 +461,37 @@ impl AppState {
                 {
                     self.focus = FocusPane::Main;
                     self.live.focus = LiveFocus::Transcript;
+                    if let Some(term_id) = self.selected_native_term_id() {
+                        let inner = pane_inner_rect(tr_area, ui.bordered);
+                        let search_open =
+                            self.search.open && self.search.pane == Some(SearchPane::Live);
+                        let body = split_transcript_inner(inner, search_open).body;
+                        if rect_contains(body, col, row) {
+                            if self.term_input.mode
+                                == crate::input_router::TerminalInputMode::Navigation
+                            {
+                                match self
+                                    .term_input
+                                    .enter_passthrough(self.inline, self.readonly)
+                                {
+                                    crate::input_router::KeyRouteDecision::ModeChanged(_) => {
+                                        return vec![AppAction::TermdFocus {
+                                            term_id,
+                                            focused: true,
+                                        }];
+                                    }
+                                    crate::input_router::KeyRouteDecision::BlockedNotice(msg) => {
+                                        self.set_toast(ToastLevel::Warn, msg);
+                                    }
+                                    _ => {}
+                                }
+                            } else if let Some(actions) = self.try_forward_native_termd_mouse(m, ui)
+                            {
+                                return actions;
+                            }
+                        }
+                        return Vec::new();
+                    }
                     if let Some(line_idx) = self.live_transcript_line_at_row(ui, row) {
                         self.live.transcript_cursor = line_idx;
                         let content_w = self.live_transcript_content_width(ui);
@@ -420,9 +514,45 @@ impl AppState {
         if let Some(logs_area) = ui.logs_area
             && rect_contains(logs_area, col, row)
         {
+            self.term_input.exit_to_navigation();
             self.focus = FocusPane::Logs;
         }
         Vec::new()
+    }
+
+    fn try_forward_native_termd_mouse(
+        &self,
+        m: MouseEvent,
+        ui: &UiLayout,
+    ) -> Option<Vec<AppAction>> {
+        if self.modal.is_some()
+            || self.term_input.mode != crate::input_router::TerminalInputMode::Passthrough
+        {
+            return None;
+        }
+        let term_id = self.selected_native_term_id()?;
+        let tr_area = ui.live_transcript_area.unwrap_or(ui.main_area);
+        let inner = pane_inner_rect(tr_area, ui.bordered);
+        let search_open = self.search.open && self.search.pane == Some(SearchPane::Live);
+        let body = split_transcript_inner(inner, search_open).body;
+        if !rect_contains(body, m.column, m.row) {
+            return None;
+        }
+        let modes = self
+            .term_mirrors
+            .get(&term_id)
+            .map(|tm| tm.modes)
+            .unwrap_or_default();
+        if !modes.mouse_tracking() {
+            return None;
+        }
+        let bytes = crate::input_router::encode_sgr_mouse(
+            m,
+            m.column.saturating_sub(body.x),
+            m.row.saturating_sub(body.y),
+            modes,
+        )?;
+        Some(vec![AppAction::TermdDataIn { term_id, bytes }])
     }
 
     pub(super) fn handle_left_drag(&mut self, m: MouseEvent, ui: &UiLayout) {

@@ -240,4 +240,16 @@ pub enum ModalState {
         /// `0` = Start orbitd now, `1` = Always start automatically, `2` = Don't ask again for this project.
         selected_idx: usize,
     },
+    SpawnAgent {
+        tasks: Vec<String>,
+        task_idx: usize,
+        roles: Vec<String>,
+        role_idx: usize,
+        harnesses: Vec<String>,
+        harness_idx: usize,
+        replace: bool,
+        /// `0` = Task, `1` = Role, `2` = Harness.
+        active_field: usize,
+        error: Option<String>,
+    },
 }

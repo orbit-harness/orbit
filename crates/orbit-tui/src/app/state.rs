@@ -174,6 +174,7 @@ pub struct MutationOutcome {
 pub enum AppEvent {
     Key(KeyEvent),
     Mouse(MouseEvent),
+    Paste(String),
     Resize(u16, u16),
     FocusGained,
     FocusLost,
@@ -182,6 +183,7 @@ pub enum AppEvent {
     TickAnim,
     RefreshDone(Result<GlobalStatus, String>),
     MutationDone(MutationOutcome),
+    Termd(crate::termd_client::TermdClientEvent),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -190,6 +192,14 @@ pub struct CreateTaskAction {
     pub goal: String,
     pub mode: String,
     pub execution_mode: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpawnAgentAction {
+    pub task_id: String,
+    pub role: String,
+    pub harness: String,
+    pub replace: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -204,6 +214,32 @@ pub enum AppAction {
     RunUnbindSeat(UnbindSeatAction),
     InitWorkspace,
     CreateTask(CreateTaskAction),
+    SpawnNativeAgent(SpawnAgentAction),
+    TermdAttach {
+        term_id: String,
+        size_leader_eligible: bool,
+    },
+    TermdDetach {
+        term_id: String,
+    },
+    TermdDataIn {
+        term_id: String,
+        bytes: Vec<u8>,
+    },
+    TermdResize {
+        term_id: String,
+        cols: u16,
+        rows: u16,
+    },
+    TermdFocus {
+        term_id: String,
+        focused: bool,
+    },
+    TermdReadScreen {
+        term_id: String,
+        start_abs_line: u64,
+        rows: u16,
+    },
     StartDaemon,
     StopDaemon,
     CopyOsc52(String),

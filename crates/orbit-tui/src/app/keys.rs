@@ -328,6 +328,40 @@ impl AppState {
                 Vec::new()
             }
             KeyCode::Char('r') if self.active_mode == ViewMode::Live => {
+                if let Some(term_id) = self.selected_native_term_id()
+                    && self
+                        .term_mirrors
+                        .get(&term_id)
+                        .is_some_and(|m| m.exited.is_some())
+                {
+                    if self.readonly {
+                        self.set_toast(ToastLevel::Warn, "Restart disabled in --readonly mode");
+                        return Vec::new();
+                    }
+                    if let Some((task_id, role, entry_harness)) = self
+                        .live
+                        .selected_entry()
+                        .map(|e| (e.task_id.clone(), e.role.clone(), e.harness.clone()))
+                    {
+                        let harness = entry_harness
+                            .or_else(|| {
+                                orbit_core::v5::acp_catalog::interactive_harness_ids()
+                                    .into_iter()
+                                    .next()
+                            })
+                            .unwrap_or_else(|| "pi".to_string());
+                        self.set_toast(
+                            ToastLevel::Info,
+                            format!("Restarting {role} ({harness}) in {task_id}..."),
+                        );
+                        return vec![AppAction::SpawnNativeAgent(SpawnAgentAction {
+                            task_id,
+                            role,
+                            harness,
+                            replace: true,
+                        })];
+                    }
+                }
                 self.live.cleared_count = 0;
                 self.live.loaded_path = None;
                 self.live.loaded_offset = 0;
@@ -340,6 +374,17 @@ impl AppState {
                 self.refresh_live_state();
                 self.sync_live_viewport_scroll();
                 self.set_toast(ToastLevel::Info, "Refreshed Live ACP stream");
+                Vec::new()
+            }
+            KeyCode::Char('u')
+                if self.active_mode == ViewMode::Live
+                    && self.selected_native_term_id().is_some_and(|tid| {
+                        self.term_mirrors
+                            .get(&tid)
+                            .is_some_and(|m| m.exited.is_some())
+                    }) =>
+            {
+                self.open_confirm_unbind_modal();
                 Vec::new()
             }
             KeyCode::Char('f') if self.active_mode == ViewMode::Live => {
@@ -588,6 +633,10 @@ impl AppState {
             {
                 self.submit_live_perm_decision(false)
             }
+            KeyCode::Char('n') if self.active_mode == ViewMode::Live => {
+                self.open_spawn_agent_modal();
+                Vec::new()
+            }
             KeyCode::Char('n') => {
                 self.open_create_task_modal();
                 Vec::new()
@@ -757,6 +806,31 @@ impl AppState {
                         }
                     }
                     self.sync_live_viewport_scroll();
+                }
+                Vec::new()
+            }
+            KeyCode::Enter
+                if self.active_mode == ViewMode::Live
+                    && self.focus == FocusPane::Main
+                    && self.live.focus == LiveFocus::Transcript
+                    && self.selected_native_term_id().is_some() =>
+            {
+                if let Some(term_id) = self.selected_native_term_id() {
+                    match self
+                        .term_input
+                        .enter_passthrough(self.inline, self.readonly)
+                    {
+                        crate::input_router::KeyRouteDecision::ModeChanged(_) => {
+                            return vec![AppAction::TermdFocus {
+                                term_id,
+                                focused: true,
+                            }];
+                        }
+                        crate::input_router::KeyRouteDecision::BlockedNotice(msg) => {
+                            self.set_toast(ToastLevel::Warn, msg);
+                        }
+                        _ => {}
+                    }
                 }
                 Vec::new()
             }

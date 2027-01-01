@@ -307,10 +307,10 @@ fn live_tab_top_bar_indicator_roles_sidebar_and_coalesced_transcript() {
         (120, 34),
     );
 
-    // On Board, active role lights up `Live ●` without auto-jumping away from Board!
+    // On Board, active role lights up `Agents ●` without auto-jumping away from Board!
     assert_eq!(app.active_mode, ViewMode::Board);
     let board_screen = render_text(&app, 120, 34);
-    assert!(board_screen.contains("Live ●"), "{board_screen}");
+    assert!(board_screen.contains("Agents ●"), "{board_screen}");
     assert!(
         board_screen.contains("acp · cc979d80 (gemini-4-neon)"),
         "{board_screen}"
@@ -323,7 +323,7 @@ fn live_tab_top_bar_indicator_roles_sidebar_and_coalesced_transcript() {
 
     let live_screen = render_text(&app, 120, 34);
     assert!(
-        live_screen.contains("Board   Live ●   Files   Diff"),
+        live_screen.contains("Board   Agents ●   Files   Diff"),
         "{live_screen}"
     );
     assert!(live_screen.contains("Tasks"), "{live_screen}");
@@ -2066,7 +2066,7 @@ fn live_harness_transcript_probe_detects_interactive_agy_and_pi_working_vs_idle_
     // when asserting full Chinese labels.
     let zh_compact: String = zh_screen.chars().filter(|c| !c.is_whitespace()).collect();
     assert!(zh_compact.contains("看板"), "{zh_screen}");
-    assert!(zh_compact.contains("实时"), "{zh_screen}");
+    assert!(zh_compact.contains("智能体"), "{zh_screen}");
     assert!(zh_compact.contains("文件"), "{zh_screen}");
     assert!(zh_compact.contains("差异"), "{zh_screen}");
     assert!(zh_compact.contains("进行中"), "{zh_screen}");

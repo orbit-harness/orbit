@@ -13,10 +13,12 @@ ignore.workspace = true
 nucleo-matcher.workspace = true
 orbit-actions = { path = "../orbit-actions" }
 orbit-core = { path = "../orbit-core" }
+orbit-protocol = { path = "../orbit-protocol" }
+orbit-vt = { path = "../orbit-vt" }
 pulldown-cmark.workspace = true
 ratatui.workspace = true
 serde_json.workspace = true
 similar.workspace = true
 syntect.workspace = true
-tokio.workspace = true
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 unicode-width.workspace = true

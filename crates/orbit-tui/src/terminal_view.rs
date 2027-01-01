@@ -1,0 +1,444 @@
+//! Local `AlacrittyVtEngine` mirror and direct `ratatui::Buffer` renderer for embedded
+//! `native_termd` agent terminals inside `orbit-tui`'s `Agents` tab.
+
+use std::collections::BTreeMap;
+
+use orbit_protocol::{
+    ResyncPayload, SessionFacts, SessionReadScreenResult, SizeControlPayload, TermLiveness,
+    WireColor, WireHistoryRow, WireTermModes,
+};
+use orbit_vt::{
+    AlacrittyVtEngine, CellAttrs, Color as VtColor, DEFAULT_SCROLLBACK_LIMIT, DEFAULT_VT_COLS,
+    DEFAULT_VT_ROWS, TermModes, VtEngine,
+};
+use ratatui::Frame;
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::Paragraph;
+use unicode_width::UnicodeWidthStr;
+
+use crate::input_router::TerminalInputMode;
+use crate::theme::Theme;
+
+pub fn wire_modes_to_vt(m: WireTermModes) -> TermModes {
+    TermModes {
+        alt_screen: m.alt_screen,
+        application_cursor: m.application_cursor,
+        application_keypad: m.application_keypad,
+        bracketed_paste: m.bracketed_paste,
+        focus_events: m.focus_events,
+        mouse_report_click: m.mouse_report_click,
+        mouse_drag: m.mouse_drag,
+        mouse_motion: m.mouse_motion,
+        sgr_mouse: m.sgr_mouse,
+        kitty_keyboard_flags: m.kitty_keyboard_flags,
+        synchronized_output: m.synchronized_output,
+        show_cursor: m.show_cursor,
+    }
+}
+
+pub fn vt_color_to_ratatui(c: VtColor) -> Color {
+    match c {
+        VtColor::Default => Color::Reset,
+        VtColor::Indexed(i) => Color::Indexed(i),
+        VtColor::Rgb(r, g, b) => Color::Rgb(r, g, b),
+    }
+}
+
+fn wire_color_to_ratatui(c: WireColor) -> Color {
+    match c {
+        WireColor::Default => Color::Reset,
+        WireColor::Indexed(i) => Color::Indexed(i),
+        WireColor::Rgb(r, g, b) => Color::Rgb(r, g, b),
+    }
+}
+
+fn attrs_to_modifier(attrs: CellAttrs) -> Modifier {
+    let mut m = Modifier::empty();
+    if attrs.is_bold() {
+        m |= Modifier::BOLD;
+    }
+    if attrs.is_dim() {
+        m |= Modifier::DIM;
+    }
+    if attrs.is_italic() {
+        m |= Modifier::ITALIC;
+    }
+    if attrs.is_underline() {
+        m |= Modifier::UNDERLINED;
+    }
+    if attrs.is_blink() {
+        m |= Modifier::SLOW_BLINK;
+    }
+    if attrs.is_inverse() {
+        m |= Modifier::REVERSED;
+    }
+    if attrs.is_hidden() {
+        m |= Modifier::HIDDEN;
+    }
+    if attrs.is_strikethrough() {
+        m |= Modifier::CROSSED_OUT;
+    }
+    m
+}
+
+/// Client-side mirror of one attached `native_termd` session.
+pub struct TerminalMirror {
+    pub term_id: String,
+    pub generation: u64,
+    pub channel_id: Option<u32>,
+    pub vt: AlacrittyVtEngine,
+    pub modes: TermModes,
+    pub facts: SessionFacts,
+    pub size_control: Option<SizeControlPayload>,
+    /// Server `history_end_line` at the moment our local VT was reset/attached.
+    pub base_abs_line: u64,
+    /// Earliest server history line known to still exist in `termd`.
+    pub earliest_server_line: u64,
+    /// On-demand scrollback rows fetched via `session.read_screen` keyed by `abs_line`.
+    pub fetched_history: BTreeMap<u64, WireHistoryRow>,
+    /// Client-local scrollback offset (`0` = live bottom).
+    pub scroll_offset: usize,
+    /// New lines scrolled off the top while `scroll_offset > 0` (`↓ N new`).
+    pub new_lines_while_scrolled: usize,
+    pub exited: Option<(Option<i32>, Option<String>)>,
+    pub last_sent_resize: Option<(u16, u16)>,
+}
+
+impl TerminalMirror {
+    pub fn new(term_id: impl Into<String>, cols: u16, rows: u16) -> Self {
+        let tid = term_id.into();
+        let c = cols.max(20);
+        let r = rows.max(6);
+        Self {
+            vt: AlacrittyVtEngine::with_scrollback(c, r, DEFAULT_SCROLLBACK_LIMIT),
+            term_id: tid,
+            generation: 0,
+            channel_id: None,
+            modes: TermModes::default(),
+            facts: SessionFacts::default(),
+            size_control: None,
+            base_abs_line: 0,
+            earliest_server_line: 0,
+            fetched_history: BTreeMap::new(),
+            scroll_offset: 0,
+            new_lines_while_scrolled: 0,
+            exited: None,
+            last_sent_resize: None,
+        }
+    }
+
+    pub fn new_default(term_id: impl Into<String>) -> Self {
+        Self::new(term_id, DEFAULT_VT_COLS, DEFAULT_VT_ROWS)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_attached(
+        &mut self,
+        channel_id: u32,
+        generation: u64,
+        history_end_line: u64,
+        modes: WireTermModes,
+        facts: SessionFacts,
+        size_control: SizeControlPayload,
+    ) {
+        self.channel_id = Some(channel_id);
+        self.generation = generation;
+        self.vt.reset();
+        self.vt
+            .resize(size_control.cols.max(20), size_control.rows.max(6));
+        let vt_modes = wire_modes_to_vt(modes);
+        self.vt.sync_modes(vt_modes);
+        self.modes = vt_modes;
+        self.base_abs_line = history_end_line;
+        self.facts = facts.clone();
+        if facts.liveness == TermLiveness::Exited {
+            self.exited = Some((facts.exit_code, facts.signal));
+        } else {
+            self.exited = None;
+        }
+        self.size_control = Some(size_control);
+        self.scroll_offset = 0;
+        self.new_lines_while_scrolled = 0;
+    }
+
+    pub fn apply_resync(&mut self, payload: &ResyncPayload) {
+        if self.generation != payload.generation {
+            self.fetched_history.clear();
+        }
+        self.generation = payload.generation;
+        self.vt.reset();
+        self.vt.resize(payload.cols.max(20), payload.rows.max(6));
+        let vt_modes = wire_modes_to_vt(payload.modes);
+        self.vt.sync_modes(vt_modes);
+        self.modes = vt_modes;
+        self.base_abs_line = payload.history_end_line;
+    }
+
+    pub fn apply_data_out(&mut self, bytes: &[u8]) {
+        let prev_hist = self.vt.history_end_line();
+        self.vt.feed_bytes(bytes);
+        self.modes = self.vt.modes();
+        let next_hist = self.vt.history_end_line();
+        let delta = next_hist.saturating_sub(prev_hist) as usize;
+        if self.scroll_offset > 0 && delta > 0 {
+            self.scroll_offset = self
+                .scroll_offset
+                .saturating_add(delta)
+                .min(self.max_scroll_offset());
+            self.new_lines_while_scrolled = self.new_lines_while_scrolled.saturating_add(delta);
+        }
+    }
+
+    pub fn apply_facts(&mut self, facts: SessionFacts) {
+        if facts.liveness == TermLiveness::Exited {
+            self.exited = Some((facts.exit_code, facts.signal.clone()));
+        }
+        self.facts = facts;
+    }
+
+    pub fn apply_exited(&mut self, exit_code: Option<i32>, signal: Option<String>) {
+        self.exited = Some((exit_code, signal.clone()));
+        self.facts.liveness = TermLiveness::Exited;
+        self.facts.exit_code = exit_code;
+        self.facts.signal = signal;
+    }
+
+    pub fn apply_history_page(&mut self, page: SessionReadScreenResult) {
+        self.earliest_server_line = page.earliest_available_line;
+        for row in page.rows {
+            self.fetched_history.insert(row.abs_line, row);
+        }
+    }
+
+    pub fn max_scroll_offset(&self) -> usize {
+        let local = self.vt.scrollback_len();
+        let remote = self.base_abs_line.saturating_sub(self.earliest_server_line) as usize;
+        local.saturating_add(remote)
+    }
+
+    /// Scroll up by `lines` rows; returns `Some((start_abs_line, rows))` if on-demand server
+    /// history needs to be fetched via `session.read_screen` to stitch above local scrollback.
+    pub fn scroll_up(&mut self, lines: usize) -> Option<(u64, u16)> {
+        let max_off = self.max_scroll_offset();
+        self.scroll_offset = self.scroll_offset.saturating_add(lines).min(max_off);
+        let local = self.vt.scrollback_len();
+        if self.scroll_offset > local && self.base_abs_line > self.earliest_server_line {
+            let need_above_local = (self.scroll_offset - local) as u64;
+            let target_end = self.base_abs_line;
+            let target_start = target_end
+                .saturating_sub(need_above_local.saturating_add(64))
+                .max(self.earliest_server_line);
+            if !self.fetched_history.contains_key(&target_start) {
+                let count = target_end.saturating_sub(target_start).clamp(1, 200) as u16;
+                return Some((target_start, count));
+            }
+        }
+        None
+    }
+
+    pub fn scroll_down(&mut self, lines: usize) {
+        self.scroll_offset = self.scroll_offset.saturating_sub(lines);
+        if self.scroll_offset == 0 {
+            self.new_lines_while_scrolled = 0;
+        }
+    }
+
+    pub fn jump_to_bottom(&mut self) {
+        self.scroll_offset = 0;
+        self.new_lines_while_scrolled = 0;
+    }
+
+    /// Extract visible plain text (for Copy mode `y` -> OSC 52 clipboard copy).
+    pub fn visible_plain_text(&self) -> String {
+        let local_off = self.scroll_offset.min(self.vt.scrollback_len());
+        let snap = self.vt.snapshot_cells(local_off);
+        let mut lines = Vec::with_capacity(snap.cells.len());
+        for row in &snap.cells {
+            let mut s = String::new();
+            for cell in row {
+                cell.push_grapheme(&mut s);
+            }
+            lines.push(s.trim_end().to_string());
+        }
+        lines.join("\n")
+    }
+
+    /// Render the terminal viewport directly into `frame`'s `Buffer`, returning the screen
+    /// cursor position `(x, y)` if the terminal cursor should be shown.
+    pub fn render_into_frame(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        mode: TerminalInputMode,
+        theme: &Theme,
+        ascii: bool,
+    ) -> Option<(u16, u16)> {
+        if area.width == 0 || area.height == 0 {
+            return None;
+        }
+        let mut vt_area = area;
+        if let Some((exit_code, ref signal)) = self.exited
+            && area.height >= 2
+        {
+            let banner_area = Rect::new(area.x, area.y, area.width, 1);
+            vt_area = Rect::new(
+                area.x,
+                area.y.saturating_add(1),
+                area.width,
+                area.height - 1,
+            );
+            let exit_label = match (exit_code, signal.as_deref()) {
+                (Some(c), _) => format!("code {c}"),
+                (None, Some(sig)) => format!("signal {sig}"),
+                (None, None) => "exited".to_string(),
+            };
+            let sep = if ascii { " | " } else { " · " };
+            let banner = format!(" exited ({exit_label}) — [r] Restart{sep}[u] Unbind ");
+            frame.render_widget(
+                Paragraph::new(Line::from(vec![Span::styled(
+                    banner,
+                    Style::default()
+                        .fg(theme.warning)
+                        .bg(theme.subtle_bg)
+                        .add_modifier(Modifier::BOLD),
+                )]))
+                .style(Style::default().bg(theme.subtle_bg)),
+                banner_area,
+            );
+        }
+
+        let buf = frame.buffer_mut();
+        let cursor = self.render_cells_to_buffer(buf, vt_area, mode);
+        if let Some((cx, cy)) = cursor {
+            frame.set_cursor_position((cx, cy));
+        }
+        cursor
+    }
+
+    /// Pure `ratatui::Buffer` cell painter (directly unit-testable with `Buffer::empty`).
+    pub fn render_cells_to_buffer(
+        &self,
+        buf: &mut Buffer,
+        area: Rect,
+        mode: TerminalInputMode,
+    ) -> Option<(u16, u16)> {
+        if area.width == 0 || area.height == 0 {
+            return None;
+        }
+        let local_max = self.vt.scrollback_len();
+        let beyond_local = self.scroll_offset.saturating_sub(local_max);
+        let local_offset = self.scroll_offset.min(local_max);
+        let snap = self.vt.snapshot_cells(local_offset);
+
+        // Clear target area with `Color::Reset` so host terminal background stays native.
+        for y in area.y..area.bottom() {
+            for x in area.x..area.right() {
+                if let Some(cell) = buf.cell_mut((x, y)) {
+                    cell.set_symbol(" ");
+                    cell.set_style(Style::default().fg(Color::Reset).bg(Color::Reset));
+                }
+            }
+        }
+
+        let view_rows = area.height as usize;
+        let view_cols = area.width as usize;
+
+        for row_idx in 0..view_rows {
+            let dst_y = area.y + row_idx as u16;
+            if row_idx < beyond_local {
+                let abs_line = self
+                    .base_abs_line
+                    .saturating_sub((beyond_local - row_idx) as u64);
+                if let Some(hist_row) = self.fetched_history.get(&abs_line) {
+                    paint_wire_history_row(buf, area.x, dst_y, view_cols, hist_row);
+                }
+                continue;
+            }
+            let snap_row_idx = row_idx - beyond_local;
+            let Some(row_cells) = snap.cells.get(snap_row_idx) else {
+                continue;
+            };
+            let mut col = 0usize;
+            while col < row_cells.len() && col < view_cols {
+                let cell = &row_cells[col];
+                if cell.is_wide_spacer() {
+                    col += 1;
+                    continue;
+                }
+                let style = Style::default()
+                    .fg(vt_color_to_ratatui(cell.fg))
+                    .bg(vt_color_to_ratatui(cell.bg))
+                    .add_modifier(attrs_to_modifier(cell.attrs));
+                let glyph = cell.grapheme_string();
+                let w = usize::from(cell.width).max(1);
+                // Clip wide glyph cleanly if it would straddle the right border.
+                if col + w > view_cols {
+                    break;
+                }
+                if let Some(dst) = buf.cell_mut((area.x + col as u16, dst_y)) {
+                    dst.set_symbol(if glyph.is_empty() { " " } else { &glyph });
+                    dst.set_style(style);
+                }
+                if w == 2
+                    && col + 1 < view_cols
+                    && let Some(cont) = buf.cell_mut((area.x + (col + 1) as u16, dst_y))
+                {
+                    cont.set_symbol("");
+                    cont.set_style(style);
+                }
+                col += w;
+            }
+        }
+
+        if self.scroll_offset == 0
+            && self.exited.is_none()
+            && snap.cursor_visible
+            && mode == TerminalInputMode::Passthrough
+            && (snap.cursor_col as usize) < view_cols
+            && (snap.cursor_row as usize) < view_rows
+        {
+            Some((area.x + snap.cursor_col, area.y + snap.cursor_row))
+        } else {
+            None
+        }
+    }
+}
+
+fn paint_wire_history_row(
+    buf: &mut Buffer,
+    start_x: u16,
+    y: u16,
+    max_cols: usize,
+    row: &WireHistoryRow,
+) {
+    let mut col = 0usize;
+    for span in &row.spans {
+        let style = Style::default()
+            .fg(wire_color_to_ratatui(span.fg))
+            .bg(wire_color_to_ratatui(span.bg))
+            .add_modifier(attrs_to_modifier(CellAttrs(span.attrs)));
+        for ch in span.text.chars() {
+            let mut s = [0u8; 4];
+            let sym = ch.encode_utf8(&mut s);
+            let w = UnicodeWidthStr::width(sym).max(1);
+            if col + w > max_cols {
+                return;
+            }
+            if let Some(dst) = buf.cell_mut((start_x + col as u16, y)) {
+                dst.set_symbol(sym);
+                dst.set_style(style);
+            }
+            if w == 2
+                && col + 1 < max_cols
+                && let Some(cont) = buf.cell_mut((start_x + (col + 1) as u16, y))
+            {
+                cont.set_symbol("");
+                cont.set_style(style);
+            }
+            col += w;
+        }
+    }
+}

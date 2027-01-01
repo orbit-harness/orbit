@@ -813,6 +813,88 @@ pub fn render(state: &AppState, modal: &ModalState, frame: &mut Frame, area: Rec
             ));
             frame.render_widget(p, popup);
         }
+        ModalState::SpawnAgent {
+            tasks,
+            task_idx,
+            roles,
+            role_idx,
+            harnesses,
+            harness_idx,
+            replace,
+            active_field,
+            error,
+        } => {
+            let popup = centered_rect(70, 14, area);
+            frame.render_widget(Clear, popup);
+            let modal_bg = theme.modal_surface_style().bg.unwrap_or(theme.surface_bg);
+            let sep = if sym.ascii { " | " } else { " · " };
+            let arrows = if sym.ascii { "< / >" } else { "← / →" };
+            let task_val = tasks.get(*task_idx).map(String::as_str).unwrap_or("(none)");
+            let role_val = roles.get(*role_idx).map(String::as_str).unwrap_or("(none)");
+            let harness_val = harnesses
+                .get(*harness_idx)
+                .map(String::as_str)
+                .unwrap_or("(none)");
+            let replace_val = if *replace {
+                "yes (replace existing seat)"
+            } else {
+                "no (fail if occupied)"
+            };
+            let fields = [
+                ("Task", task_val),
+                ("Role", role_val),
+                ("Harness", harness_val),
+                ("Replace", replace_val),
+            ];
+            let mut lines = vec![
+                Line::styled(
+                    "  Spawn a native termd interactive agent and bind it to a seat.",
+                    Style::default().fg(theme.muted).bg(modal_bg),
+                ),
+                Line::default(),
+            ];
+            for (idx, (label, val)) in fields.iter().enumerate() {
+                let focused = idx == *active_field;
+                let marker = if focused { sym.cursor } else { " " };
+                let label_style = field_style(focused, theme).bg(modal_bg);
+                let val_style = if focused {
+                    Style::default()
+                        .fg(theme.selected_fg)
+                        .bg(theme.selected_bg)
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(theme.fg).bg(modal_bg)
+                };
+                lines.push(Line::from(vec![
+                    Span::styled(format!("  {marker} {label:<10}"), label_style),
+                    Span::styled(format!(" [{val}] "), val_style),
+                ]));
+            }
+            lines.push(Line::default());
+            if let Some(err) = error {
+                lines.push(Line::styled(
+                    format!("  {err}"),
+                    Style::default()
+                        .fg(theme.error)
+                        .bg(modal_bg)
+                        .add_modifier(Modifier::BOLD),
+                ));
+            } else {
+                lines.push(Line::styled(
+                    format!(
+                        "  Tab/Up/Down field{sep}{arrows} cycle{sep}Enter spawn{sep}Esc cancel"
+                    ),
+                    Style::default().fg(theme.accent).bg(modal_bg),
+                ));
+            }
+            let p = Paragraph::new(lines).block(modal_block(
+                " Spawn & Bind Agent ".to_string(),
+                Style::default().fg(theme.accent),
+                theme,
+                &sym,
+            ));
+            frame.render_widget(p, popup);
+        }
     }
 }
 

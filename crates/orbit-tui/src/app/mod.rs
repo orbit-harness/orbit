@@ -89,10 +89,16 @@ pub struct AppState {
     pub files: FilesState,
     pub diff: DiffState,
     pub live: LiveState,
+    pub term_input: crate::input_router::InputRouter,
+    pub term_mirrors: BTreeMap<String, crate::terminal_view::TerminalMirror>,
+    pub attached_term_id: Option<String>,
+    pub termd_connected: bool,
+    pub pending_spawn_select: Option<(String, String, String)>,
     pub search: PaneSearch,
     pub pending_bracket: Option<char>,
     pub modal: Option<ModalState>,
     pub readonly: bool,
+    pub inline: bool,
     pub ascii: bool,
     pub lang: crate::i18n::UiLang,
     pub theme: Theme,
@@ -129,6 +135,7 @@ impl AppState {
         let repo_trusted = load_repo_trusted(&root);
         let lang = crate::i18n::UiLang::resolve(Some(&root));
         let worktrees = load_worktree_summaries(&root, &status.tasks);
+        let term_prefix = orbit_core::settings::resolve_tui_terminal_prefix(Some(&root));
         let mut app = Self {
             root,
             status,
@@ -166,10 +173,16 @@ impl AppState {
             files: FilesState::default(),
             diff: DiffState::default(),
             live: LiveState::default(),
+            term_input: crate::input_router::InputRouter::new(&term_prefix),
+            term_mirrors: BTreeMap::new(),
+            attached_term_id: None,
+            termd_connected: false,
+            pending_spawn_select: None,
             search: PaneSearch::default(),
             pending_bracket: None,
             modal: None,
             readonly,
+            inline: false,
             ascii,
             lang,
             theme: Theme::default(),

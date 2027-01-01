@@ -1270,7 +1270,7 @@ fn scene12_top_bar_focused_task_pill_never_overlaps_and_rail_aligns_parallel_tas
         let row0 = screen.lines().next().expect("top bar row 0");
         assert!(
             row0.contains("Board")
-                && row0.contains("Live")
+                && row0.contains("Agents")
                 && row0.contains("Files")
                 && row0.contains("Diff"),
             "width={width}: all 4 mode tabs must stay visible in top bar, got: {row0:?}"

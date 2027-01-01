@@ -875,6 +875,7 @@ pub fn modal_preferred_dims(modal: &ModalState) -> (u16, u16) {
         ModalState::WorkspaceInit { .. } => (68, 13),
         ModalState::CreateTask { .. } => (74, 15),
         ModalState::DaemonHealthCheck { .. } => (68, 13),
+        ModalState::SpawnAgent { .. } => (70, 14),
     }
 }
 

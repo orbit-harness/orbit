@@ -32,16 +32,71 @@ impl AppState {
                     );
                 }
                 self.dirty = true;
+                if !self.readonly
+                    && !self.inline
+                    && let Some(term_id) = self.selected_native_term_id()
+                    && let Some((w, h)) = self.native_terminal_viewport_dims()
+                    && self
+                        .term_mirrors
+                        .get(&term_id)
+                        .and_then(|m| m.last_sent_resize)
+                        != Some((w, h))
+                {
+                    if let Some(m) = self.term_mirrors.get_mut(&term_id) {
+                        m.last_sent_resize = Some((w, h));
+                    }
+                    return vec![AppAction::TermdResize {
+                        term_id,
+                        cols: w,
+                        rows: h,
+                    }];
+                }
                 Vec::new()
             }
             AppEvent::FocusLost => {
                 self.focused = false;
+                if let Some(term_id) = self.attached_term_id.clone() {
+                    return vec![AppAction::TermdFocus {
+                        term_id,
+                        focused: false,
+                    }];
+                }
                 Vec::new()
             }
             AppEvent::FocusGained => {
                 self.focused = true;
                 self.dirty = true;
-                vec![AppAction::FetchStatus]
+                let mut actions = vec![AppAction::FetchStatus];
+                if let Some(term_id) = self.attached_term_id.clone() {
+                    actions.push(AppAction::TermdFocus {
+                        term_id,
+                        focused: self.term_input.mode
+                            == crate::input_router::TerminalInputMode::Passthrough,
+                    });
+                }
+                actions
+            }
+            AppEvent::Paste(text) => {
+                self.dirty = true;
+                if self.modal.is_none()
+                    && self.term_input.mode == crate::input_router::TerminalInputMode::Passthrough
+                    && let Some(term_id) = self.selected_native_term_id()
+                {
+                    let modes = self
+                        .term_mirrors
+                        .get(&term_id)
+                        .map(|m| m.modes)
+                        .unwrap_or_default();
+                    let bytes = crate::input_router::encode_paste(&text, modes);
+                    if !bytes.is_empty() {
+                        return vec![AppAction::TermdDataIn { term_id, bytes }];
+                    }
+                }
+                Vec::new()
+            }
+            AppEvent::Termd(ev) => {
+                self.dirty = true;
+                self.handle_termd_event(ev)
             }
             AppEvent::TickWatch => {
                 if let Some(ref mut toast) = self.toast {
@@ -171,7 +226,52 @@ impl AppState {
                     *expected_rev = t.board_revision.clone();
                 }
                 self.reload_active_doc();
-                Vec::new()
+                let mut actions = Vec::new();
+                if self.active_mode == ViewMode::Live || self.pending_spawn_select.is_some() {
+                    self.refresh_live_state();
+                    if let Some((tid, role, term_id)) = self.pending_spawn_select.take() {
+                        self.active_mode = ViewMode::Live;
+                        self.focus = FocusPane::Main;
+                        self.live.focus = LiveFocus::Transcript;
+                        let target_handle = format!("termd://{term_id}");
+                        let seat_key =
+                            self.live
+                                .tasks
+                                .iter()
+                                .find(|t| t.task_id == tid)
+                                .and_then(|t| {
+                                    t.roles
+                                        .iter()
+                                        .flat_map(|rg| rg.seats.iter())
+                                        .find(|s| {
+                                            s.handle.as_deref() == Some(target_handle.as_str())
+                                                || s.role == role
+                                        })
+                                        .map(crate::views::live::LiveRoleEntry::seat_key)
+                                });
+                        if let Some(sk) = seat_key {
+                            self.live.select_seat(&tid, &role, &sk);
+                        } else {
+                            self.live.select_role(&role);
+                        }
+                        self.sync_live_viewport_scroll();
+                        actions.extend(self.sync_native_term_attachment());
+                        if !self.inline
+                            && !self.readonly
+                            && self.selected_native_term_id().is_some()
+                        {
+                            self.term_input
+                                .enter_passthrough(self.inline, self.readonly);
+                            actions.push(AppAction::TermdFocus {
+                                term_id,
+                                focused: true,
+                            });
+                        }
+                    } else {
+                        actions.extend(self.sync_native_term_attachment());
+                    }
+                }
+                actions
             }
             AppEvent::RefreshDone(Err(msg)) => {
                 self.dirty = true;
@@ -193,6 +293,16 @@ impl AppState {
                         .label
                         .strip_prefix("create_task:")
                         .map(str::to_string);
+                    if let Some(rest) = outcome.label.strip_prefix("spawn_agent:") {
+                        let mut parts = rest.splitn(3, ':');
+                        if let (Some(t), Some(r), Some(tid)) =
+                            (parts.next(), parts.next(), parts.next())
+                        {
+                            self.pending_spawn_select =
+                                Some((t.to_string(), r.to_string(), tid.to_string()));
+                            self.selected_task = Some(t.to_string());
+                        }
+                    }
                     self.set_toast(ToastLevel::Info, outcome.message);
                     if let Some(tid) = created_task_id {
                         self.selected_task = Some(tid);
@@ -231,13 +341,57 @@ impl AppState {
             }
             AppEvent::Mouse(m) => {
                 self.dirty = true;
-                self.handle_mouse(m)
+                let mut actions = self.handle_mouse(m);
+                if self.active_mode == ViewMode::Live || self.attached_term_id.is_some() {
+                    actions.extend(self.sync_native_term_attachment());
+                }
+                actions
             }
             AppEvent::Key(key) => {
                 if key.kind == KeyEventKind::Release {
                     return Vec::new();
                 }
                 self.dirty = true;
+                if self.modal.is_none()
+                    && let Some(term_id) = self.selected_native_term_id()
+                {
+                    let modes = self
+                        .term_mirrors
+                        .get(&term_id)
+                        .map(|m| m.modes)
+                        .unwrap_or_default();
+                    match self
+                        .term_input
+                        .route_key(key, modes, self.inline, self.readonly)
+                    {
+                        crate::input_router::KeyRouteDecision::SendToPty(bytes) => {
+                            return vec![AppAction::TermdDataIn { term_id, bytes }];
+                        }
+                        crate::input_router::KeyRouteDecision::PrefixArmed => {
+                            return Vec::new();
+                        }
+                        crate::input_router::KeyRouteDecision::ModeChanged(mode) => {
+                            return vec![AppAction::TermdFocus {
+                                term_id,
+                                focused: mode
+                                    == crate::input_router::TerminalInputMode::Passthrough,
+                            }];
+                        }
+                        crate::input_router::KeyRouteDecision::CopyScroll(act) => {
+                            return self.apply_copy_scroll_action(&term_id, act);
+                        }
+                        crate::input_router::KeyRouteDecision::BlockedNotice(msg) => {
+                            self.set_toast(ToastLevel::Warn, msg);
+                            return Vec::new();
+                        }
+                        crate::input_router::KeyRouteDecision::ExitAndPassToChrome(k) => {
+                            let mut actions = self.reduce_normal_key(k);
+                            actions.extend(self.sync_native_term_attachment());
+                            return actions;
+                        }
+                        crate::input_router::KeyRouteDecision::PassToChrome => {}
+                    }
+                }
                 if key.modifiers.contains(KeyModifiers::CONTROL)
                     && matches!(key.code, KeyCode::Char('q') | KeyCode::Char('c'))
                 {
@@ -247,7 +401,11 @@ impl AppState {
                 if self.modal.is_some() {
                     return self.reduce_modal_key(key);
                 }
-                self.reduce_normal_key(key)
+                let mut actions = self.reduce_normal_key(key);
+                if self.active_mode == ViewMode::Live || self.attached_term_id.is_some() {
+                    actions.extend(self.sync_native_term_attachment());
+                }
+                actions
             }
         }
     }
@@ -258,7 +416,8 @@ impl AppState {
                 ModalState::Handoff { error, .. }
                 | ModalState::Decide { error, .. }
                 | ModalState::SetState { error, .. }
-                | ModalState::CreateTask { error, .. } => {
+                | ModalState::CreateTask { error, .. }
+                | ModalState::SpawnAgent { error, .. } => {
                     *error = Some(msg.to_string());
                 }
                 ModalState::AnswerCard(card_modal) => {

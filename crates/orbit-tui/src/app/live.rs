@@ -409,4 +409,370 @@ impl AppState {
             self.logs.scroll = self.logs.lines.len().saturating_sub(1);
         }
     }
+
+    /// Return the active `native_termd` `<term_id>` when viewing a bound native seat in `Agents` (`Single`).
+    pub fn selected_native_term_id(&self) -> Option<String> {
+        if self.active_mode != ViewMode::Live || self.live.view_mode != LiveViewMode::Single {
+            return None;
+        }
+        let entry = self.live.selected_entry()?;
+        if !entry.is_native_termd {
+            return None;
+        }
+        let handle = entry.handle.as_deref()?;
+        crate::termd_client::parse_termd_handle(handle)
+    }
+
+    /// Compute the inner `(cols, rows)` of the embedded terminal body rect for the current layout.
+    pub fn native_terminal_viewport_dims(&self) -> Option<(u16, u16)> {
+        let ui = compute_layout(
+            self,
+            Rect::new(0, 0, self.terminal_size.0, self.terminal_size.1),
+        );
+        let tr_area = ui.live_transcript_area.unwrap_or(ui.main_area);
+        let inner = pane_inner_rect(tr_area, ui.bordered);
+        let search_open = self.search.open && self.search.pane == Some(SearchPane::Live);
+        let mut body = split_transcript_inner(inner, search_open).body;
+        if self.inline && body.height >= 2 {
+            body.height = body.height.saturating_sub(1);
+        }
+        if let Some(tid) = self.selected_native_term_id()
+            && self
+                .term_mirrors
+                .get(&tid)
+                .is_some_and(|m| m.exited.is_some())
+            && body.height >= 2
+        {
+            body.height = body.height.saturating_sub(1);
+        }
+        if body.width == 0 || body.height == 0 {
+            return None;
+        }
+        Some((body.width.clamp(20, 500), body.height.clamp(6, 200)))
+    }
+
+    /// Synchronize `attached_term_id` with the currently selected native seat, emitting
+    /// `TermdDetach` / `TermdAttach` / initial `TermdResize` actions as needed.
+    pub fn sync_native_term_attachment(&mut self) -> Vec<AppAction> {
+        let desired = self.selected_native_term_id();
+        if desired == self.attached_term_id {
+            return Vec::new();
+        }
+        let mut actions = Vec::new();
+        self.term_input.exit_to_navigation();
+        if let Some(old) = self.attached_term_id.take() {
+            actions.push(AppAction::TermdDetach { term_id: old });
+        }
+        if let Some(new_id) = desired {
+            let (cols, rows) = self.native_terminal_viewport_dims().unwrap_or_else(|| {
+                orbit_core::settings::resolve_termd_default_size(Some(&self.root))
+            });
+            let mirror = self
+                .term_mirrors
+                .entry(new_id.clone())
+                .or_insert_with(|| crate::terminal_view::TerminalMirror::new(&new_id, cols, rows));
+            let eligible = !self.readonly && !self.inline;
+            actions.push(AppAction::TermdAttach {
+                term_id: new_id.clone(),
+                size_leader_eligible: eligible,
+            });
+            if eligible && mirror.last_sent_resize != Some((cols, rows)) {
+                mirror.last_sent_resize = Some((cols, rows));
+                actions.push(AppAction::TermdResize {
+                    term_id: new_id.clone(),
+                    cols,
+                    rows,
+                });
+            }
+            self.attached_term_id = Some(new_id);
+        }
+        actions
+    }
+
+    /// Load candidate roles for `task_id` from `RoleRegistry`, falling back to standard roles.
+    pub fn spawn_roles_for_task(&self, task_id: &str) -> Vec<String> {
+        let mut roles: Vec<String> =
+            orbit_core::v5::roles::RoleRegistry::load(&self.root, Some(task_id))
+                .map(|reg| reg.list(false).into_iter().map(|r| r.id.clone()).collect())
+                .unwrap_or_default();
+        if roles.is_empty() {
+            roles = vec![
+                "planner".to_string(),
+                "executor".to_string(),
+                "reviewer".to_string(),
+            ];
+        }
+        roles
+    }
+
+    /// Open the Agent-Only `[n] Spawn & Bind Agent` modal (`Task -> Role -> Harness`).
+    pub fn open_spawn_agent_modal(&mut self) {
+        if self.readonly {
+            self.set_toast(
+                ToastLevel::Warn,
+                "Spawn & Bind Agent is disabled in --readonly mode",
+            );
+            return;
+        }
+        let mut tasks: Vec<String> = self
+            .status
+            .tasks
+            .iter()
+            .filter(|t| {
+                !t.archived_only.unwrap_or(false)
+                    && !matches!(t.state.as_str(), "done" | "cancelled")
+            })
+            .map(|t| t.task.clone())
+            .collect();
+        if tasks.is_empty()
+            && let Some(sel) = self.selected_task.clone()
+        {
+            tasks.push(sel);
+        }
+        if tasks.is_empty() {
+            self.set_toast(
+                ToastLevel::Warn,
+                "No active task found — create a task first (press n in Board tab)",
+            );
+            return;
+        }
+        let preferred_task = self
+            .live
+            .selected_task_id
+            .as_deref()
+            .or(self.selected_task.as_deref());
+        let task_idx = preferred_task
+            .and_then(|tid| tasks.iter().position(|t| t == tid))
+            .unwrap_or(0);
+        let chosen_task = tasks[task_idx].clone();
+        let roles = self.spawn_roles_for_task(&chosen_task);
+        let bound_roles: HashSet<String> = load_task_sessions(&self.root, &chosen_task)
+            .into_iter()
+            .map(|s| s.role)
+            .collect();
+        let role_idx = roles
+            .iter()
+            .position(|r| r == "executor" && !bound_roles.contains(r))
+            .or_else(|| roles.iter().position(|r| !bound_roles.contains(r)))
+            .or_else(|| roles.iter().position(|r| r == "executor"))
+            .unwrap_or(0);
+
+        let mut harnesses = orbit_core::v5::acp_catalog::interactive_harness_ids();
+        if harnesses.is_empty() {
+            harnesses = vec![
+                "pi".to_string(),
+                "claude".to_string(),
+                "codex".to_string(),
+                "opencode".to_string(),
+            ];
+        }
+        self.term_input.exit_to_navigation();
+        self.modal = Some(ModalState::SpawnAgent {
+            tasks,
+            task_idx,
+            roles,
+            role_idx,
+            harnesses,
+            harness_idx: 0,
+            replace: false,
+            active_field: 0,
+            error: None,
+        });
+    }
+
+    /// Apply a UI-agnostic `TermdClientEvent` to the local terminal mirror state.
+    pub fn handle_termd_event(
+        &mut self,
+        ev: crate::termd_client::TermdClientEvent,
+    ) -> Vec<AppAction> {
+        use crate::termd_client::TermdClientEvent;
+        match ev {
+            TermdClientEvent::Connected { .. } => {
+                self.termd_connected = true;
+                Vec::new()
+            }
+            TermdClientEvent::Disconnected { .. } => {
+                self.termd_connected = false;
+                Vec::new()
+            }
+            TermdClientEvent::Attached {
+                term_id,
+                channel_id,
+                generation,
+                history_end_line,
+                modes,
+                facts,
+                size_control,
+            } => {
+                self.termd_connected = true;
+                let mirror = self.term_mirrors.entry(term_id.clone()).or_insert_with(|| {
+                    crate::terminal_view::TerminalMirror::new(
+                        &term_id,
+                        size_control.cols,
+                        size_control.rows,
+                    )
+                });
+                mirror.apply_attached(
+                    channel_id,
+                    generation,
+                    history_end_line,
+                    modes,
+                    facts,
+                    size_control,
+                );
+                let prev_resize = mirror.last_sent_resize;
+                let mut actions = Vec::new();
+                if !self.readonly
+                    && !self.inline
+                    && self.attached_term_id.as_deref() == Some(term_id.as_str())
+                    && let Some((cols, rows)) = self.native_terminal_viewport_dims()
+                    && prev_resize != Some((cols, rows))
+                {
+                    if let Some(m) = self.term_mirrors.get_mut(&term_id) {
+                        m.last_sent_resize = Some((cols, rows));
+                    }
+                    actions.push(AppAction::TermdResize {
+                        term_id,
+                        cols,
+                        rows,
+                    });
+                }
+                actions
+            }
+            TermdClientEvent::DataOut { term_id, bytes } => {
+                let mirror = self
+                    .term_mirrors
+                    .entry(term_id.clone())
+                    .or_insert_with(|| crate::terminal_view::TerminalMirror::new_default(&term_id));
+                mirror.apply_data_out(&bytes);
+                Vec::new()
+            }
+            TermdClientEvent::Resync { term_id, payload } => {
+                let mirror = self.term_mirrors.entry(term_id.clone()).or_insert_with(|| {
+                    crate::terminal_view::TerminalMirror::new(&term_id, payload.cols, payload.rows)
+                });
+                mirror.apply_resync(&payload);
+                Vec::new()
+            }
+            TermdClientEvent::FactsChanged { term_id, facts } => {
+                let toast_msg = facts
+                    .extra
+                    .as_ref()
+                    .and_then(|v| v.get("toast"))
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string);
+                let mirror = self
+                    .term_mirrors
+                    .entry(term_id.clone())
+                    .or_insert_with(|| crate::terminal_view::TerminalMirror::new_default(&term_id));
+                mirror.apply_facts(facts);
+                if let Some(msg) = toast_msg {
+                    self.set_toast(ToastLevel::Warn, msg);
+                }
+                Vec::new()
+            }
+            TermdClientEvent::SizeControl { term_id, payload } => {
+                let mirror = self.term_mirrors.entry(term_id.clone()).or_insert_with(|| {
+                    crate::terminal_view::TerminalMirror::new(&term_id, payload.cols, payload.rows)
+                });
+                mirror.size_control = Some(payload);
+                Vec::new()
+            }
+            TermdClientEvent::SessionExited {
+                term_id,
+                exit_code,
+                signal,
+            } => {
+                let mirror = self
+                    .term_mirrors
+                    .entry(term_id.clone())
+                    .or_insert_with(|| crate::terminal_view::TerminalMirror::new_default(&term_id));
+                mirror.apply_exited(exit_code, signal);
+                if self.attached_term_id.as_deref() == Some(term_id.as_str()) {
+                    self.term_input.exit_to_navigation();
+                }
+                Vec::new()
+            }
+            TermdClientEvent::ScreenHistory { term_id, result } => {
+                if let Some(mirror) = self.term_mirrors.get_mut(&term_id) {
+                    mirror.apply_history_page(result);
+                }
+                Vec::new()
+            }
+            TermdClientEvent::ChannelClosed { term_id, reason } => {
+                if self.attached_term_id.as_deref() == Some(term_id.as_str()) {
+                    self.term_input.exit_to_navigation();
+                    if !reason.is_empty() && reason != "detached" {
+                        self.set_toast(ToastLevel::Warn, format!("termd channel closed: {reason}"));
+                    }
+                }
+                Vec::new()
+            }
+        }
+    }
+
+    /// Execute a `CopyScrollAction` against the selected native terminal mirror.
+    pub fn apply_copy_scroll_action(
+        &mut self,
+        term_id: &str,
+        action: crate::input_router::CopyScrollAction,
+    ) -> Vec<AppAction> {
+        use crate::input_router::CopyScrollAction;
+        let page_h = self
+            .native_terminal_viewport_dims()
+            .map(|(_, h)| h.saturating_sub(2).max(4) as usize)
+            .unwrap_or(16);
+        let Some(mirror) = self.term_mirrors.get_mut(term_id) else {
+            return Vec::new();
+        };
+        match action {
+            CopyScrollAction::Up(n) => {
+                if let Some((start_abs_line, rows)) = mirror.scroll_up(n) {
+                    return vec![AppAction::TermdReadScreen {
+                        term_id: term_id.to_string(),
+                        start_abs_line,
+                        rows,
+                    }];
+                }
+            }
+            CopyScrollAction::Down(n) => {
+                mirror.scroll_down(n);
+            }
+            CopyScrollAction::PageUp => {
+                if let Some((start_abs_line, rows)) = mirror.scroll_up(page_h) {
+                    return vec![AppAction::TermdReadScreen {
+                        term_id: term_id.to_string(),
+                        start_abs_line,
+                        rows,
+                    }];
+                }
+            }
+            CopyScrollAction::PageDown => {
+                mirror.scroll_down(page_h);
+            }
+            CopyScrollAction::Top => {
+                let max_off = mirror.max_scroll_offset();
+                if let Some((start_abs_line, rows)) = mirror.scroll_up(max_off) {
+                    return vec![AppAction::TermdReadScreen {
+                        term_id: term_id.to_string(),
+                        start_abs_line,
+                        rows,
+                    }];
+                }
+            }
+            CopyScrollAction::BottomAndExit => {
+                mirror.jump_to_bottom();
+                self.term_input.exit_to_navigation();
+            }
+            CopyScrollAction::CopyVisible => {
+                let text = mirror.visible_plain_text();
+                self.set_toast(
+                    ToastLevel::Info,
+                    "Copied visible terminal viewport (OSC 52)",
+                );
+                return vec![AppAction::CopyOsc52(text)];
+            }
+        }
+        Vec::new()
+    }
 }
