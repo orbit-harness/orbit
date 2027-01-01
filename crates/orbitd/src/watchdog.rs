@@ -562,10 +562,19 @@ async fn sync_native_termd_osc_status(
             if let Some(osc_summary) = summary.osc_7501_summary.as_deref()
                 && let Some(state) = parse_termd_osc7501_state(osc_summary)
             {
-                let mut status = Status::new(seat, state, Source::Termd, now);
-                status.last_event = "osc7501".into();
-                status.detail = osc_summary.to_string();
-                let _ = upsert_seat_status(root, status)?;
+                let event_ts = summary.osc_7501_updated_at_ms.unwrap_or(now);
+                let unchanged = current(root, seat).is_some_and(|old| {
+                    old.source == Source::Termd
+                        && old.state == state
+                        && old.detail == osc_summary
+                        && old.updated_at_ms >= event_ts
+                });
+                if !unchanged {
+                    let mut status = Status::new(seat, state, Source::Termd, event_ts);
+                    status.last_event = "osc7501".into();
+                    status.detail = osc_summary.to_string();
+                    let _ = upsert_seat_status(root, status)?;
+                }
             }
             Ok(None)
         }

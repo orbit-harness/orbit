@@ -32,6 +32,7 @@ pub struct OscFactScanner {
     saw_esc: bool,
     osc_buf: Vec<u8>,
     osc_state: OscPromptState,
+    osc_7501_updated_at_ms: Option<u64>,
     title: Option<String>,
     cwd: Option<String>,
     last_clipboard: Option<Value>,
@@ -52,6 +53,7 @@ impl OscFactScanner {
             saw_esc: false,
             osc_buf: Vec::new(),
             osc_state: OscPromptState::default(),
+            osc_7501_updated_at_ms: None,
             title: None,
             cwd: None,
             last_clipboard: None,
@@ -77,6 +79,10 @@ impl OscFactScanner {
             (None, Some(msg)) => Some(format!("{state_str}: {msg}")),
             (None, None) => Some(state_str.to_string()),
         }
+    }
+
+    pub fn osc_7501_updated_at_ms(&self) -> Option<u64> {
+        self.osc_7501_updated_at_ms
     }
 
     pub fn capability_reply_bytes() -> &'static [u8] {
@@ -107,7 +113,7 @@ impl OscFactScanner {
                 if b == b'\\' {
                     let seq = std::mem::take(&mut self.osc_buf);
                     self.in_osc = false;
-                    self.process_osc(&seq, &mut out);
+                    self.process_osc(&seq, now_ms, &mut out);
                     continue;
                 }
                 // Unexpected ESC inside OSC aborts the malformed sequence; if ESC ] starts a new one,
@@ -127,7 +133,7 @@ impl OscFactScanner {
             if b == 0x07 {
                 let seq = std::mem::take(&mut self.osc_buf);
                 self.in_osc = false;
-                self.process_osc(&seq, &mut out);
+                self.process_osc(&seq, now_ms, &mut out);
                 continue;
             }
             if b == 0x1b {
@@ -149,7 +155,7 @@ impl OscFactScanner {
         out
     }
 
-    fn process_osc(&mut self, seq: &[u8], out: &mut ScanOutcome) {
+    fn process_osc(&mut self, seq: &[u8], now_ms: u64, out: &mut ScanOutcome) {
         let Ok(body) = std::str::from_utf8(seq) else {
             return;
         };
@@ -167,7 +173,13 @@ impl OscFactScanner {
                 if parsed.capability_query_seen {
                     out.needs_7501_capability_reply = true;
                 }
+                let has_7501_status = code == 7501
+                    && !parsed.capability_query_seen
+                    && parsed.primary_status().is_some();
                 let changed = self.merge_prompt_state(code, rest, parsed);
+                if has_7501_status {
+                    self.osc_7501_updated_at_ms = Some(now_ms);
+                }
                 if changed {
                     out.facts_changed = true;
                 }

@@ -1456,7 +1456,7 @@ async fn outbox_backpressure_reserves_resync_batch_atomically_and_marks_resync_o
     let (events_tx, _events_rx) = tokio::sync::broadcast::channel(16);
 
     let mut env = BTreeMap::new();
-    env.insert(CHILD_ENV.to_string(), "survival".to_string());
+    env.insert(CHILD_ENV.to_string(), "echo".to_string());
     env.insert(LOG_ENV.to_string(), log_path.display().to_string());
     let params = SessionCreateParams {
         cwd: temp.path().display().to_string(),
@@ -1492,7 +1492,7 @@ async fn outbox_backpressure_reserves_resync_batch_atomically_and_marks_resync_o
         .attach(
             slot,
             "tight-outbox".to_string(),
-            ClientRole::Observer,
+            ClientRole::Interactive,
             SessionAttachParams {
                 term_id: created.term_id.clone(),
                 snapshot: SnapshotMode::VtRender,
@@ -1511,28 +1511,55 @@ async fn outbox_backpressure_reserves_resync_batch_atomically_and_marks_resync_o
     handle.credit(slot, 65_536).await;
     tokio::time::sleep(Duration::from_millis(60)).await;
 
-    // Only our sentinel Focus frame should be in the queue: NO lone RESYNC was emitted!
-    let first = rx.try_recv().expect("sentinel frame");
-    assert_eq!(first.kind, FrameKind::Focus);
-    assert!(
-        rx.try_recv().is_err(),
+    // Only our sentinel Focus frame should be in the queue (1 slot still free):
+    // NO lone RESYNC was emitted while only 1 slot was free!
+    assert_eq!(
+        tx.capacity(),
+        1,
         "1-slot-free outbox must NOT emit a lone RESYNC without its snapshot"
     );
+    let first = rx.try_recv().expect("sentinel frame");
+    assert_eq!(first.kind, FrameKind::Focus);
 
-    // Now the 2-slot outbox is empty: a 1-byte Credit retry reserves both slots atomically
-    // and delivers RESYNC immediately followed by DATA_OUT snapshot.
-    handle.credit(slot, 1).await;
+    // Draining the sentinel alone (with NO extra Credit frame!) wakes the capacity waiter,
+    // which atomically reserves both slots and delivers RESYNC followed by DATA_OUT snapshot.
     let resync_frame = tokio::time::timeout(Duration::from_secs(2), rx.recv())
         .await
-        .expect("resync frame timeout")
+        .expect("resync frame timeout after outbox drain")
         .expect("resync frame");
     assert_eq!(resync_frame.kind, FrameKind::Resync);
     let snap_frame = tokio::time::timeout(Duration::from_secs(2), rx.recv())
         .await
-        .expect("snapshot frame timeout")
+        .expect("snapshot frame timeout after outbox drain")
         .expect("snapshot frame");
     assert_eq!(snap_frame.kind, FrameKind::DataOut);
     assert!(!snap_frame.payload.is_empty());
+
+    // Now test the live output queue-full path: fill BOTH outbox slots so live PTY output
+    // cannot enqueue, trigger live echo, then drain both sentinels without sending any extra
+    // Credit. Unsent live bytes must be refunded and capacity availability must deliver RESYNC + DATA_OUT.
+    tx.try_send(Frame::focus(1, false).unwrap()).unwrap();
+    tx.try_send(Frame::focus(1, true).unwrap()).unwrap();
+    // Send interactive data so the fake agent echoes output while outbox is completely full.
+    handle
+        .data_in(slot, b"echo-live-full\n".to_vec())
+        .await
+        .expect("interactive data_in");
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    assert_eq!(rx.try_recv().expect("sentinel 1").kind, FrameKind::Focus);
+    assert_eq!(rx.try_recv().expect("sentinel 2").kind, FrameKind::Focus);
+    // Outbox drain alone triggers ordered RESYNC + DATA_OUT with no leaked credit.
+    let resync2 = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        .await
+        .expect("live queue-full resync timeout")
+        .expect("live queue-full resync");
+    assert_eq!(resync2.kind, FrameKind::Resync);
+    let snap2 = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        .await
+        .expect("live queue-full snapshot timeout")
+        .expect("live queue-full snapshot");
+    assert_eq!(snap2.kind, FrameKind::DataOut);
+    assert!(!snap2.payload.is_empty());
 
     let _ = handle.terminate().await;
 }

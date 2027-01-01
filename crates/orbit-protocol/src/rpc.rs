@@ -193,6 +193,8 @@ pub struct SessionSummary {
     pub liveness: TermLiveness,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub osc_7501_summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub osc_7501_updated_at_ms: Option<u64>,
     #[serde(default)]
     pub draft_non_empty: bool,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

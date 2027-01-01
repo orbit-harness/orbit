@@ -2,7 +2,7 @@
 //! `OscFactScanner`, non-blocking `PtyWriterHandle`, 50 ms resize coalescing, and the
 //! two-phase `AutoInputTxn` state machine.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
@@ -554,6 +554,8 @@ pub fn spawn_seat(
         labels: params.labels,
         harness,
         clients: BTreeMap::new(),
+        resync_pending_slots: BTreeSet::new(),
+        resync_retry_at: None,
         pending_resize: None,
         auto_txn: None,
         config,
@@ -591,6 +593,8 @@ struct SeatActor {
     labels: BTreeMap<String, String>,
     harness: Option<String>,
     clients: BTreeMap<ClientSlotKey, mpsc::Sender<Frame>>,
+    resync_pending_slots: BTreeSet<ClientSlotKey>,
+    resync_retry_at: Option<Instant>,
     pending_resize: Option<(u16, u16, Instant)>,
     auto_txn: Option<ActiveAutoInputTxn>,
     config: SeatRuntimeConfig,
@@ -610,6 +614,7 @@ impl SeatActor {
         loop {
             let resize_deadline = self.pending_resize.map(|(_, _, when)| when);
             let sync_deadline = self.vt.sync_deadline();
+            let resync_retry_deadline = self.resync_retry_at;
             let auto_timer_deadline = self.auto_txn.as_ref().map(|txn| match txn.phase {
                 AutoTxnPhase::WritingText { deadline, .. }
                 | AutoTxnPhase::WritingCr { deadline, .. } => deadline,
@@ -656,6 +661,16 @@ impl SeatActor {
                         self.apply_pty_resize(cols, rows);
                     }
                 }
+                _ = sleep_until_opt(resync_retry_deadline), if resync_retry_deadline.is_some() => {
+                    self.resync_retry_at = None;
+                    let slots: Vec<ClientSlotKey> =
+                        std::mem::take(&mut self.resync_pending_slots)
+                            .into_iter()
+                            .collect();
+                    for slot in slots {
+                        self.try_flush_resync_for_slot(slot);
+                    }
+                }
                 _ = sleep_until_opt(sync_deadline), if sync_deadline.is_some() => {
                     self.vt.stop_sync();
                     self.flush_vt_query_responses();
@@ -676,6 +691,7 @@ impl SeatActor {
             rows: self.arb.rows,
             liveness: self.arb.facts.liveness,
             osc_7501_summary: self.scanner.osc_7501_summary(),
+            osc_7501_updated_at_ms: self.scanner.osc_7501_updated_at_ms(),
             draft_non_empty: self.arb.facts.draft_non_empty,
             labels: self.labels.clone(),
             attached_clients: self.clients.len(),
@@ -747,6 +763,10 @@ impl SeatActor {
             }
             SeatCommand::Detach { slot, reply } => {
                 self.clients.remove(&slot);
+                self.resync_pending_slots.remove(&slot);
+                if self.resync_pending_slots.is_empty() {
+                    self.resync_retry_at = None;
+                }
                 let existed = if let Some(size_ctrl) = self.arb.detach_slot(slot) {
                     self.broadcast_size_control(&size_ctrl);
                     self.broadcast_leader_changed(&size_ctrl);
@@ -765,10 +785,14 @@ impl SeatActor {
                     .collect();
                 for slot in slots {
                     self.clients.remove(&slot);
+                    self.resync_pending_slots.remove(&slot);
                     if let Some(size_ctrl) = self.arb.detach_slot(slot) {
                         self.broadcast_size_control(&size_ctrl);
                         self.broadcast_leader_changed(&size_ctrl);
                     }
+                }
+                if self.resync_pending_slots.is_empty() {
+                    self.resync_retry_at = None;
                 }
             }
             SeatCommand::ClaimSizeLeader { slot, reply } => {
@@ -817,46 +841,7 @@ impl SeatActor {
                 if let Ok(outcome) = self.arb.grant_credit_slot(slot, delta_bytes)
                     && outcome.needs_resync_snapshot
                 {
-                    let snap = self.vt.render_ansi_snapshot();
-                    let chunk_count = if snap.is_empty() {
-                        0
-                    } else {
-                        snap.len().div_ceil(MAX_FRAME_PAYLOAD)
-                    };
-                    let frames_needed = 1 + chunk_count;
-                    if let Some(tx) = self.clients.get(&slot) {
-                        // Reserve capacity for the entire RESYNC + snapshot batch BEFORE
-                        // committing `try_begin_resync_slot`, so a full or 1-slot-free outbox
-                        // can NEVER send a lone `RESYNC` without its snapshot.
-                        if let Ok(mut permits) = tx.try_reserve_many(frames_needed)
-                            && let Ok(true) = self.arb.try_begin_resync_slot(slot, snap.len())
-                        {
-                            let resync_payload = ResyncPayload {
-                                history_end_line: self.vt.history_end_line(),
-                                cols: self.arb.cols,
-                                rows: self.arb.rows,
-                                modes: vt_modes_to_wire(self.vt.modes()),
-                                generation: self.generation,
-                                snapshot_bytes: snap.len(),
-                            };
-                            if let Ok(resync_frame) =
-                                Frame::resync(slot.channel_id, &resync_payload)
-                                && let Some(permit) = permits.next()
-                            {
-                                permit.send(resync_frame);
-                            }
-                            if !snap.is_empty() {
-                                for chunk in snap.chunks(MAX_FRAME_PAYLOAD) {
-                                    if let Ok(data_frame) =
-                                        Frame::data_out(slot.channel_id, chunk.to_vec())
-                                        && let Some(permit) = permits.next()
-                                    {
-                                        permit.send(data_frame);
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    self.try_flush_resync_for_slot(slot);
                 }
             }
             SeatCommand::InjectWake {
@@ -952,6 +937,7 @@ impl SeatActor {
         self.flush_vt_query_responses();
 
         // 3. Fan-out raw PTY bytes to attached clients honoring per-slot credit & outbox capacity.
+        let mut retry_slots = Vec::new();
         for chunk in bytes.chunks(MAX_FRAME_PAYLOAD) {
             let deliveries = self.arb.enqueue_output_slots(chunk);
             for (slot, delivery) in deliveries {
@@ -959,22 +945,90 @@ impl SeatActor {
                     bytes: out_bytes, ..
                 } = delivery
                     && let Some(tx) = self.clients.get(&slot)
-                    && let Ok(frame) = Frame::data_out(slot.channel_id, out_bytes)
                 {
-                    if let Ok(permit) = tx.try_reserve() {
-                        permit.send(frame);
+                    let out_len = out_bytes.len();
+                    if let Ok(frame) = Frame::data_out(slot.channel_id, out_bytes) {
+                        if let Ok(permit) = tx.try_reserve() {
+                            permit.send(frame);
+                        } else {
+                            // Outbox is full: refund unsent bytes so credit is never leaked,
+                            // mark resync_required, and arm a non-blocking capacity waiter.
+                            self.arb.refund_and_mark_resync_required(slot, out_len);
+                            retry_slots.push(slot);
+                        }
                     } else {
-                        // Outbox is full: mark resync_required so this slow client never
-                        // silently misses live bytes without receiving an ordered RESYNC.
-                        self.arb.mark_slot_resync_required(slot);
+                        self.arb.refund_and_mark_resync_required(slot, out_len);
+                        retry_slots.push(slot);
                     }
                 }
             }
+        }
+        for slot in retry_slots {
+            self.try_flush_resync_for_slot(slot);
         }
 
         // 4. Broadcast facts updates when OSC telemetry changed.
         if scan.facts_changed {
             self.broadcast_facts();
+        }
+    }
+
+    /// Atomically reserve outbox permits for `RESYNC` + snapshot chunks and send them.
+    /// If the client's bounded outbox currently lacks capacity, spawns a non-blocking waiter
+    /// that notifies `SeatActor` as soon as capacity frees up (without requiring extra `CREDIT`).
+    fn try_flush_resync_for_slot(&mut self, slot: ClientSlotKey) {
+        if !self.arb.needs_resync_slot(slot) {
+            return;
+        }
+        let Some(tx) = self.clients.get(&slot).cloned() else {
+            return;
+        };
+        let snap = self.vt.render_ansi_snapshot();
+        let chunk_count = if snap.is_empty() {
+            0
+        } else {
+            snap.len().div_ceil(MAX_FRAME_PAYLOAD)
+        };
+        let frames_needed = 1 + chunk_count;
+        match tx.try_reserve_many(frames_needed) {
+            Ok(mut permits) => {
+                if let Ok(true) = self.arb.try_begin_resync_slot(slot, snap.len()) {
+                    let resync_payload = ResyncPayload {
+                        history_end_line: self.vt.history_end_line(),
+                        cols: self.arb.cols,
+                        rows: self.arb.rows,
+                        modes: vt_modes_to_wire(self.vt.modes()),
+                        generation: self.generation,
+                        snapshot_bytes: snap.len(),
+                    };
+                    if let Ok(resync_frame) = Frame::resync(slot.channel_id, &resync_payload)
+                        && let Some(permit) = permits.next()
+                    {
+                        permit.send(resync_frame);
+                    }
+                    if !snap.is_empty() {
+                        for chunk in snap.chunks(MAX_FRAME_PAYLOAD) {
+                            if let Ok(data_frame) = Frame::data_out(slot.channel_id, chunk.to_vec())
+                                && let Some(permit) = permits.next()
+                            {
+                                permit.send(data_frame);
+                            }
+                        }
+                    }
+                }
+            }
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                // Re-try shortly without holding partial permits on the shared connection
+                // outbox (so other channels on the same connection are never starved) and
+                // without requiring an extra `CREDIT` frame once the outbox drains.
+                self.resync_pending_slots.insert(slot);
+                if self.resync_retry_at.is_none() {
+                    self.resync_retry_at = Some(Instant::now() + Duration::from_millis(10));
+                }
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => {
+                self.resync_pending_slots.remove(&slot);
+            }
         }
     }
 

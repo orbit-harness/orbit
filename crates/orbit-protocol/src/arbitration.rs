@@ -519,6 +519,23 @@ impl SessionArbitrator {
         }
     }
 
+    /// Refund credit for an unsent live `DATA_OUT` chunk whose outbox was full and mark the slot
+    /// `resync_required = true` so capacity-driven retry can deliver an ordered `RESYNC` snapshot.
+    pub fn refund_and_mark_resync_required(&mut self, slot: ClientSlotKey, unsent_bytes: usize) {
+        if let Some(client) = self.clients.get_mut(&slot) {
+            let refund = u32::try_from(unsent_bytes).unwrap_or(u32::MAX);
+            client.credit_bytes = client.credit_bytes.saturating_add(refund);
+            client.resync_required = true;
+        }
+    }
+
+    /// Returns true if the slot currently needs a `RESYNC` snapshot and has positive credit.
+    pub fn needs_resync_slot(&self, slot: ClientSlotKey) -> bool {
+        self.clients
+            .get(&slot)
+            .is_some_and(|c| c.resync_required && c.credit_bytes > 0)
+    }
+
     /// Single-connection compatibility wrapper that immediately clears `resync_required` when
     /// positive credit arrives (for legacy callers that do not use [`Self::try_begin_resync_slot`]).
     pub fn grant_credit(

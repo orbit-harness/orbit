@@ -1389,8 +1389,6 @@ async fn termd_bind_rollback_fail_closed_and_watchdog_termd_osc_status() {
         }
         tokio::time::sleep(Duration::from_millis(40)).await;
     }
-    runtime.shutdown().await;
-    server.shutdown().await;
 
     assert!(
         saw_termd_idle,
@@ -1400,4 +1398,30 @@ async fn termd_bind_rollback_fail_closed_and_watchdog_termd_osc_status() {
         delivered,
         "Termd:Idle transition must allow wake delivery without hooks"
     );
+
+    // Verify unchanged cached OSC 7501 Idle across subsequent watchdog polls does NOT
+    // refresh `updated_at_ms` (preventing false early retry backoff bypass).
+    let idle_ts_before =
+        orbit_core::v5::seat_status::read_seat_status(&root, "task_osc_wd", "executor")
+            .unwrap()
+            .expect("termd idle status")
+            .updated_at_ms;
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    let _ = runtime.run_tick_nonblocking(&cfg).await.unwrap();
+    let _ = runtime.drain_active_lanes().await;
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    let _ = runtime.run_tick_nonblocking(&cfg).await.unwrap();
+    let _ = runtime.drain_active_lanes().await;
+    let idle_ts_after =
+        orbit_core::v5::seat_status::read_seat_status(&root, "task_osc_wd", "executor")
+            .unwrap()
+            .expect("termd idle status after extra polls")
+            .updated_at_ms;
+    assert_eq!(
+        idle_ts_after, idle_ts_before,
+        "unchanged cached OSC Idle across polls must NOT refresh updated_at_ms"
+    );
+
+    runtime.shutdown().await;
+    server.shutdown().await;
 }
