@@ -295,9 +295,17 @@ pub(crate) fn run_bind_command(
     let root = root.to_path_buf();
 
     let parsed_transport = TransportKind::parse_str(&transport)?;
-    if (latest || new_session) && parsed_transport != TransportKind::Acp {
+    if latest && parsed_transport != TransportKind::Acp {
+        return Err(OrbitError::invalid("--latest requires --transport acp"));
+    }
+    if new_session
+        && !matches!(
+            parsed_transport,
+            TransportKind::Acp | TransportKind::NativeTermd
+        )
+    {
         return Err(OrbitError::invalid(
-            "--latest and --new-session require --transport acp",
+            "--new-session requires --transport acp or --transport native_termd",
         ));
     }
     let ro = JsonlDirStorage::open(&root, OpenMode::ReadOnly)?;
@@ -308,9 +316,100 @@ pub(crate) fn run_bind_command(
     let bind_cwd = resolve_bind_cwd(&root, &task, cwd.as_deref())?;
     #[cfg(feature = "daemon")]
     let bind_transport_cfg = orbitd::TransportConfig::for_root(Some(&root));
+    let mut resolved_termd_generation: Option<u64> = None;
     let (resolved_handle, resolved_pid, detected_terminal_cwd) = if parsed_transport
-        == TransportKind::TmuxPane
+        == TransportKind::NativeTermd
     {
+        if new_session {
+            let harness_raw = harness
+                .as_deref()
+                .map(str::trim)
+                .filter(|h| !h.is_empty())
+                .ok_or_else(|| {
+                    OrbitError::invalid(
+                        "--new-session with --transport native_termd requires --harness <h>",
+                    )
+                })?;
+            let argv = orbit_core::v5::acp_catalog::resolve_interactive_command(harness_raw)
+                .ok_or_else(|| {
+                    OrbitError::invalid(format!(
+                        "harness '{harness_raw}' has no interactive_cmd configured in harnesses.json"
+                    ))
+                })?;
+            #[cfg(feature = "termd")]
+            {
+                let (cols, rows) = orbit_core::settings::resolve_termd_default_size(Some(&root));
+                let seat_key = match slot.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    Some(sl) => format!("{role}:{sl}"),
+                    None => role.clone(),
+                };
+                let mut labels = std::collections::BTreeMap::new();
+                labels.insert("orbit_task_id".to_string(), task.clone());
+                labels.insert("orbit_seat_key".to_string(), seat_key);
+                labels.insert("orbit_session_id".to_string(), session.clone());
+                labels.insert("harness".to_string(), harness_raw.to_string());
+                let created = crate::commands::termd::create_native_termd_session(
+                    &root,
+                    &bind_cwd,
+                    argv,
+                    cols,
+                    rows,
+                    labels,
+                    acp_timeout,
+                )?;
+                resolved_termd_generation = Some(created.generation);
+                (
+                    Some(format!("termd://{}", created.term_id)),
+                    created.child_pid.or(pid),
+                    Some(bind_cwd.display().to_string()),
+                )
+            }
+            #[cfg(not(feature = "termd"))]
+            {
+                let _ = argv;
+                return Err(OrbitError::invalid(
+                    "orbit-cli was compiled without the `termd` feature; rebuild with `--features termd`",
+                ));
+            }
+        } else {
+            let raw_handle = handle
+                .map(|h| h.trim().to_string())
+                .filter(|h| !h.is_empty())
+                .or_else(|| {
+                    std::env::var("ORBIT_TERMD_TERM_ID")
+                        .ok()
+                        .map(|v| v.trim().to_string())
+                        .filter(|v| !v.is_empty())
+                });
+            let eff_handle = raw_handle.map(|h| {
+                if h.starts_with("termd://") || h.starts_with("remote:") {
+                    h
+                } else {
+                    format!("termd://{h}")
+                }
+            });
+            #[cfg_attr(not(feature = "termd"), allow(unused_mut))]
+            let mut eff_pid = pid;
+            let detected_cwd: Option<String> = None;
+            #[cfg(feature = "termd")]
+            if let Some(ref h) = eff_handle
+                && let Some(tid) = h.strip_prefix("termd://")
+                && let Ok(Some(summary)) =
+                    crate::commands::termd::get_native_termd_session(&root, tid, lock_timeout)
+            {
+                resolved_termd_generation = Some(summary.generation);
+                if eff_pid.is_none() {
+                    eff_pid = summary.child_pid;
+                }
+            }
+            if resolved_termd_generation.is_none() {
+                resolved_termd_generation = std::env::var("ORBIT_TERMD_GENERATION")
+                    .ok()
+                    .and_then(|v| v.trim().parse::<u64>().ok());
+            }
+            (eff_handle, eff_pid, detected_cwd)
+        }
+    } else if parsed_transport == TransportKind::TmuxPane {
         let eff_handle = handle
             .map(|h| h.trim().to_string())
             .filter(|h| !h.is_empty())
@@ -434,7 +533,9 @@ pub(crate) fn run_bind_command(
     } else {
         (handle, pid, None)
     };
-    let (resolved_acp_session, effective_cwd) = if latest || new_session {
+    let (resolved_acp_session, effective_cwd) = if (latest || new_session)
+        && parsed_transport == TransportKind::Acp
+    {
         resolve_bind_acp_session(
             &root,
             &bind_cwd,
@@ -512,7 +613,7 @@ pub(crate) fn run_bind_command(
     } else {
         harness
     };
-    let record = orbit_actions::bind_seat(
+    let record = orbit_actions::bind_seat_with_generation(
         &root,
         BindRoleRequest {
             task_id: task,
@@ -535,6 +636,7 @@ pub(crate) fn run_bind_command(
             liveness_override: None,
         }
         .with_slot(slot.as_deref())?,
+        resolved_termd_generation,
         lock_timeout,
     )?;
     if matches!(

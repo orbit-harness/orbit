@@ -346,7 +346,7 @@ pub(crate) enum Commands {
         /// ACP only: probe `session/list` for task workspace cwd and bind most recent session
         #[arg(long, conflicts_with_all = ["acp_session", "new_session"])]
         latest: bool,
-        /// ACP only: create a fresh session via `initialize` + `session/new` and bind it
+        /// Create a fresh session (`acp`: `initialize` + `session/new`; `native_termd`: spawn interactive harness in `termd`) and bind it
         #[arg(long, conflicts_with_all = ["acp_session", "latest"])]
         new_session: bool,
         /// Working directory for this seat (e.g. a linked Git worktree path for Executor ACP sessions)
@@ -518,6 +518,12 @@ pub(crate) enum Commands {
     Daemon {
         #[command(subcommand)]
         action: DaemonCommands,
+    },
+    /// Native headless terminal server (`orbit-termd`: PTY/VT runtime for interactive agent seats)
+    #[command(display_order = 12)]
+    Termd {
+        #[command(subcommand)]
+        action: TermdCommands,
     },
     /// Run a wrapped persistent session (binds seat in `.orbit/sessions.json`, runs child, auto-unbinds on exit)
     #[command(display_order = 27)]
@@ -1206,6 +1212,40 @@ impl Cli {
     pub(crate) fn lock_timeout(&self) -> f64 {
         self.timeout.unwrap_or(2.0)
     }
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum TermdCommands {
+    /// Serve the native `orbit-termd` PTY/VT server on the configured Unix socket or Named Pipe
+    Serve {
+        /// Override Unix socket path or Windows Named Pipe (`ORBIT_TERMD_SOCKET` / default if omitted)
+        #[arg(long)]
+        socket: Option<String>,
+        /// Optional idle self-exit timeout in seconds when zero sessions and zero clients remain
+        #[arg(long)]
+        idle_exit_secs: Option<u64>,
+    },
+    /// Probe whether `orbit-termd` is reachable and report active session counts
+    Status {
+        #[arg(long)]
+        socket: Option<String>,
+        #[arg(long, value_enum)]
+        format: Option<OutputFormat>,
+    },
+    /// List live and recently exited sessions managed by `orbit-termd`
+    Ls {
+        #[arg(long)]
+        socket: Option<String>,
+        #[arg(long, value_enum)]
+        format: Option<OutputFormat>,
+    },
+    /// Explicitly stop the running `orbit-termd` server (terminates its hosted PTY sessions)
+    Stop {
+        #[arg(long)]
+        socket: Option<String>,
+        #[arg(long, value_enum)]
+        format: Option<OutputFormat>,
+    },
 }
 
 #[derive(Debug, Subcommand)]

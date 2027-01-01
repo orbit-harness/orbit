@@ -5,6 +5,7 @@ members = [
     "crates/orbit-actions",
     "crates/orbit-protocol",
     "crates/orbit-vt",
+    "crates/orbit-termd",
     "crates/orbit-cli",
     "crates/orbit-tui",
     "crates/orbitd",

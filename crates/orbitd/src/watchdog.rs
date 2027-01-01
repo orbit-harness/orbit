@@ -47,7 +47,9 @@ fn current(root: &Path, seat: &SessionRecord) -> Option<Status> {
         .filter(|s| s.session_id == seat.session_id)
 }
 fn authoritative(s: &Status) -> bool {
-    matches!(s.source, Source::Hook | Source::Acp)
+    // `Source::Termd` is strictly reserved for structured OSC 7501 telemetry from `orbit-termd`
+    // (heuristic screen probes remain `Source::Probe`).
+    matches!(s.source, Source::Hook | Source::Acp | Source::Termd)
 }
 
 pub(crate) fn readiness(ctx: &WakeContext) -> Option<ReadinessReport> {
@@ -269,6 +271,21 @@ async fn recover_reopened_pid(seat: &SessionRecord, config: &TransportConfig) ->
     let handle = seat.handle.as_deref()?;
     let harness = seat.harness.as_deref();
     let pid = match seat.transport {
+        TransportKind::NativeTermd => {
+            let summary = transport::native_termd::query_session_summary(handle, config)
+                .await
+                .ok()
+                .flatten()?;
+            if summary.liveness != orbit_protocol::TermLiveness::Live {
+                return None;
+            }
+            if let Some(expected_gen) = seat.termd_generation
+                && expected_gen != summary.generation
+            {
+                return None;
+            }
+            summary.child_pid?
+        }
         TransportKind::RexBlock => transport::rex::live_agent_pid(handle, harness, config).await?,
         TransportKind::HerdrPane => {
             transport::herdr::live_agent_pid(handle, harness, config).await?
@@ -300,6 +317,32 @@ async fn crash_reason(
             .await
             .is_none()
             .then(|| "agent process exited".into());
+    }
+    if seat.transport == TransportKind::NativeTermd
+        && let Some(handle) = seat.handle.as_deref()
+    {
+        match transport::native_termd::query_session_summary(handle, config).await {
+            Ok(Some(summary)) => {
+                if summary.liveness == orbit_protocol::TermLiveness::Exited {
+                    return Some("native_termd session exited".into());
+                }
+                if let Some(expected_gen) = seat.termd_generation
+                    && expected_gen != summary.generation
+                {
+                    return Some(format!(
+                        "native_termd generation mismatch (seat={expected_gen}, live={})",
+                        summary.generation
+                    ));
+                }
+            }
+            Ok(None) => {
+                return Some("native_termd session not found".into());
+            }
+            Err(_) => {
+                // `termd` unreachable right now; avoid false Crashed until live transport check.
+            }
+        }
+        return None;
     }
     if !transport::is_known_agent_harness(seat.harness.as_deref()) {
         return None;

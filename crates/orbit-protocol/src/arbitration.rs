@@ -488,6 +488,29 @@ impl SessionArbitrator {
         Ok(true)
     }
 
+    /// Consume `bytes` from a single client slot's credit (e.g., initial attach snapshot);
+    /// if credit is insufficient, leaves credit untouched, marks `resync_required = true`,
+    /// and returns `Ok(false)` without emitting partial ANSI data.
+    pub fn consume_slot_credit_or_mark_resync(
+        &mut self,
+        slot: ClientSlotKey,
+        bytes: usize,
+    ) -> Result<bool, ProtocolError> {
+        let client = self.clients.get_mut(&slot).ok_or_else(|| {
+            ProtocolError::InvalidPayload(format!(
+                "unknown channel ({}, {})",
+                slot.conn_id, slot.channel_id
+            ))
+        })?;
+        let needed = u32::try_from(bytes).unwrap_or(u32::MAX);
+        if client.credit_bytes < needed {
+            client.resync_required = true;
+            return Ok(false);
+        }
+        client.credit_bytes -= needed;
+        Ok(true)
+    }
+
     /// Single-connection compatibility wrapper that immediately clears `resync_required` when
     /// positive credit arrives (for legacy callers that do not use [`Self::try_begin_resync_slot`]).
     pub fn grant_credit(
