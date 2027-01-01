@@ -17,8 +17,9 @@ from typing import Any
 ALLOWED_NORMAL_ORBIT_DEPS: dict[str, set[str]] = {
     "orbit-core": set(),
     "orbit-protocol": set(),
+    "orbit-vt": set(),
     "orbit-actions": {"orbit-core"},
-    "orbit-tui": {"orbit-core", "orbit-actions", "orbit-protocol"},
+    "orbit-tui": {"orbit-core", "orbit-actions", "orbit-protocol", "orbit-vt"},
     "orbitd": {"orbit-core", "orbit-protocol"},
     "orbit-cli": {
         "orbit-core",
@@ -26,14 +27,16 @@ ALLOWED_NORMAL_ORBIT_DEPS: dict[str, set[str]] = {
         "orbit-tui",
         "orbitd",
         "orbit-protocol",
+        "orbit-termd",
     },
-    "orbit-termd": {"orbit-protocol"},
+    "orbit-termd": {"orbit-protocol", "orbit-vt"},
 }
 
 # Crates that must also enforce strict isolation even in `[dev-dependencies]`.
 STRICT_ALL_KINDS_ORBIT_DEPS: dict[str, set[str]] = {
     "orbit-protocol": set(),
-    "orbit-termd": {"orbit-protocol"},
+    "orbit-vt": set(),
+    "orbit-termd": {"orbit-protocol", "orbit-vt"},
 }
 
 # Removed workspace crates / vendored C dependencies that must never reappear
@@ -42,7 +45,7 @@ FORBIDDEN_WORKSPACE_DEPS: set[str] = {"orbit-index", "rusqlite"}
 
 # Explicit allowed `[dev-dependencies]` edges beyond normal deps.
 ALLOWED_DEV_ORBIT_DEPS: dict[str, set[str]] = {
-    "orbitd": {"orbit-core", "orbit-protocol", "orbit-actions"},
+    "orbitd": {"orbit-core", "orbit-protocol", "orbit-actions", "orbit-vt"},
 }
 
 

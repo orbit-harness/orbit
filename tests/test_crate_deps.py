@@ -16,6 +16,7 @@ def _synthetic_metadata() -> dict:
         "workspace_members": [
             "orbit-core",
             "orbit-protocol",
+            "orbit-vt",
             "orbit-actions",
             "orbit-tui",
             "orbitd",
@@ -25,6 +26,7 @@ def _synthetic_metadata() -> dict:
         "packages": [
             {"id": "orbit-core", "name": "orbit-core", "dependencies": []},
             {"id": "orbit-protocol", "name": "orbit-protocol", "dependencies": []},
+            {"id": "orbit-vt", "name": "orbit-vt", "dependencies": []},
             {
                 "id": "orbit-actions",
                 "name": "orbit-actions",
@@ -36,6 +38,7 @@ def _synthetic_metadata() -> dict:
                 "dependencies": [
                     {"name": "orbit-core", "kind": None},
                     {"name": "orbit-actions", "kind": None},
+                    {"name": "orbit-vt", "kind": None},
                 ],
             },
             {
@@ -45,6 +48,7 @@ def _synthetic_metadata() -> dict:
                     {"name": "orbit-core", "kind": None},
                     {"name": "orbit-actions", "kind": "dev"},
                     {"name": "orbit-protocol", "kind": "dev"},
+                    {"name": "orbit-vt", "kind": "dev"},
                 ],
             },
             {
@@ -55,12 +59,16 @@ def _synthetic_metadata() -> dict:
                     {"name": "orbit-actions", "kind": None},
                     {"name": "orbit-tui", "kind": None},
                     {"name": "orbitd", "kind": None},
+                    {"name": "orbit-termd", "kind": None},
                 ],
             },
             {
                 "id": "orbit-termd",
                 "name": "orbit-termd",
-                "dependencies": [{"name": "orbit-protocol", "kind": None}],
+                "dependencies": [
+                    {"name": "orbit-protocol", "kind": None},
+                    {"name": "orbit-vt", "kind": None},
+                ],
             },
         ],
     }
@@ -72,10 +80,11 @@ class CrateDependencyGuardTest(unittest.TestCase):
         errors = CHECK_CRATE_DEPS.check_metadata(metadata)
         self.assertEqual(errors, [], f"unexpected workspace dependency violations: {errors}")
 
-        # Explicitly verify orbit-protocol has zero Orbit dependencies.
-        proto = next(p for p in metadata["packages"] if p["name"] == "orbit-protocol")
-        orbit_deps = [d["name"] for d in proto["dependencies"] if d["name"].startswith("orbit")]
-        self.assertEqual(orbit_deps, [])
+        # Explicitly verify orbit-protocol and orbit-vt have zero Orbit dependencies.
+        for isolated in ("orbit-protocol", "orbit-vt"):
+            pkg = next(p for p in metadata["packages"] if p["name"] == isolated)
+            orbit_deps = [d["name"] for d in pkg["dependencies"] if d["name"].startswith("orbit")]
+            self.assertEqual(orbit_deps, [], f"{isolated} must have zero Orbit deps")
 
     def test_rejects_forbidden_edges(self) -> None:
         base = _synthetic_metadata()
@@ -84,10 +93,14 @@ class CrateDependencyGuardTest(unittest.TestCase):
         cases = [
             ("orbit-protocol", {"name": "orbit-core", "kind": None}),
             ("orbit-protocol", {"name": "orbit-core", "kind": "dev"}),
+            ("orbit-protocol", {"name": "orbit-vt", "kind": None}),
+            ("orbit-vt", {"name": "orbit-core", "kind": None}),
+            ("orbit-vt", {"name": "orbit-protocol", "kind": "dev"}),
             ("orbit-tui", {"name": "orbitd", "kind": None}),
             ("orbit-core", {"name": "orbit-actions", "kind": None}),
             ("orbit-actions", {"name": "orbitd", "kind": None}),
             ("orbitd", {"name": "orbit-actions", "kind": None}),
+            ("orbitd", {"name": "orbit-vt", "kind": None}),
             ("orbit-termd", {"name": "orbit-core", "kind": None}),
             ("orbit-termd", {"name": "orbitd", "kind": "dev"}),
         ]

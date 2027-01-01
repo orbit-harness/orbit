@@ -1,0 +1,16 @@
+[package]
+name = "orbit-vt"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Standalone zero-Orbit-dependency terminal emulator abstraction (VtEngine) backed by alacritty_terminal"
+
+[dependencies]
+alacritty_terminal.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+portable-pty.workspace = true
+serde_json.workspace = true
