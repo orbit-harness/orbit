@@ -233,19 +233,40 @@ fn select<'a>(
         if exited && !allow_exited {
             continue;
         }
+        // A hook from a known terminal pane must never hijack a seat bound to a different pane.
+        let handle_conflicts = !handles.is_empty()
+            && s.handle
+                .as_deref()
+                .map(str::trim)
+                .filter(|h| !h.is_empty())
+                .is_some_and(|h| !handles.iter().any(|cand| cand == h));
+        if handle_conflicts {
+            continue;
+        }
+        let known_agent = known
+            .get(&(s.task_id.clone(), s.seat_key(), s.session_id.clone()))
+            .map(String::as_str);
+        let agent_conflicts = agent.is_some()
+            && (s
+                .acp_session_id
+                .as_deref()
+                .is_some_and(|id| Some(id) != agent)
+                || known_agent.is_some_and(|id| Some(id) != agent));
+        let pid_conflicts = pid.is_some()
+            && s.pid.is_some()
+            && s.pid != pid
+            && evaluate_pid_liveness(s.pid, s.host.as_deref()) == LivenessState::Live
+            && !should_preserve_pane_pid(s.pid, pid, s.host.as_deref());
         let rank: u8 = if s.handle.as_ref().is_some_and(|h| handles.contains(h)) {
             4
-        } else if agent.is_some()
-            && (s.acp_session_id.as_deref() == agent
-                || known
-                    .get(&(s.task_id.clone(), s.seat_key(), s.session_id.clone()))
-                    .map(String::as_str)
-                    == agent)
+        } else if agent.is_some() && (s.acp_session_id.as_deref() == agent || known_agent == agent)
         {
             3
         } else if !exited && pid.is_some() && s.pid == pid {
             2
         } else if !exited
+            && !agent_conflicts
+            && !pid_conflicts
             && harness_matches
             && s.liveness == LivenessState::Live
             && cwd.is_some()
@@ -734,6 +755,73 @@ mod tests {
             vec!["%9", "rex://block:live", "block:live"]
         );
         assert_eq!(db.get_task("hooks").unwrap().board_revision, revision);
+        // Unbound foreign pane in the exact same cwd must never hijack a bound pane via Rank-1 cwd.
+        let mut foreign = self::args("antigravity");
+        foreign.cwd = Some(root.clone());
+        let bound_seat = orbit_core::v5::sessions::bind_role(
+            &root,
+            orbit_core::v5::sessions::BindRoleRequest {
+                task_id: "hooks".into(),
+                role: "planner".into(),
+                session_id: "planner/agy-bound".into(),
+                harness: Some("antigravity".into()),
+                transport: orbit_core::v5::sessions::TransportKind::RexBlock,
+                handle: Some("rex://block:bound-pane".into()),
+                acp_session_id: None,
+                cwd: Some(root.to_string_lossy().into_owned()),
+                model: None,
+                thinking: None,
+                host: None,
+                pid: Some(std::process::id()),
+                replace: true,
+                liveness_override: None,
+            },
+            2.0,
+        )
+        .unwrap();
+        let bound_handle = handles(Some("rex://block:bound-pane"), |_| None);
+        report(
+            Some(&root),
+            &foreign,
+            &json!({"hookEventName":"Stop","conversationId":"conv-bound"}),
+            &bound_handle,
+        )
+        .unwrap();
+        let planner_idle = read_seat_status(&root, "hooks", "planner")
+            .unwrap()
+            .unwrap();
+        assert_eq!(planner_idle.state, SeatRuntimeState::Idle);
+        let foreign_handle = handles(Some("rex://block:unbound-pane"), |_| None);
+        report(
+            Some(&root),
+            &foreign,
+            &json!({"hookEventName":"PreInvocation","conversationId":"conv-unbound"}),
+            &foreign_handle,
+        )
+        .unwrap();
+        assert_eq!(
+            read_seat_status(&root, "hooks", "planner")
+                .unwrap()
+                .unwrap(),
+            planner_idle,
+            "unbound foreign pane sharing cwd must not hijack bound seat into working"
+        );
+        // Even without a pane handle, a conflicting conversationId must not hijack via Rank-1 cwd.
+        report(
+            Some(&root),
+            &foreign,
+            &json!({"hookEventName":"PreInvocation","conversationId":"conv-unbound"}),
+            &[],
+        )
+        .unwrap();
+        assert_eq!(
+            read_seat_status(&root, "hooks", "planner")
+                .unwrap()
+                .unwrap(),
+            planner_idle,
+            "conflicting agent_session_id must not hijack bound seat via cwd fallback"
+        );
+        let _ = bound_seat;
         std::fs::remove_dir_all(root).unwrap();
     }
 

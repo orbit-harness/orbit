@@ -65,6 +65,7 @@ function drainReportQueue(): void {
       } catch {
         // ignore
       }
+      finish();
     }, REPORT_TIMEOUT_MS);
     timer.unref?.();
     child.once("error", finish);
