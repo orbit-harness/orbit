@@ -451,8 +451,34 @@ impl AppState {
         Some((body.width.clamp(20, 500), body.height.clamp(6, 200)))
     }
 
+    /// Whether `term_id` has an active acknowledged channel ready to accept `DATA_IN` / `RESIZE`.
+    pub fn is_native_term_ready(&self, term_id: &str) -> bool {
+        self.term_mirrors
+            .get(term_id)
+            .is_some_and(|m| m.channel_id.is_some())
+    }
+
+    /// Earliest pending DEC 2026 synchronized-output expiration deadline across all mirrors.
+    pub fn next_terminal_sync_deadline(&self) -> Option<std::time::Instant> {
+        self.term_mirrors
+            .values()
+            .filter_map(crate::terminal_view::TerminalMirror::sync_deadline)
+            .min()
+    }
+
+    /// Flush any mirror whose DEC 2026 `sync_deadline` has expired (`BSU` without `ESU`).
+    pub fn poll_terminal_sync_timeouts(&mut self, now: std::time::Instant) -> bool {
+        let mut flushed = false;
+        for mirror in self.term_mirrors.values_mut() {
+            if mirror.poll_sync_timeout(now) {
+                flushed = true;
+            }
+        }
+        flushed
+    }
+
     /// Synchronize `attached_term_id` with the currently selected native seat, emitting
-    /// `TermdDetach` / `TermdAttach` / initial `TermdResize` actions as needed.
+    /// `TermdDetach` / `TermdAttach` actions (`TermdResize` is deferred until `Attached` ACK).
     pub fn sync_native_term_attachment(&mut self) -> Vec<AppAction> {
         let desired = self.selected_native_term_id();
         if desired == self.attached_term_id {
@@ -461,6 +487,10 @@ impl AppState {
         let mut actions = Vec::new();
         self.term_input.exit_to_navigation();
         if let Some(old) = self.attached_term_id.take() {
+            if let Some(m) = self.term_mirrors.get_mut(&old) {
+                m.channel_id = None;
+                m.last_sent_resize = None;
+            }
             actions.push(AppAction::TermdDetach { term_id: old });
         }
         if let Some(new_id) = desired {
@@ -471,19 +501,13 @@ impl AppState {
                 .term_mirrors
                 .entry(new_id.clone())
                 .or_insert_with(|| crate::terminal_view::TerminalMirror::new(&new_id, cols, rows));
+            mirror.channel_id = None;
+            mirror.last_sent_resize = None;
             let eligible = !self.readonly && !self.inline;
             actions.push(AppAction::TermdAttach {
                 term_id: new_id.clone(),
                 size_leader_eligible: eligible,
             });
-            if eligible && mirror.last_sent_resize != Some((cols, rows)) {
-                mirror.last_sent_resize = Some((cols, rows));
-                actions.push(AppAction::TermdResize {
-                    term_id: new_id.clone(),
-                    cols,
-                    rows,
-                });
-            }
             self.attached_term_id = Some(new_id);
         }
         actions
@@ -593,6 +617,11 @@ impl AppState {
             }
             TermdClientEvent::Disconnected { .. } => {
                 self.termd_connected = false;
+                for m in self.term_mirrors.values_mut() {
+                    m.channel_id = None;
+                    m.last_sent_resize = None;
+                }
+                self.term_input.exit_to_navigation();
                 Vec::new()
             }
             TermdClientEvent::Attached {
@@ -620,32 +649,55 @@ impl AppState {
                     facts,
                     size_control,
                 );
-                let prev_resize = mirror.last_sent_resize;
                 let mut actions = Vec::new();
                 if !self.readonly
                     && !self.inline
                     && self.attached_term_id.as_deref() == Some(term_id.as_str())
                     && let Some((cols, rows)) = self.native_terminal_viewport_dims()
-                    && prev_resize != Some((cols, rows))
                 {
                     if let Some(m) = self.term_mirrors.get_mut(&term_id) {
                         m.last_sent_resize = Some((cols, rows));
                     }
                     actions.push(AppAction::TermdResize {
-                        term_id,
+                        term_id: term_id.clone(),
                         cols,
                         rows,
                     });
                 }
+                if self.pending_auto_passthrough.as_deref() == Some(term_id.as_str()) {
+                    self.pending_auto_passthrough = None;
+                    if !self.inline
+                        && !self.readonly
+                        && self.attached_term_id.as_deref() == Some(term_id.as_str())
+                        && matches!(
+                            self.term_input
+                                .enter_passthrough(self.inline, self.readonly),
+                            crate::input_router::KeyRouteDecision::ModeChanged(_)
+                        )
+                    {
+                        actions.push(AppAction::TermdFocus {
+                            term_id,
+                            focused: true,
+                        });
+                    }
+                }
                 actions
             }
             TermdClientEvent::DataOut { term_id, bytes } => {
+                let len = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
                 let mirror = self
                     .term_mirrors
                     .entry(term_id.clone())
                     .or_insert_with(|| crate::terminal_view::TerminalMirror::new_default(&term_id));
                 mirror.apply_data_out(&bytes);
-                Vec::new()
+                if len > 0 {
+                    vec![AppAction::TermdAckBytes {
+                        term_id,
+                        bytes: len,
+                    }]
+                } else {
+                    Vec::new()
+                }
             }
             TermdClientEvent::Resync { term_id, payload } => {
                 let mirror = self.term_mirrors.entry(term_id.clone()).or_insert_with(|| {
@@ -675,7 +727,7 @@ impl AppState {
                 let mirror = self.term_mirrors.entry(term_id.clone()).or_insert_with(|| {
                     crate::terminal_view::TerminalMirror::new(&term_id, payload.cols, payload.rows)
                 });
-                mirror.size_control = Some(payload);
+                mirror.apply_size_control(payload);
                 Vec::new()
             }
             TermdClientEvent::SessionExited {
@@ -700,6 +752,10 @@ impl AppState {
                 Vec::new()
             }
             TermdClientEvent::ChannelClosed { term_id, reason } => {
+                if let Some(mirror) = self.term_mirrors.get_mut(&term_id) {
+                    mirror.channel_id = None;
+                    mirror.last_sent_resize = None;
+                }
                 if self.attached_term_id.as_deref() == Some(term_id.as_str()) {
                     self.term_input.exit_to_navigation();
                     if !reason.is_empty() && reason != "detached" {

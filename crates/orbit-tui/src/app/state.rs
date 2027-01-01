@@ -240,6 +240,10 @@ pub enum AppAction {
         start_abs_line: u64,
         rows: u16,
     },
+    TermdAckBytes {
+        term_id: String,
+        bytes: u32,
+    },
     StartDaemon,
     StopDaemon,
     CopyOsc52(String),

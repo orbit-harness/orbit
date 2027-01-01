@@ -151,6 +151,7 @@ impl TerminalMirror {
             .resize(size_control.cols.max(20), size_control.rows.max(6));
         let vt_modes = wire_modes_to_vt(modes);
         self.vt.sync_modes(vt_modes);
+        let _ = self.vt.take_responses();
         self.modes = vt_modes;
         self.base_abs_line = history_end_line;
         self.facts = facts.clone();
@@ -160,6 +161,7 @@ impl TerminalMirror {
             self.exited = None;
         }
         self.size_control = Some(size_control);
+        self.last_sent_resize = None;
         self.scroll_offset = 0;
         self.new_lines_while_scrolled = 0;
     }
@@ -173,13 +175,28 @@ impl TerminalMirror {
         self.vt.resize(payload.cols.max(20), payload.rows.max(6));
         let vt_modes = wire_modes_to_vt(payload.modes);
         self.vt.sync_modes(vt_modes);
+        let _ = self.vt.take_responses();
         self.modes = vt_modes;
         self.base_abs_line = payload.history_end_line;
+    }
+
+    /// Resize the local VT mirror to match confirmed server `SizeControl` dimensions.
+    pub fn apply_size_control(&mut self, payload: SizeControlPayload) {
+        let cols = payload.cols.max(20);
+        let rows = payload.rows.max(6);
+        let (cur_cols, cur_rows) = self.vt.size();
+        if cur_cols != cols || cur_rows != rows {
+            self.vt.resize(cols, rows);
+        }
+        self.size_control = Some(payload);
     }
 
     pub fn apply_data_out(&mut self, bytes: &[u8]) {
         let prev_hist = self.vt.history_end_line();
         self.vt.feed_bytes(bytes);
+        // The client mirror is strictly a viewer (orbit-termd answers terminal queries
+        // server-side); drain and discard local VT responses so query bursts never accumulate.
+        let _ = self.vt.take_responses();
         self.modes = self.vt.modes();
         let next_hist = self.vt.history_end_line();
         let delta = next_hist.saturating_sub(prev_hist) as usize;
@@ -190,6 +207,32 @@ impl TerminalMirror {
                 .min(self.max_scroll_offset());
             self.new_lines_while_scrolled = self.new_lines_while_scrolled.saturating_add(delta);
         }
+    }
+
+    pub fn sync_deadline(&self) -> Option<std::time::Instant> {
+        self.vt.sync_deadline()
+    }
+
+    /// Flush an expired DEC 2026 synchronized-output buffer (`BSU` without matching `ESU`)
+    /// so the local mirror never stays frozen when `termd` locally expires sync.
+    pub fn poll_sync_timeout(&mut self, now: std::time::Instant) -> bool {
+        if self.vt.sync_deadline().is_some_and(|d| now >= d) {
+            let prev_hist = self.vt.history_end_line();
+            self.vt.stop_sync();
+            let _ = self.vt.take_responses();
+            self.modes = self.vt.modes();
+            let next_hist = self.vt.history_end_line();
+            let delta = next_hist.saturating_sub(prev_hist) as usize;
+            if self.scroll_offset > 0 && delta > 0 {
+                self.scroll_offset = self
+                    .scroll_offset
+                    .saturating_add(delta)
+                    .min(self.max_scroll_offset());
+                self.new_lines_while_scrolled = self.new_lines_while_scrolled.saturating_add(delta);
+            }
+            return true;
+        }
+        false
     }
 
     pub fn apply_facts(&mut self, facts: SessionFacts) {

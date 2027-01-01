@@ -1,6 +1,6 @@
 //! UI-agnostic async `orbit-protocol` client for `orbit-termd`.
 //!
-//! Strictly ZERO `ratatui`, `crossterm`, or `AppState` imports so this module can be
+//! Strictly ZERO UI-framework or host-state imports so this module can be
 //! extracted directly into `crates/orbit-client` for `orbit-ade` Desktop & Mobile clients.
 
 use std::collections::BTreeMap;
@@ -55,6 +55,12 @@ pub enum TermdClientCommand {
         term_id: String,
         start_abs_line: u64,
         rows: u16,
+    },
+    /// Consumer acknowledgment that `bytes` of `DataOut` were drained into the local VT mirror,
+    /// allowing `termd_client` to replenish `CREDIT` strictly after UI consumption.
+    AckBytes {
+        term_id: String,
+        bytes: u32,
     },
     Shutdown,
 }
@@ -125,6 +131,49 @@ impl TermdClientHandle {
         Self { cmd_tx }
     }
 
+    /// Spawn a single-connection client directly over an arbitrary async stream (e.g. `tokio::io::duplex`)
+    /// for deterministic protocol, delayed-ACK, and backpressure testing without OS sockets.
+    pub fn spawn_on_stream<S>(
+        stream: S,
+        role: ClientRole,
+        event_tx: mpsc::UnboundedSender<TermdClientEvent>,
+    ) -> Self
+    where
+        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            let (stream, decoder, hello) = match perform_hello(stream, role).await {
+                Ok(v) => v,
+                Err(reason) => {
+                    let _ = event_tx.send(TermdClientEvent::Disconnected { reason });
+                    return;
+                }
+            };
+            let _ = event_tx.send(TermdClientEvent::Connected {
+                server_instance_id: hello.server_instance_id.clone(),
+            });
+            let mut desired_attach: Option<(String, bool, u64)> = None;
+            let mut next_attach_epoch: u64 = 1;
+            let mut pending_cmds: Vec<TermdClientCommand> = Vec::new();
+            let _ = run_connected_session(
+                stream,
+                decoder,
+                role,
+                &mut desired_attach,
+                &mut next_attach_epoch,
+                &mut pending_cmds,
+                &mut cmd_rx,
+                &event_tx,
+            )
+            .await;
+            let _ = event_tx.send(TermdClientEvent::Disconnected {
+                reason: "stream closed".to_string(),
+            });
+        });
+        Self { cmd_tx }
+    }
+
     pub fn send(&self, cmd: TermdClientCommand) {
         let _ = self.cmd_tx.send(cmd);
     }
@@ -164,6 +213,12 @@ impl TermdClientHandle {
             start_abs_line,
             rows,
         });
+    }
+
+    pub fn ack_bytes(&self, term_id: String, bytes: u32) {
+        if bytes > 0 {
+            self.send(TermdClientCommand::AckBytes { term_id, bytes });
+        }
     }
 
     pub fn shutdown(&self) {
@@ -459,7 +514,7 @@ pub async fn terminate_session_oneshot(endpoint: &TermdEndpoint, term_id: &str) 
 }
 
 enum PendingRpc {
-    Attach { term_id: String },
+    Attach { term_id: String, epoch: u64 },
     ReadScreen { term_id: String },
     Ignore,
 }
@@ -470,7 +525,8 @@ async fn client_supervisor_loop(
     mut cmd_rx: mpsc::UnboundedReceiver<TermdClientCommand>,
     event_tx: mpsc::UnboundedSender<TermdClientEvent>,
 ) {
-    let mut desired_attach: Option<(String, bool)> = None;
+    let mut desired_attach: Option<(String, bool, u64)> = None;
+    let mut next_attach_epoch: u64 = 1;
     let mut pending_cmds: Vec<TermdClientCommand> = Vec::new();
 
     loop {
@@ -485,10 +541,12 @@ async fn client_supervisor_loop(
                         match maybe_cmd {
                             Some(TermdClientCommand::Shutdown) | None => return,
                             Some(TermdClientCommand::Attach { term_id, size_leader_eligible }) => {
-                                desired_attach = Some((term_id, size_leader_eligible));
+                                next_attach_epoch = next_attach_epoch.wrapping_add(1).max(1);
+                                desired_attach = Some((term_id, size_leader_eligible, next_attach_epoch));
                             }
                             Some(TermdClientCommand::Detach { term_id }) => {
-                                if desired_attach.as_ref().is_some_and(|(t, _)| t == &term_id) {
+                                next_attach_epoch = next_attach_epoch.wrapping_add(1).max(1);
+                                if desired_attach.as_ref().is_some_and(|(t, _, _)| t == &term_id) {
                                     desired_attach = None;
                                 }
                             }
@@ -519,6 +577,7 @@ async fn client_supervisor_loop(
             decoder,
             role,
             &mut desired_attach,
+            &mut next_attach_epoch,
             &mut pending_cmds,
             &mut cmd_rx,
             &event_tx,
@@ -534,11 +593,13 @@ async fn client_supervisor_loop(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_connected_session<S>(
     stream: S,
     mut decoder: FrameDecoder,
     role: ClientRole,
-    desired_attach: &mut Option<(String, bool)>,
+    desired_attach: &mut Option<(String, bool, u64)>,
+    next_attach_epoch: &mut u64,
     pending_cmds: &mut Vec<TermdClientCommand>,
     cmd_rx: &mut mpsc::UnboundedReceiver<TermdClientCommand>,
     event_tx: &mpsc::UnboundedSender<TermdClientEvent>,
@@ -571,12 +632,13 @@ where
     let mut ch_to_term: BTreeMap<u32, String> = BTreeMap::new();
     let mut consumed_bytes: BTreeMap<u32, u32> = BTreeMap::new();
 
-    if let Some((ref tid, eligible)) = *desired_attach {
+    if let Some((ref tid, eligible, epoch)) = *desired_attach {
         send_attach_rpc(
             &next_rpc_id,
             &mut pending_rpcs,
             &out_tx,
             tid,
+            epoch,
             role != ClientRole::Observer && eligible,
         );
     }
@@ -585,10 +647,12 @@ where
             cmd,
             role,
             desired_attach,
+            next_attach_epoch,
             &next_rpc_id,
             &mut pending_rpcs,
             &mut term_to_ch,
             &mut ch_to_term,
+            &mut consumed_bytes,
             &out_tx,
         );
     }
@@ -600,6 +664,8 @@ where
         while let Ok(Some(frame)) = decoder.next_frame() {
             handle_incoming_frame(
                 frame,
+                desired_attach,
+                &next_rpc_id,
                 &mut pending_rpcs,
                 &mut term_to_ch,
                 &mut ch_to_term,
@@ -621,10 +687,12 @@ where
                             cmd,
                             role,
                             desired_attach,
+                            next_attach_epoch,
                             &next_rpc_id,
                             &mut pending_rpcs,
                             &mut term_to_ch,
                             &mut ch_to_term,
+                            &mut consumed_bytes,
                             &out_tx,
                         );
                     }
@@ -651,11 +719,30 @@ where
     should_shutdown
 }
 
+fn send_detach_rpc(
+    next_rpc_id: &AtomicU64,
+    pending_rpcs: &mut BTreeMap<u64, PendingRpc>,
+    out_tx: &mpsc::UnboundedSender<Frame>,
+    channel_id: u32,
+) {
+    let id = next_rpc_id.fetch_add(1, Ordering::Relaxed);
+    let req = RpcRequest::new(
+        id,
+        METHOD_SESSION_DETACH,
+        Some(json!({ "channel_id": channel_id })),
+    );
+    if let Ok(frame) = Frame::control_json(&req) {
+        pending_rpcs.insert(id, PendingRpc::Ignore);
+        let _ = out_tx.send(frame);
+    }
+}
+
 fn send_attach_rpc(
     next_rpc_id: &AtomicU64,
     pending_rpcs: &mut BTreeMap<u64, PendingRpc>,
     out_tx: &mpsc::UnboundedSender<Frame>,
     term_id: &str,
+    epoch: u64,
     size_leader_eligible: bool,
 ) {
     let id = next_rpc_id.fetch_add(1, Ordering::Relaxed);
@@ -671,6 +758,7 @@ fn send_attach_rpc(
             id,
             PendingRpc::Attach {
                 term_id: term_id.to_string(),
+                epoch,
             },
         );
         let _ = out_tx.send(frame);
@@ -681,11 +769,13 @@ fn send_attach_rpc(
 fn handle_cmd(
     cmd: TermdClientCommand,
     role: ClientRole,
-    desired_attach: &mut Option<(String, bool)>,
+    desired_attach: &mut Option<(String, bool, u64)>,
+    next_attach_epoch: &mut u64,
     next_rpc_id: &AtomicU64,
     pending_rpcs: &mut BTreeMap<u64, PendingRpc>,
     term_to_ch: &mut BTreeMap<String, u32>,
     ch_to_term: &mut BTreeMap<u32, String>,
+    consumed_bytes: &mut BTreeMap<u32, u32>,
     out_tx: &mpsc::UnboundedSender<Frame>,
 ) {
     match cmd {
@@ -693,6 +783,8 @@ fn handle_cmd(
             term_id,
             size_leader_eligible,
         } => {
+            *next_attach_epoch = next_attach_epoch.wrapping_add(1).max(1);
+            let epoch = *next_attach_epoch;
             // Detach any previously attached seat so non-selected seats don't stream DATA_OUT.
             let prev_terms: Vec<(String, u32)> = term_to_ch
                 .iter()
@@ -702,41 +794,33 @@ fn handle_cmd(
             for (old_tid, old_ch) in prev_terms {
                 term_to_ch.remove(&old_tid);
                 ch_to_term.remove(&old_ch);
-                let id = next_rpc_id.fetch_add(1, Ordering::Relaxed);
-                let req = RpcRequest::new(
-                    id,
-                    METHOD_SESSION_DETACH,
-                    Some(json!({ "channel_id": old_ch })),
-                );
-                if let Ok(frame) = Frame::control_json(&req) {
-                    pending_rpcs.insert(id, PendingRpc::Ignore);
-                    let _ = out_tx.send(frame);
-                }
+                consumed_bytes.remove(&old_ch);
+                send_detach_rpc(next_rpc_id, pending_rpcs, out_tx, old_ch);
             }
-            *desired_attach = Some((term_id.clone(), size_leader_eligible));
+            *desired_attach = Some((term_id.clone(), size_leader_eligible, epoch));
             if !term_to_ch.contains_key(&term_id) {
                 send_attach_rpc(
                     next_rpc_id,
                     pending_rpcs,
                     out_tx,
                     &term_id,
+                    epoch,
                     role != ClientRole::Observer && size_leader_eligible,
                 );
             }
         }
         TermdClientCommand::Detach { term_id } => {
-            if desired_attach.as_ref().is_some_and(|(t, _)| t == &term_id) {
+            *next_attach_epoch = next_attach_epoch.wrapping_add(1).max(1);
+            if desired_attach
+                .as_ref()
+                .is_some_and(|(t, _, _)| t == &term_id)
+            {
                 *desired_attach = None;
             }
             if let Some(ch) = term_to_ch.remove(&term_id) {
                 ch_to_term.remove(&ch);
-                let id = next_rpc_id.fetch_add(1, Ordering::Relaxed);
-                let req =
-                    RpcRequest::new(id, METHOD_SESSION_DETACH, Some(json!({ "channel_id": ch })));
-                if let Ok(frame) = Frame::control_json(&req) {
-                    pending_rpcs.insert(id, PendingRpc::Ignore);
-                    let _ = out_tx.send(frame);
-                }
+                consumed_bytes.remove(&ch);
+                send_detach_rpc(next_rpc_id, pending_rpcs, out_tx, ch);
             }
         }
         TermdClientCommand::DataIn { term_id, bytes } => {
@@ -799,12 +883,27 @@ fn handle_cmd(
                 let _ = out_tx.send(frame);
             }
         }
+        TermdClientCommand::AckBytes { term_id, bytes } => {
+            if let Some(&ch) = term_to_ch.get(&term_id) {
+                let acc = consumed_bytes.entry(ch).or_insert(0);
+                *acc = acc.saturating_add(bytes);
+                if *acc >= CREDIT_REPLENISH_THRESHOLD {
+                    let grant = std::mem::take(acc);
+                    if let Ok(credit_frame) = Frame::credit(ch, grant) {
+                        let _ = out_tx.send(credit_frame);
+                    }
+                }
+            }
+        }
         TermdClientCommand::Shutdown => {}
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn handle_incoming_frame(
     frame: Frame,
+    desired_attach: &Option<(String, bool, u64)>,
+    next_rpc_id: &AtomicU64,
     pending_rpcs: &mut BTreeMap<u64, PendingRpc>,
     term_to_ch: &mut BTreeMap<String, u32>,
     ch_to_term: &mut BTreeMap<u32, String>,
@@ -818,15 +917,46 @@ fn handle_incoming_frame(
                 && let Some(id) = resp.id.as_u64()
                 && let Some(pending) = pending_rpcs.remove(&id)
             {
-                if resp.error.is_some() {
+                if let Some(err) = resp.error {
+                    if let PendingRpc::Attach { term_id, epoch } = pending
+                        && desired_attach
+                            .as_ref()
+                            .is_some_and(|(t, _, ep)| t == &term_id && *ep == epoch)
+                    {
+                        let _ = event_tx.send(TermdClientEvent::ChannelClosed {
+                            term_id,
+                            reason: format!("attach failed ({}): {}", err.code, err.message),
+                        });
+                    }
                     return;
                 }
                 match pending {
-                    PendingRpc::Attach { term_id } => {
+                    PendingRpc::Attach { term_id, epoch } => {
                         if let Some(val) = resp.result
                             && let Ok(attached) = serde_json::from_value::<SessionAttachResult>(val)
                         {
-                            term_to_ch.insert(term_id.clone(), attached.channel_id);
+                            let still_desired = desired_attach
+                                .as_ref()
+                                .is_some_and(|(t, _, ep)| t == &term_id && *ep == epoch);
+                            if !still_desired {
+                                // Detach obsolete/superseded attach immediately so hidden seats
+                                // never keep size-leader or stream duplicate DATA_OUT.
+                                send_detach_rpc(
+                                    next_rpc_id,
+                                    pending_rpcs,
+                                    out_tx,
+                                    attached.channel_id,
+                                );
+                                return;
+                            }
+                            if let Some(old_ch) =
+                                term_to_ch.insert(term_id.clone(), attached.channel_id)
+                                && old_ch != attached.channel_id
+                            {
+                                ch_to_term.remove(&old_ch);
+                                consumed_bytes.remove(&old_ch);
+                                send_detach_rpc(next_rpc_id, pending_rpcs, out_tx, old_ch);
+                            }
                             ch_to_term.insert(attached.channel_id, term_id.clone());
                             consumed_bytes.insert(attached.channel_id, 0);
                             let _ = event_tx.send(TermdClientEvent::Attached {
@@ -894,20 +1024,13 @@ fn handle_incoming_frame(
         }
         FrameKind::DataOut => {
             let ch = frame.channel_id;
-            let len = u32::try_from(frame.payload.len()).unwrap_or(u32::MAX);
             if let Some(tid) = ch_to_term.get(&ch).cloned() {
+                // Do NOT replenish CREDIT on wire receipt; wait for consumer `AckBytes` after
+                // the UI mirror actually drains these bytes so a stalled UI backpressures termd.
                 let _ = event_tx.send(TermdClientEvent::DataOut {
                     term_id: tid,
                     bytes: frame.payload,
                 });
-                let acc = consumed_bytes.entry(ch).or_insert(0);
-                *acc = acc.saturating_add(len);
-                if *acc >= CREDIT_REPLENISH_THRESHOLD {
-                    let grant = std::mem::take(acc);
-                    if let Ok(credit_frame) = Frame::credit(ch, grant) {
-                        let _ = out_tx.send(credit_frame);
-                    }
-                }
             }
         }
         FrameKind::Resync => {

@@ -843,7 +843,8 @@ fn agents_tab_mouse_matrix_spawn_modal_and_inline_readonly_guards() {
         toast.text
     );
 
-    // Bind NativeTermd seat: switching to Agents emits TermdAttach + TermdResize and renders.
+    // Bind NativeTermd seat: switching to Agents emits TermdAttach (deferring TermdResize
+    // until Attach ACK arrives so Resize is never dropped before channel_id exists).
     let (_repo, mut app) = fixture_with_native_seat("agents-native", false, false);
     let actions = select_native_agents(&mut app);
     let expected_dims = app.native_terminal_viewport_dims().expect("viewport dims");
@@ -856,22 +857,36 @@ fn agents_tab_mouse_matrix_spawn_modal_and_inline_readonly_guards() {
         "missing TermdAttach in {actions:?}"
     );
     assert!(
-        actions.iter().any(|a| matches!(
-            a,
-            AppAction::TermdResize { term_id, cols, rows }
-                if term_id == "term_demo" && (*cols, *rows) == expected_dims
-        )),
-        "missing TermdResize in {actions:?}"
+        !actions
+            .iter()
+            .any(|a| matches!(a, AppAction::TermdResize { .. })),
+        "must not emit TermdResize before Attach ACK: {actions:?}"
     );
-    app.reduce(AppEvent::Termd(native_attached_event(
+    let attach_actions = app.reduce(AppEvent::Termd(native_attached_event(
         "term_demo",
         expected_dims.0,
         expected_dims.1,
     )));
-    app.reduce(AppEvent::Termd(TermdClientEvent::DataOut {
+    assert!(
+        attach_actions.iter().any(|a| matches!(
+            a,
+            AppAction::TermdResize { term_id, cols, rows }
+                if term_id == "term_demo" && (*cols, *rows) == expected_dims
+        )),
+        "Attach ACK must emit TermdResize with latest viewport dims: {attach_actions:?}"
+    );
+    let data_actions = app.reduce(AppEvent::Termd(TermdClientEvent::DataOut {
         term_id: "term_demo".to_string(),
         bytes: b"\x1b[2J\x1b[HHELLO_AGENTS_TERMINAL\r\nlive prompt> ".to_vec(),
     }));
+    assert!(
+        data_actions.iter().any(|a| matches!(
+            a,
+            AppAction::TermdAckBytes { term_id, bytes }
+                if term_id == "term_demo" && *bytes > 0
+        )),
+        "DataOut consumption must emit TermdAckBytes: {data_actions:?}"
+    );
     let screen = render_text(&app, 120, 36);
     assert!(
         screen.contains("Agents · Terminal"),
@@ -1091,17 +1106,10 @@ fn agents_tab_mouse_matrix_spawn_modal_and_inline_readonly_guards() {
 fn architecture_ui_agnostic_termd_client_and_zero_orbitd_dependency() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let client_src = fs::read_to_string(root.join("src/termd_client.rs")).unwrap();
-    // Audit actual code/imports, skipping doc/line comments (same pattern as
-    // stage03_phase_a_theme_symbols.rs).
-    let code: String = client_src
-        .lines()
-        .filter(|line| !line.trim_start().starts_with("//"))
-        .collect::<Vec<_>>()
-        .join("\n");
     for forbidden in ["ratatui", "crossterm", "AppState"] {
         assert!(
-            !code.contains(forbidden),
-            "termd_client.rs code must stay UI-agnostic (found {forbidden:?})"
+            !client_src.contains(forbidden),
+            "termd_client.rs must stay strictly UI-agnostic (found {forbidden:?})"
         );
     }
     let cargo_toml = fs::read_to_string(root.join("Cargo.toml")).unwrap();
@@ -1111,4 +1119,439 @@ fn architecture_ui_agnostic_termd_client_and_zero_orbitd_dependency() {
             "orbit-tui Cargo.toml must not depend on {forbidden:?}"
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// 5. Hardening regression tests (delayed ACK resize, attach_epoch, backpressure, sync/queries)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn delayed_attach_ack_host_resize_passthrough_gate_and_size_control_vt_resize() {
+    let (_repo, mut app) = fixture_with_native_seat("agents-delayed-ack", false, false);
+    let attach_req = select_native_agents(&mut app);
+    assert!(
+        attach_req
+            .iter()
+            .any(|a| matches!(a, AppAction::TermdAttach { term_id, .. } if term_id == "term_demo"))
+    );
+    assert!(
+        !attach_req
+            .iter()
+            .any(|a| matches!(a, AppAction::TermdResize { .. })),
+        "no Resize before Attach ACK"
+    );
+
+    // Passthrough via Enter, click, or prefix MUST be blocked while attach ACK is still pending.
+    let enter_before = press(&mut app, KeyCode::Enter);
+    assert!(enter_before.is_empty());
+    assert_eq!(app.term_input.mode, TerminalInputMode::Navigation);
+    assert!(
+        app.toast
+            .as_ref()
+            .is_some_and(|t| t.level == ToastLevel::Warn && t.text.contains("attach")),
+        "expected waiting-for-attach toast, got {:?}",
+        app.toast
+    );
+    app.toast = None;
+    let body = body_rect(&app);
+    let click_before = app.reduce(mouse_click(body.x + 1, body.y + 1));
+    assert!(click_before.is_empty());
+    assert_eq!(app.term_input.mode, TerminalInputMode::Navigation);
+    let prefix_before = app.reduce(AppEvent::Key(KeyEvent::new(
+        KeyCode::Char(']'),
+        KeyModifiers::CONTROL,
+    )));
+    assert!(prefix_before.is_empty());
+    assert_eq!(app.term_input.mode, TerminalInputMode::Navigation);
+
+    // Host resizes while Attach is still in flight -> no dropped Resize yet.
+    let pre_resize = app.reduce(AppEvent::Resize(140, 44));
+    assert!(
+        !pre_resize
+            .iter()
+            .any(|a| matches!(a, AppAction::TermdResize { .. })),
+        "pre-ACK Resize must wait for Attached: {pre_resize:?}"
+    );
+    let latest_dims = app.native_terminal_viewport_dims().expect("latest dims");
+
+    // Delayed Attach ACK arrives with older initial server dims (80x24) -> immediately emits
+    // TermdResize with the latest host viewport dims!
+    let ack_actions = app.reduce(AppEvent::Termd(native_attached_event("term_demo", 80, 24)));
+    assert!(
+        ack_actions.iter().any(|a| matches!(
+            a,
+            AppAction::TermdResize { term_id, cols, rows }
+                if term_id == "term_demo" && (*cols, *rows) == latest_dims
+        )),
+        "Attach ACK must send latest viewport dims {latest_dims:?}, got {ack_actions:?}"
+    );
+
+    // Confirmed SizeControl from server must actually resize the local VT mirror!
+    app.reduce(AppEvent::Termd(TermdClientEvent::SizeControl {
+        term_id: "term_demo".to_string(),
+        payload: SizeControlPayload {
+            action: SizeControlAction::Grant,
+            leader_client_id: Some("orbit-tui".to_string()),
+            cols: 110,
+            rows: 32,
+        },
+    }));
+    assert_eq!(
+        app.term_mirrors.get("term_demo").unwrap().vt.size(),
+        (110, 32),
+        "SizeControl must resize the local VT mirror"
+    );
+
+    // Enter Passthrough now succeeds; Disconnected exits Passthrough and clears channel_id,
+    // and reconnect Attach ACK resends latest viewport dims cleanly.
+    let focus_actions = press(&mut app, KeyCode::Enter);
+    assert!(focus_actions.iter().any(|a| matches!(
+        a,
+        AppAction::TermdFocus { term_id, focused: true } if term_id == "term_demo"
+    )));
+    assert_eq!(app.term_input.mode, TerminalInputMode::Passthrough);
+
+    app.reduce(AppEvent::Termd(TermdClientEvent::Disconnected {
+        reason: "restarting".to_string(),
+    }));
+    assert_eq!(app.term_input.mode, TerminalInputMode::Navigation);
+    assert!(!app.is_native_term_ready("term_demo"));
+
+    let reattach_actions = app.reduce(AppEvent::Termd(native_attached_event("term_demo", 80, 24)));
+    assert!(
+        reattach_actions.iter().any(|a| matches!(
+            a,
+            AppAction::TermdResize { term_id, cols, rows }
+                if term_id == "term_demo" && (*cols, *rows) == latest_dims
+        )),
+        "reconnect Attach ACK must resend latest viewport dims: {reattach_actions:?}"
+    );
+}
+
+#[tokio::test]
+async fn termd_client_attach_epoch_detaches_obsolete_delayed_ack_and_surfaces_rpc_error() {
+    use orbit_protocol::{
+        ClientRole, Frame, FrameDecoder, FrameKind, HelloResult, METHOD_SESSION_ATTACH,
+        METHOD_SESSION_DETACH, ProtocolCapabilities, RpcRequest, RpcResponse, SessionAttachResult,
+        TERMD_PROTOCOL_VERSION, encode_ndjson_line,
+    };
+    use orbit_tui::termd_client::TermdClientHandle;
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    use tokio::time::Duration;
+
+    let (client_stream, server_stream) = tokio::io::duplex(65_536);
+    let (ev_tx, mut ev_rx) = tokio::sync::mpsc::unbounded_channel();
+    let handle = TermdClientHandle::spawn_on_stream(client_stream, ClientRole::Interactive, ev_tx);
+
+    // Server task: complete Phase 1 hello, capture attach requests, inject delayed obsolete ACK
+    // and RPC error, and assert immediate detach for the stale channel!
+    let server = tokio::spawn(async move {
+        let mut reader = BufReader::new(server_stream);
+        let mut hello_line = String::new();
+        reader.read_line(&mut hello_line).await.unwrap();
+        let hello_req: RpcRequest = serde_json::from_str(&hello_line).unwrap();
+        let hello_res = HelloResult {
+            accepted: true,
+            server_name: "fake-termd".to_string(),
+            server_instance_id: "srv-test".to_string(),
+            negotiated_version: TERMD_PROTOCOL_VERSION,
+            framed: true,
+            capabilities: ProtocolCapabilities::default(),
+            rejection_reason: None,
+        };
+        let hello_resp = RpcResponse::ok(hello_req.id, serde_json::to_value(hello_res).unwrap());
+        let wire = encode_ndjson_line(&hello_resp).unwrap();
+        let mut stream = reader.into_inner();
+        stream.write_all(&wire).await.unwrap();
+        stream.flush().await.unwrap();
+
+        let mut decoder = FrameDecoder::new();
+        let mut buf = [0u8; 4096];
+        let mut next_frame =
+            async |s: &mut tokio::io::DuplexStream, d: &mut FrameDecoder| -> Frame {
+                loop {
+                    if let Some(f) = d.next_frame().unwrap() {
+                        return f;
+                    }
+                    let n = s.read(&mut buf).await.unwrap();
+                    assert!(n > 0, "unexpected EOF on server stream");
+                    d.try_push(&buf[..n]).unwrap();
+                }
+            };
+
+        // Read first attach (`term_a`) and second attach (`term_b`) BEFORE replying to `term_a`!
+        let f1 = next_frame(&mut stream, &mut decoder).await;
+        let r1: RpcRequest = f1.decode_json().unwrap();
+        assert_eq!(r1.method, METHOD_SESSION_ATTACH);
+        assert_eq!(r1.params.as_ref().unwrap()["term_id"], "term_a");
+
+        let f2 = next_frame(&mut stream, &mut decoder).await;
+        let r2: RpcRequest = f2.decode_json().unwrap();
+        assert_eq!(r2.method, METHOD_SESSION_ATTACH);
+        assert_eq!(r2.params.as_ref().unwrap()["term_id"], "term_b");
+
+        // Now send the DELAYED ACK for obsolete `term_a` (channel 11).
+        let stale_ack = SessionAttachResult {
+            term_id: "term_a".to_string(),
+            channel_id: 11,
+            generation: 1,
+            history_end_line: 0,
+            modes: WireTermModes::default(),
+            facts: SessionFacts::default(),
+            size_control: SizeControlPayload {
+                action: SizeControlAction::Grant,
+                leader_client_id: Some("tui".to_string()),
+                cols: 80,
+                rows: 24,
+            },
+        };
+        let resp1 = RpcResponse::ok(r1.id, serde_json::to_value(stale_ack).unwrap());
+        stream
+            .write_all(&Frame::control_json(&resp1).unwrap().encode().unwrap())
+            .await
+            .unwrap();
+        stream.flush().await.unwrap();
+
+        // Client MUST immediately send `session.detach { channel_id: 11 }`!
+        let detach_f = tokio::time::timeout(
+            Duration::from_secs(2),
+            next_frame(&mut stream, &mut decoder),
+        )
+        .await
+        .expect("expected immediate detach for obsolete delayed attach ACK");
+        assert_eq!(detach_f.kind, FrameKind::ControlJson);
+        let detach_req: RpcRequest = detach_f.decode_json().unwrap();
+        assert_eq!(detach_req.method, METHOD_SESSION_DETACH);
+        assert_eq!(detach_req.params.as_ref().unwrap()["channel_id"], 11);
+
+        // Now fail `term_b` attach with an RPC error -> client must surface ChannelClosed!
+        let err_resp = RpcResponse::err(r2.id, -32004, "session term_b not found", None);
+        stream
+            .write_all(&Frame::control_json(&err_resp).unwrap().encode().unwrap())
+            .await
+            .unwrap();
+        stream.flush().await.unwrap();
+    });
+
+    // Wait for Connected, then issue rapid A -> B switch before server responds.
+    let ev = tokio::time::timeout(Duration::from_secs(2), ev_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(ev, TermdClientEvent::Connected { .. }));
+
+    handle.attach("term_a".to_string(), true);
+    handle.attach("term_b".to_string(), true);
+
+    // Must NEVER receive Attached for stale `term_a`; next event must be ChannelClosed for `term_b`!
+    let next_ev = tokio::time::timeout(Duration::from_secs(2), ev_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    match next_ev {
+        TermdClientEvent::ChannelClosed { term_id, reason } => {
+            assert_eq!(term_id, "term_b");
+            assert!(reason.contains("session term_b not found"), "{reason}");
+        }
+        other => panic!("expected ChannelClosed for term_b error, got {other:?}"),
+    }
+
+    server.await.unwrap();
+    handle.shutdown();
+}
+
+#[tokio::test]
+async fn termd_client_credit_backpressure_waits_for_consumer_ack_bytes() {
+    use orbit_protocol::{
+        ClientRole, Frame, FrameDecoder, FrameKind, HelloResult, METHOD_SESSION_ATTACH,
+        ProtocolCapabilities, RpcRequest, RpcResponse, SessionAttachResult, TERMD_PROTOCOL_VERSION,
+        encode_ndjson_line,
+    };
+    use orbit_tui::termd_client::TermdClientHandle;
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    use tokio::time::Duration;
+
+    let (client_stream, server_stream) = tokio::io::duplex(262_144);
+    let (ev_tx, mut ev_rx) = tokio::sync::mpsc::unbounded_channel();
+    let handle = TermdClientHandle::spawn_on_stream(client_stream, ClientRole::Interactive, ev_tx);
+
+    let (stall_checked_tx, stall_checked_rx) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(async move {
+        let mut reader = BufReader::new(server_stream);
+        let mut hello_line = String::new();
+        reader.read_line(&mut hello_line).await.unwrap();
+        let hello_req: RpcRequest = serde_json::from_str(&hello_line).unwrap();
+        let hello_res = HelloResult {
+            accepted: true,
+            server_name: "fake-termd".to_string(),
+            server_instance_id: "srv-bp".to_string(),
+            negotiated_version: TERMD_PROTOCOL_VERSION,
+            framed: true,
+            capabilities: ProtocolCapabilities::default(),
+            rejection_reason: None,
+        };
+        let wire = encode_ndjson_line(&RpcResponse::ok(
+            hello_req.id,
+            serde_json::to_value(hello_res).unwrap(),
+        ))
+        .unwrap();
+        let mut stream = reader.into_inner();
+        stream.write_all(&wire).await.unwrap();
+        stream.flush().await.unwrap();
+
+        let mut decoder = FrameDecoder::new();
+        let mut buf = [0u8; 4096];
+        let mut read_frame =
+            async |s: &mut tokio::io::DuplexStream, d: &mut FrameDecoder| -> Frame {
+                loop {
+                    if let Some(f) = d.next_frame().unwrap() {
+                        return f;
+                    }
+                    let n = s.read(&mut buf).await.unwrap();
+                    assert!(n > 0);
+                    d.try_push(&buf[..n]).unwrap();
+                }
+            };
+
+        let attach_f = read_frame(&mut stream, &mut decoder).await;
+        let attach_req: RpcRequest = attach_f.decode_json().unwrap();
+        assert_eq!(attach_req.method, METHOD_SESSION_ATTACH);
+        let ack = SessionAttachResult {
+            term_id: "term_bp".to_string(),
+            channel_id: 3,
+            generation: 1,
+            history_end_line: 0,
+            modes: WireTermModes::default(),
+            facts: SessionFacts::default(),
+            size_control: SizeControlPayload {
+                action: SizeControlAction::Grant,
+                leader_client_id: Some("tui".to_string()),
+                cols: 80,
+                rows: 24,
+            },
+        };
+        stream
+            .write_all(
+                &Frame::control_json(&RpcResponse::ok(
+                    attach_req.id,
+                    serde_json::to_value(ack).unwrap(),
+                ))
+                .unwrap()
+                .encode()
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        // Stream 80 KiB (5 × 16 KiB) > 64 KiB replenish threshold while UI is stalled!
+        for _ in 0..5 {
+            let chunk = Frame::data_out(3, vec![b'X'; 16_384]).unwrap();
+            stream.write_all(&chunk.encode().unwrap()).await.unwrap();
+        }
+        stream.flush().await.unwrap();
+
+        // While UI has NOT called `ack_bytes`, ZERO Credit frames may arrive!
+        let mut probe = [0u8; 64];
+        let premature =
+            tokio::time::timeout(Duration::from_millis(120), stream.read(&mut probe)).await;
+        assert!(
+            premature.is_err(),
+            "stalled UI must NOT replenish CREDIT before consumer ack_bytes"
+        );
+        let _ = stall_checked_tx.send(());
+
+        // After consumer calls `ack_bytes`, Credit frame MUST arrive promptly.
+        let credit_f = tokio::time::timeout(
+            Duration::from_secs(2),
+            read_frame(&mut stream, &mut decoder),
+        )
+        .await
+        .expect("expected Credit frame after consumer ack_bytes");
+        assert_eq!(credit_f.kind, FrameKind::Credit);
+        assert_eq!(credit_f.channel_id, 3);
+        // After the 4th 16 KiB chunk reaches the 64 KiB replenish threshold, Credit(65536) fires.
+        let delta = u32::from_be_bytes(credit_f.payload[..4].try_into().unwrap());
+        assert_eq!(delta, 65_536);
+    });
+
+    let ev = tokio::time::timeout(Duration::from_secs(2), ev_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(ev, TermdClientEvent::Connected { .. }));
+    handle.attach("term_bp".to_string(), true);
+
+    let ev = tokio::time::timeout(Duration::from_secs(2), ev_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(ev, TermdClientEvent::Attached { term_id, .. } if term_id == "term_bp"));
+
+    // Wait until server verifies ZERO premature CREDIT was sent while UI stayed stalled.
+    stall_checked_rx.await.unwrap();
+
+    // Now drain the 5 DataOut events and ack consumed bytes just like AppState does.
+    let mut total_bytes = 0u32;
+    for _ in 0..5 {
+        let ev = tokio::time::timeout(Duration::from_secs(2), ev_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        match ev {
+            TermdClientEvent::DataOut { term_id, bytes } => {
+                assert_eq!(term_id, "term_bp");
+                total_bytes += bytes.len() as u32;
+                handle.ack_bytes(term_id, bytes.len() as u32);
+            }
+            other => panic!("expected DataOut, got {other:?}"),
+        }
+    }
+    assert_eq!(total_bytes, 81_920);
+
+    server.await.unwrap();
+    handle.shutdown();
+}
+
+#[test]
+fn terminal_mirror_discards_query_responses_and_flushes_expired_dec_2026_sync() {
+    use std::time::{Duration, Instant};
+
+    let mut mirror = TerminalMirror::new("term_sync", 80, 12);
+
+    // 1. Burst of 200 terminal queries (DSR, DA1, OSC 10) must never accumulate in mirror VT.
+    let mut burst = Vec::new();
+    for _ in 0..200 {
+        burst.extend_from_slice(b"\x1b[6n\x1b[c\x1b]10;?\x07");
+    }
+    mirror.apply_data_out(&burst);
+    assert!(
+        mirror.vt.take_responses().is_empty(),
+        "mirror must discard local VT query responses after apply_data_out"
+    );
+
+    // 2. Unmatched DEC 2026 BSU + text without ESU buffers until sync_deadline, then flushes
+    //    cleanly on poll_sync_timeout without writing to PTY!
+    mirror.apply_data_out(b"\x1b[2J\x1b[H\x1b[?2026hSYNC_BUFFERED_TEXT");
+    let deadline = mirror
+        .sync_deadline()
+        .expect("unmatched DEC 2026 BSU must arm sync_deadline");
+    assert!(
+        !mirror.visible_plain_text().contains("SYNC_BUFFERED_TEXT"),
+        "BSU should buffer output until ESU or timeout"
+    );
+    assert!(
+        !mirror.poll_sync_timeout(Instant::now()),
+        "poll before deadline should not prematurely flush"
+    );
+    assert!(
+        mirror.poll_sync_timeout(deadline + Duration::from_millis(1)),
+        "poll at/after deadline must flush expired DEC 2026 sync"
+    );
+    assert!(mirror.sync_deadline().is_none());
+    assert!(
+        mirror.visible_plain_text().contains("SYNC_BUFFERED_TEXT"),
+        "expired DEC 2026 buffer must be visible after timeout flush: {:?}",
+        mirror.visible_plain_text()
+    );
+    assert!(mirror.vt.take_responses().is_empty());
 }

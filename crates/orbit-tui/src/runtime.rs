@@ -156,6 +156,7 @@ async fn run_async(opts: TuiOptions) -> Result<(), OrbitError> {
     let mut pending_term_draw_at: Option<Instant> = None;
 
     while !state.should_quit {
+        let term_sync_deadline = state.next_terminal_sync_deadline();
         let ev = tokio::select! {
             maybe_ev = rx.recv() => {
                 let Some(e) = maybe_ev else { break; };
@@ -164,6 +165,16 @@ async fn run_async(opts: TuiOptions) -> Result<(), OrbitError> {
             _ = watch_tick.tick() => Some(AppEvent::TickWatch),
             _ = log_tick.tick() => Some(AppEvent::TickLog),
             _ = anim_tick.tick(), if state.has_working_role() => Some(AppEvent::TickAnim),
+            _ = async {
+                if let Some(deadline) = term_sync_deadline {
+                    tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)).await;
+                }
+            }, if term_sync_deadline.is_some() => {
+                if state.poll_terminal_sync_timeouts(Instant::now()) {
+                    state.dirty = true;
+                }
+                None
+            }
             _ = async {
                 if let Some(deadline) = pending_term_draw_at {
                     tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)).await;
@@ -321,6 +332,11 @@ async fn run_async(opts: TuiOptions) -> Result<(), OrbitError> {
                     } => {
                         if let Some(ref client) = termd_client {
                             client.read_screen(term_id, start_abs_line, rows);
+                        }
+                    }
+                    AppAction::TermdAckBytes { term_id, bytes } => {
+                        if let Some(ref client) = termd_client {
+                            client.ack_bytes(term_id, bytes);
                         }
                     }
                     AppAction::StartDaemon => {

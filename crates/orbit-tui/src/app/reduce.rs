@@ -35,6 +35,7 @@ impl AppState {
                 if !self.readonly
                     && !self.inline
                     && let Some(term_id) = self.selected_native_term_id()
+                    && self.is_native_term_ready(&term_id)
                     && let Some((w, h)) = self.native_terminal_viewport_dims()
                     && self
                         .term_mirrors
@@ -144,9 +145,15 @@ impl AppState {
                     self.anim_frame = self.anim_frame.wrapping_add(1);
                     self.dirty = true;
                 }
+                if self.poll_terminal_sync_timeouts(std::time::Instant::now()) {
+                    self.dirty = true;
+                }
                 Vec::new()
             }
             AppEvent::TickLog => {
+                if self.poll_terminal_sync_timeouts(std::time::Instant::now()) {
+                    self.dirty = true;
+                }
                 if self.logs.visible {
                     let prev_len = self.logs.lines.len();
                     let prev_off = self.logs.offset;
@@ -260,12 +267,16 @@ impl AppState {
                             && !self.readonly
                             && self.selected_native_term_id().is_some()
                         {
-                            self.term_input
-                                .enter_passthrough(self.inline, self.readonly);
-                            actions.push(AppAction::TermdFocus {
-                                term_id,
-                                focused: true,
-                            });
+                            if self.is_native_term_ready(&term_id) {
+                                self.term_input
+                                    .enter_passthrough(self.inline, self.readonly);
+                                actions.push(AppAction::TermdFocus {
+                                    term_id,
+                                    focused: true,
+                                });
+                            } else {
+                                self.pending_auto_passthrough = Some(term_id);
+                            }
                         }
                     } else {
                         actions.extend(self.sync_native_term_attachment());
@@ -371,6 +382,16 @@ impl AppState {
                             return Vec::new();
                         }
                         crate::input_router::KeyRouteDecision::ModeChanged(mode) => {
+                            if mode == crate::input_router::TerminalInputMode::Passthrough
+                                && !self.is_native_term_ready(&term_id)
+                            {
+                                self.term_input.exit_to_navigation();
+                                self.set_toast(
+                                    ToastLevel::Warn,
+                                    "Waiting for native termd attach before typing",
+                                );
+                                return Vec::new();
+                            }
                             return vec![AppAction::TermdFocus {
                                 term_id,
                                 focused: mode

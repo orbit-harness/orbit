@@ -816,6 +816,13 @@ impl AppState {
                     && self.selected_native_term_id().is_some() =>
             {
                 if let Some(term_id) = self.selected_native_term_id() {
+                    if !self.inline && !self.readonly && !self.is_native_term_ready(&term_id) {
+                        self.set_toast(
+                            ToastLevel::Warn,
+                            "Waiting for native termd attach before typing",
+                        );
+                        return Vec::new();
+                    }
                     match self
                         .term_input
                         .enter_passthrough(self.inline, self.readonly)
