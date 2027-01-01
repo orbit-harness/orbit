@@ -1,0 +1,1114 @@
+//! Stage 04 `orbit-tui` Agents tab, embedded terminal mirror, input router, and
+//! architecture guards test suite.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use orbit_core::storage::{CreateTaskRequest, JsonlDirStorage, OpenMode, Storage};
+use orbit_core::v4::read_global_status;
+use orbit_core::v5::acp_catalog::interactive_harness_ids;
+use orbit_core::v5::schema::TaskMode;
+use orbit_core::v5::sessions::{BindRoleRequest, TransportKind, bind_role_with_generation};
+use orbit_protocol::{
+    ResyncPayload, SessionFacts, SessionReadScreenResult, SizeControlAction, SizeControlPayload,
+    WireColor, WireHistoryRow, WireStyledSpan, WireTermModes,
+};
+use orbit_tui::app::{AppAction, AppEvent, AppState, ModalState, ToastLevel, ViewMode};
+use orbit_tui::i18n::UiLang;
+use orbit_tui::input_router::{
+    CopyScrollAction, InputRouter, KeyRouteDecision, PrefixKey, TerminalInputMode, encode_key,
+    encode_paste,
+};
+use orbit_tui::layout::{compute_layout, pane_inner_rect};
+use orbit_tui::termd_client::TermdClientEvent;
+use orbit_tui::terminal_view::TerminalMirror;
+use orbit_tui::theme::Theme;
+use orbit_tui::views;
+use orbit_tui::views::live::split_transcript_inner;
+use orbit_vt::{TermModes, VtEngine};
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
+use ratatui::buffer::Buffer;
+use ratatui::crossterm::event::{
+    KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers, MouseButton, MouseEvent,
+    MouseEventKind,
+};
+use ratatui::layout::Rect;
+use ratatui::style::Color;
+
+static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+
+struct TempRepo {
+    dir: PathBuf,
+}
+
+impl TempRepo {
+    fn new(tag: &str) -> Self {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let seq = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "orbit-p11c-tui-{tag}-{}-{seq}-{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("ORBIT.md"), "# ORBIT\n\n## Active task index\n").unwrap();
+        let dir = fs::canonicalize(dir).unwrap();
+        Self { dir }
+    }
+
+    fn path(&self) -> &Path {
+        &self.dir
+    }
+}
+
+impl Drop for TempRepo {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn create_task(root: &Path, task_id: &str) {
+    let mut storage = JsonlDirStorage::open(root, OpenMode::ReadWrite).unwrap();
+    let mut req = CreateTaskRequest::simple(task_id, "Agents tab test task", "planner/p1");
+    req.mode = TaskMode::Cowork;
+    req.workspace = root.display().to_string();
+    req.next = "planner — start".to_string();
+    storage.create_task(req).unwrap();
+}
+
+fn bind_native_seat(root: &Path, task_id: &str, term_id: &str) {
+    bind_role_with_generation(
+        root,
+        BindRoleRequest {
+            task_id: task_id.to_string(),
+            role: "executor".to_string(),
+            session_id: "executor/term-demo".to_string(),
+            harness: Some("pi".to_string()),
+            transport: TransportKind::NativeTermd,
+            handle: Some(format!("termd://{term_id}")),
+            acp_session_id: None,
+            cwd: Some(root.display().to_string()),
+            model: None,
+            thinking: None,
+            host: None,
+            pid: None,
+            replace: true,
+            liveness_override: None,
+        },
+        Some(1),
+        5.0,
+    )
+    .expect("bind native_termd seat");
+}
+
+fn key(code: KeyCode, modifiers: KeyModifiers) -> AppEvent {
+    AppEvent::Key(KeyEvent {
+        code,
+        modifiers,
+        kind: KeyEventKind::Press,
+        state: KeyEventState::NONE,
+    })
+}
+
+fn press(app: &mut AppState, code: KeyCode) -> Vec<AppAction> {
+    app.reduce(key(code, KeyModifiers::NONE))
+}
+
+fn render_buffer(state: &AppState, w: u16, h: u16) -> Buffer {
+    let backend = TestBackend::new(w, h);
+    let mut term = Terminal::new(backend).unwrap();
+    term.draw(|f| views::render(state, f)).unwrap();
+    term.backend().buffer().clone()
+}
+
+fn render_text(state: &AppState, w: u16, h: u16) -> String {
+    let buf = render_buffer(state, w, h);
+    let mut out = String::new();
+    for y in 0..h {
+        for x in 0..w {
+            out.push_str(buf.cell((x, y)).map(|c| c.symbol()).unwrap_or(" "));
+        }
+        out.push('\n');
+    }
+    out
+}
+
+fn render_text_compact(state: &AppState, w: u16, h: u16) -> String {
+    let buf = render_buffer(state, w, h);
+    let mut out = String::new();
+    for y in 0..h {
+        let mut x = 0u16;
+        while x < w {
+            let symbol = buf
+                .cell((x, y))
+                .map(|c| c.symbol().to_string())
+                .unwrap_or_default();
+            let width = unicode_width::UnicodeWidthStr::width(symbol.as_str()).max(1) as u16;
+            out.push_str(&symbol);
+            x = x.saturating_add(width);
+        }
+        out.push('\n');
+    }
+    out
+}
+
+fn app_state(
+    root: &Path,
+    task_id: &str,
+    readonly: bool,
+    inline: bool,
+    size: (u16, u16),
+) -> AppState {
+    let status = read_global_status(root, true, false).unwrap();
+    let mut app = AppState::new(
+        root.to_path_buf(),
+        status,
+        Some(task_id.to_string()),
+        readonly,
+        false,
+        size,
+    );
+    app.inline = inline;
+    app
+}
+
+fn native_attached_event(term_id: &str, cols: u16, rows: u16) -> TermdClientEvent {
+    TermdClientEvent::Attached {
+        term_id: term_id.to_string(),
+        channel_id: 1,
+        generation: 1,
+        history_end_line: 0,
+        modes: WireTermModes::default(),
+        facts: SessionFacts {
+            term_id: term_id.to_string(),
+            ..SessionFacts::default()
+        },
+        size_control: SizeControlPayload {
+            action: SizeControlAction::Grant,
+            leader_client_id: Some("orbit-tui".to_string()),
+            cols,
+            rows,
+        },
+    }
+}
+
+fn fixture_with_native_seat(tag: &str, readonly: bool, inline: bool) -> (TempRepo, AppState) {
+    let repo = TempRepo::new(tag);
+    create_task(repo.path(), "agents_demo");
+    bind_native_seat(repo.path(), "agents_demo", "term_demo");
+    let app = app_state(repo.path(), "agents_demo", readonly, inline, (120, 36));
+    (repo, app)
+}
+
+fn select_native_agents(app: &mut AppState) -> Vec<AppAction> {
+    app.reduce(key(KeyCode::Char('2'), KeyModifiers::NONE))
+}
+
+fn body_rect(app: &AppState) -> Rect {
+    let ui = compute_layout(
+        app,
+        Rect::new(0, 0, app.terminal_size.0, app.terminal_size.1),
+    );
+    let tr_area = ui.live_transcript_area.unwrap_or(ui.main_area);
+    let inner = pane_inner_rect(tr_area, ui.bordered);
+    split_transcript_inner(inner, false).body
+}
+
+fn mouse_click(col: u16, row: u16) -> AppEvent {
+    AppEvent::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: col,
+        row,
+        modifiers: KeyModifiers::NONE,
+    })
+}
+
+fn mouse_wheel_up(col: u16, row: u16) -> AppEvent {
+    AppEvent::Mouse(MouseEvent {
+        kind: MouseEventKind::ScrollUp,
+        column: col,
+        row,
+        modifiers: KeyModifiers::NONE,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// 1. Input router: prefix modes, Ctrl+C, key/paste encoding, inline/readonly
+// ---------------------------------------------------------------------------
+
+#[test]
+fn input_router_prefix_modes_ctrl_c_and_key_encoding() {
+    // Prefix parsing (default ctrl+], custom ctrl+b, fallback on unknown).
+    let default_prefix = PrefixKey::default();
+    assert_eq!(default_prefix.label, "ctrl+]");
+    assert_eq!(default_prefix.code, KeyCode::Char(']'));
+    assert_eq!(default_prefix.modifiers, KeyModifiers::CONTROL);
+    assert_eq!(default_prefix.literal_byte, 0x1d);
+    let custom = PrefixKey::parse("ctrl+b");
+    assert_eq!(custom.label, "ctrl+b");
+    assert_eq!(custom.code, KeyCode::Char('b'));
+    assert_eq!(custom.literal_byte, 0x02);
+    let fallback = PrefixKey::parse("not-a-prefix");
+    assert_eq!(fallback, PrefixKey::default());
+
+    let modes = TermModes::default();
+    let prefix_key = KeyEvent::new(KeyCode::Char(']'), KeyModifiers::CONTROL);
+    let custom_key = KeyEvent::new(KeyCode::Char('b'), KeyModifiers::CONTROL);
+
+    // Double-prefix sends literal prefix byte.
+    for (spec, pkey, expected_byte) in [
+        ("ctrl+]", prefix_key, 0x1du8),
+        ("ctrl+b", custom_key, 0x02u8),
+    ] {
+        let mut router = InputRouter::new(spec);
+        assert_eq!(
+            router.route_key(pkey, modes, false, false),
+            KeyRouteDecision::ModeChanged(TerminalInputMode::Passthrough)
+        );
+        assert_eq!(router.mode, TerminalInputMode::Passthrough);
+        assert_eq!(
+            router.route_key(pkey, modes, false, false),
+            KeyRouteDecision::PrefixArmed
+        );
+        assert_eq!(
+            router.route_key(pkey, modes, false, false),
+            KeyRouteDecision::SendToPty(vec![expected_byte])
+        );
+        assert_eq!(router.mode, TerminalInputMode::Passthrough);
+    }
+
+    // prefix + Esc exits Passthrough -> Navigation.
+    let mut router = InputRouter::new("ctrl+]");
+    router.route_key(prefix_key, modes, false, false);
+    assert_eq!(
+        router.route_key(prefix_key, modes, false, false),
+        KeyRouteDecision::PrefixArmed
+    );
+    assert_eq!(
+        router.route_key(
+            KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+            modes,
+            false,
+            false
+        ),
+        KeyRouteDecision::ModeChanged(TerminalInputMode::Navigation)
+    );
+    assert_eq!(router.mode, TerminalInputMode::Navigation);
+
+    // prefix + [ enters CopyScrollback.
+    router.route_key(prefix_key, modes, false, false);
+    router.route_key(prefix_key, modes, false, false);
+    assert_eq!(
+        router.route_key(
+            KeyEvent::new(KeyCode::Char('['), KeyModifiers::NONE),
+            modes,
+            false,
+            false
+        ),
+        KeyRouteDecision::ModeChanged(TerminalInputMode::CopyScrollback)
+    );
+    assert_eq!(router.mode, TerminalInputMode::CopyScrollback);
+    // Copy mode scroll actions.
+    assert_eq!(
+        router.route_key(
+            KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE),
+            modes,
+            false,
+            false
+        ),
+        KeyRouteDecision::CopyScroll(CopyScrollAction::Up(1))
+    );
+    assert_eq!(
+        router.route_key(
+            KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE),
+            modes,
+            false,
+            false
+        ),
+        KeyRouteDecision::CopyScroll(CopyScrollAction::BottomAndExit)
+    );
+    assert_eq!(router.mode, TerminalInputMode::Navigation);
+
+    // prefix + 1 exits passthrough and passes key to chrome tab switch.
+    router.route_key(prefix_key, modes, false, false);
+    router.route_key(prefix_key, modes, false, false);
+    let one = KeyEvent::new(KeyCode::Char('1'), KeyModifiers::NONE);
+    match router.route_key(one, modes, false, false) {
+        KeyRouteDecision::ExitAndPassToChrome(returned) => {
+            assert_eq!(returned.code, KeyCode::Char('1'))
+        }
+        other => panic!("expected ExitAndPassToChrome, got {other:?}"),
+    }
+    assert_eq!(router.mode, TerminalInputMode::Navigation);
+
+    // Inline/readonly block enter_passthrough with BlockedNotice.
+    let mut router = InputRouter::default();
+    match router.enter_passthrough(true, false) {
+        KeyRouteDecision::BlockedNotice(msg) => assert!(msg.contains("--inline"), "{msg}"),
+        other => panic!("expected inline BlockedNotice, got {other:?}"),
+    }
+    assert_eq!(router.mode, TerminalInputMode::Navigation);
+    match router.enter_passthrough(false, true) {
+        KeyRouteDecision::BlockedNotice(msg) => assert!(msg.contains("--readonly"), "{msg}"),
+        other => panic!("expected readonly BlockedNotice, got {other:?}"),
+    }
+    assert_eq!(router.mode, TerminalInputMode::Navigation);
+    assert_eq!(
+        router.enter_passthrough(false, false),
+        KeyRouteDecision::ModeChanged(TerminalInputMode::Passthrough)
+    );
+
+    // Kitty vs legacy Shift/Ctrl+Enter and application-cursor arrows.
+    let kitty = TermModes {
+        kitty_keyboard_flags: 1,
+        ..TermModes::default()
+    };
+    let shift_enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT);
+    let ctrl_enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL);
+    assert_eq!(encode_key(shift_enter, kitty), b"\x1b[13;2u");
+    assert_eq!(encode_key(ctrl_enter, kitty), b"\x1b[13;5u");
+    assert_eq!(encode_key(shift_enter, modes), b"\x1b\r");
+    assert_eq!(
+        encode_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), modes),
+        b"\r"
+    );
+    assert_eq!(encode_key(ctrl_enter, modes), b"\x1b[13;5u");
+    assert_eq!(
+        encode_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), kitty),
+        b"\r"
+    );
+
+    let up = KeyEvent::new(KeyCode::Up, KeyModifiers::NONE);
+    assert_eq!(
+        encode_key(
+            up,
+            TermModes {
+                application_cursor: true,
+                ..TermModes::default()
+            }
+        ),
+        b"\x1bOA"
+    );
+    assert_eq!(encode_key(up, modes), b"\x1b[A");
+
+    // Paste encoding: bracketed wrapper + breakout sanitization, and raw UTF-8 fallback.
+    let bracketed = TermModes {
+        bracketed_paste: true,
+        ..TermModes::default()
+    };
+    let pasted = encode_paste("hello\x1b[201~world", bracketed);
+    assert_eq!(pasted, b"\x1b[200~helloworld\x1b[201~");
+    let plain_paste = encode_paste("a\nb\r\nc", modes);
+    assert_eq!(plain_paste, b"a\rb\rc");
+    assert_eq!(encode_paste("中文🚀", modes), "中文🚀".as_bytes());
+
+    // AppState::reduce in Passthrough: Ctrl+C emits TermdDataIn 0x03 and never quits.
+    let (_repo, mut app) = fixture_with_native_seat("input-ctrl-c", false, false);
+    let actions = select_native_agents(&mut app);
+    assert!(
+        actions
+            .iter()
+            .any(|a| matches!(a, AppAction::TermdAttach { .. }))
+    );
+    app.reduce(AppEvent::Termd(native_attached_event("term_demo", 80, 24)));
+    app.reduce(AppEvent::Termd(TermdClientEvent::DataOut {
+        term_id: "term_demo".to_string(),
+        bytes: b"\x1b[2J\x1b[Hprompt> ".to_vec(),
+    }));
+    app.reduce(key(KeyCode::Char(']'), KeyModifiers::CONTROL));
+    assert_eq!(app.term_input.mode, TerminalInputMode::Passthrough);
+    let actions = app.reduce(key(KeyCode::Char('c'), KeyModifiers::CONTROL));
+    assert_eq!(
+        actions,
+        vec![AppAction::TermdDataIn {
+            term_id: "term_demo".to_string(),
+            bytes: vec![0x03],
+        }]
+    );
+    assert!(
+        !app.should_quit,
+        "Ctrl+C in passthrough must not quit orbit-tui"
+    );
+
+    // AppState prefix + 1 exits passthrough and switches tab to Board.
+    app.reduce(key(KeyCode::Char(']'), KeyModifiers::CONTROL));
+    app.reduce(key(KeyCode::Char('1'), KeyModifiers::NONE));
+    assert_eq!(app.term_input.mode, TerminalInputMode::Navigation);
+    assert_eq!(app.active_mode, ViewMode::Board);
+}
+
+// ---------------------------------------------------------------------------
+// 2. TerminalMirror: CJK/emoji/colors/clipping, resync, scrollback, exited
+// ---------------------------------------------------------------------------
+
+fn cell_text(buf: &Buffer, x: u16, y: u16) -> String {
+    buf.cell((x, y))
+        .map(|c| c.symbol().to_string())
+        .unwrap_or_default()
+}
+
+fn is_continuation_or_blank(s: &str) -> bool {
+    s.is_empty() || s == " "
+}
+
+#[test]
+fn terminal_view_cjk_emoji_colors_clipping_resync_scrollback_and_exited_banner() {
+    let theme = Theme::default();
+
+    // Wide CJK + emoji + truecolor/indexed/default colors into TestBackend.
+    let mut mirror = TerminalMirror::new("term_cjk", 40, 6);
+    mirror.apply_attached(
+        1,
+        1,
+        0,
+        WireTermModes::default(),
+        SessionFacts::default(),
+        SizeControlPayload {
+            action: SizeControlAction::Grant,
+            leader_client_id: Some("tui".to_string()),
+            cols: 40,
+            rows: 6,
+        },
+    );
+    mirror.apply_data_out(
+        b"\x1b[2J\x1b[H\x1b[38;2;10;20;30mRGB\x1b[0m \x1b[48;5;200mIDX\x1b[0m DEF\r\n\xe4\xb8\xad\xe6\x96\x87\xe6\xb5\x8b\xe8\xaf\x95 \xf0\x9f\x9a\x80",
+    );
+    let backend = TestBackend::new(40, 6);
+    let mut term = Terminal::new(backend).unwrap();
+    term.draw(|f| {
+        let _ = mirror.render_into_frame(f, f.area(), TerminalInputMode::Navigation, &theme, false);
+    })
+    .unwrap();
+    let buf = term.backend().buffer();
+    let rgb_cell = buf.cell((0, 0)).unwrap();
+    assert_eq!(rgb_cell.symbol(), "R");
+    assert_eq!(rgb_cell.fg, Color::Rgb(10, 20, 30));
+    let idx_cell = buf.cell((4, 0)).unwrap();
+    assert_eq!(idx_cell.symbol(), "I");
+    assert_eq!(idx_cell.bg, Color::Indexed(200));
+    let def_cell = buf.cell((8, 0)).unwrap();
+    assert_eq!(def_cell.symbol(), "D");
+    assert_eq!(
+        def_cell.fg,
+        Color::Reset,
+        "Color::Default must map to Color::Reset"
+    );
+    assert_eq!(def_cell.bg, Color::Reset);
+
+    // Wide CJK glyphs + zero-width continuation cells (never corrupted trailing cells).
+    assert_eq!(cell_text(buf, 0, 1), "中");
+    assert!(is_continuation_or_blank(&cell_text(buf, 1, 1)));
+    assert_eq!(cell_text(buf, 2, 1), "文");
+    assert!(is_continuation_or_blank(&cell_text(buf, 3, 1)));
+    assert_eq!(cell_text(buf, 4, 1), "测");
+    assert!(is_continuation_or_blank(&cell_text(buf, 5, 1)));
+    assert_eq!(cell_text(buf, 6, 1), "试");
+    assert!(is_continuation_or_blank(&cell_text(buf, 7, 1)));
+    assert_eq!(cell_text(buf, 8, 1), " ");
+    assert_eq!(cell_text(buf, 9, 1), "🚀");
+    assert!(is_continuation_or_blank(&cell_text(buf, 10, 1)));
+    assert_eq!(
+        cell_text(buf, 11, 1),
+        " ",
+        "cells after wide emoji stay blank"
+    );
+
+    // Top-left clipping when pane is smaller than logical PTY size: no panic, clean cutoff.
+    let small_backend = TestBackend::new(10, 3);
+    let mut small_term = Terminal::new(small_backend).unwrap();
+    small_term
+        .draw(|f| {
+            let _ =
+                mirror.render_into_frame(f, f.area(), TerminalInputMode::Navigation, &theme, false);
+        })
+        .unwrap();
+    let small_buf = small_term.backend().buffer();
+    assert_eq!(cell_text(small_buf, 0, 0), "R");
+    assert_eq!(cell_text(small_buf, 0, 1), "中");
+    assert_eq!(
+        cell_text(small_buf, 9, 1),
+        " ",
+        "straddling wide emoji must be clipped cleanly"
+    );
+
+    // Resync resets VT, restores WireTermModes, and clears fetched_history on generation change.
+    let mut mirror = TerminalMirror::new("term_resync", 20, 4);
+    mirror.apply_attached(
+        1,
+        1,
+        0,
+        WireTermModes::default(),
+        SessionFacts::default(),
+        SizeControlPayload {
+            action: SizeControlAction::Grant,
+            leader_client_id: Some("tui".to_string()),
+            cols: 20,
+            rows: 4,
+        },
+    );
+    mirror.apply_history_page(SessionReadScreenResult {
+        term_id: "term_resync".to_string(),
+        rows: vec![WireHistoryRow {
+            abs_line: 0,
+            spans: vec![WireStyledSpan {
+                text: "OLD-HISTORY".to_string(),
+                fg: WireColor::Default,
+                bg: WireColor::Default,
+                attrs: 0,
+            }],
+        }],
+        earliest_available_line: 0,
+        history_end_line: 10,
+        truncated: false,
+    });
+    assert!(!mirror.fetched_history.is_empty());
+    mirror.apply_data_out(b"STALE-SCREEN");
+    let resync = ResyncPayload {
+        history_end_line: 42,
+        cols: 20,
+        rows: 4,
+        modes: WireTermModes {
+            bracketed_paste: true,
+            kitty_keyboard_flags: 3,
+            ..WireTermModes::default()
+        },
+        generation: 2,
+        snapshot_bytes: 128,
+    };
+    mirror.apply_resync(&resync);
+    assert_eq!(mirror.generation, 2);
+    assert_eq!(mirror.base_abs_line, 42);
+    assert!(
+        mirror.fetched_history.is_empty(),
+        "generation change clears stale history"
+    );
+    assert!(mirror.modes.bracketed_paste);
+    assert_eq!(mirror.modes.kitty_keyboard_flags, 3);
+    assert!(!mirror.visible_plain_text().contains("STALE-SCREEN"));
+
+    // Scrollback anchoring while scrolled up + on-demand remote history stitching.
+    let mut mirror = TerminalMirror::new("term_scroll", 20, 4);
+    mirror.apply_resync(&ResyncPayload {
+        history_end_line: 10,
+        cols: 20,
+        rows: 4,
+        modes: WireTermModes::default(),
+        generation: 1,
+        snapshot_bytes: 0,
+    });
+    let mut burst = String::new();
+    for i in 0..10 {
+        burst.push_str(&format!("line-{i:02}\r\n"));
+    }
+    mirror.apply_data_out(burst.as_bytes());
+    assert!(
+        mirror.scroll_up(3).is_none(),
+        "local scrollback satisfies 3 lines"
+    );
+    assert_eq!(mirror.scroll_offset, 3);
+    assert_eq!(mirror.new_lines_while_scrolled, 0);
+    let prior_offset = mirror.scroll_offset;
+    mirror.apply_data_out(b"line-10\r\nline-11\r\n");
+    assert_eq!(
+        mirror.scroll_offset,
+        prior_offset + 2,
+        "new output must anchor the scrolled viewport"
+    );
+    assert_eq!(mirror.new_lines_while_scrolled, 2);
+
+    let local_len = mirror.vt.scrollback_len();
+    assert!(local_len > 0);
+    let request = mirror.scroll_up(local_len + 10);
+    let (start_abs_line, rows) =
+        request.expect("scrolling above local scrollback requests read_screen");
+    assert_eq!(start_abs_line, 0);
+    assert!(rows > 0);
+    mirror.apply_history_page(SessionReadScreenResult {
+        term_id: "term_scroll".to_string(),
+        rows: vec![
+            WireHistoryRow {
+                abs_line: 0,
+                spans: vec![WireStyledSpan {
+                    text: "REMOTE-0".to_string(),
+                    fg: WireColor::Indexed(3),
+                    bg: WireColor::Default,
+                    attrs: 1,
+                }],
+            },
+            WireHistoryRow {
+                abs_line: 1,
+                spans: vec![WireStyledSpan {
+                    text: "REMOTE-1".to_string(),
+                    fg: WireColor::Default,
+                    bg: WireColor::Default,
+                    attrs: 0,
+                }],
+            },
+        ],
+        earliest_available_line: 0,
+        history_end_line: 10,
+        truncated: false,
+    });
+    // Scroll to the very top so fetched remote row 0 is painted at row 0.
+    let max_off = mirror.max_scroll_offset();
+    mirror.scroll_up(max_off);
+    let mut buf = Buffer::empty(Rect::new(0, 0, 20, 4));
+    let _ = mirror.render_cells_to_buffer(
+        &mut buf,
+        Rect::new(0, 0, 20, 4),
+        TerminalInputMode::CopyScrollback,
+    );
+    let top_row: String = (0..20).map(|x| cell_text(&buf, x, 0)).collect();
+    assert!(
+        top_row.starts_with("REMOTE-0"),
+        "expected stitched remote history row, got {top_row:?}"
+    );
+    assert_eq!(buf.cell((0, 0)).unwrap().fg, Color::Indexed(3));
+
+    // Exited seat recovery banner preserves final screen contents.
+    let mut exited = TerminalMirror::new("term_exit", 70, 5);
+    exited.apply_attached(
+        1,
+        1,
+        0,
+        WireTermModes::default(),
+        SessionFacts::default(),
+        SizeControlPayload {
+            action: SizeControlAction::Grant,
+            leader_client_id: Some("tui".to_string()),
+            cols: 70,
+            rows: 5,
+        },
+    );
+    exited.apply_data_out(b"\x1b[2J\x1b[HFINAL-SCREEN\r\nsecond-line");
+    exited.apply_exited(Some(137), None);
+    let backend = TestBackend::new(70, 5);
+    let mut term = Terminal::new(backend).unwrap();
+    term.draw(|f| {
+        let _ = exited.render_into_frame(f, f.area(), TerminalInputMode::Navigation, &theme, false);
+    })
+    .unwrap();
+    let screen = {
+        let buf = term.backend().buffer();
+        let mut out = String::new();
+        for y in 0..5 {
+            for x in 0..70 {
+                out.push_str(&cell_text(buf, x, y));
+            }
+            out.push('\n');
+        }
+        out
+    };
+    assert!(
+        screen.contains("exited (code 137) — [r] Restart · [u] Unbind"),
+        "missing exited banner: {screen}"
+    );
+    assert!(
+        screen.contains("FINAL-SCREEN"),
+        "final screen lost: {screen}"
+    );
+    assert!(
+        screen.contains("second-line"),
+        "final screen lost: {screen}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// 3. Agents tab, spawn modal, mouse matrix, exited/unbind, inline guards
+// ---------------------------------------------------------------------------
+
+#[test]
+fn agents_tab_mouse_matrix_spawn_modal_and_inline_readonly_guards() {
+    // Tab 2 EN/ZH label + empty state `[n] Spawn & Bind Agent`.
+    let repo = TempRepo::new("agents-empty");
+    let status = read_global_status(repo.path(), true, false).unwrap();
+    let mut app = AppState::new(
+        repo.path().to_path_buf(),
+        status,
+        None,
+        false,
+        false,
+        (100, 30),
+    );
+    press(&mut app, KeyCode::Char('2'));
+    app.lang = UiLang::En;
+    let en_screen = render_text(&app, 100, 30);
+    assert!(
+        en_screen.contains("Agents"),
+        "missing EN Agents tab: {en_screen}"
+    );
+    assert!(
+        en_screen.contains("[n] Spawn & Bind Agent"),
+        "missing empty state spawn hint: {en_screen}"
+    );
+    app.lang = UiLang::Zh;
+    let zh_screen = render_text_compact(&app, 100, 30);
+    assert!(
+        zh_screen.contains("智能体"),
+        "missing ZH Agents tab: {zh_screen}"
+    );
+
+    // `[n]` opens SpawnAgent modal with tasks, roles, harnesses; cycling + Enter action.
+    let repo = TempRepo::new("agents-spawn");
+    create_task(repo.path(), "task_a");
+    create_task(repo.path(), "task_b");
+    let mut app = app_state(repo.path(), "task_a", false, false, (120, 36));
+    press(&mut app, KeyCode::Char('2'));
+    press(&mut app, KeyCode::Char('n'));
+    let expected_harnesses = interactive_harness_ids();
+    {
+        let Some(ModalState::SpawnAgent {
+            tasks,
+            roles,
+            harnesses,
+            active_field,
+            replace,
+            ..
+        }) = app.modal.as_ref()
+        else {
+            panic!("expected SpawnAgent modal, got {:?}", app.modal);
+        };
+        assert!(tasks.contains(&"task_a".to_string()), "{tasks:?}");
+        assert!(tasks.contains(&"task_b".to_string()), "{tasks:?}");
+        assert!(roles.contains(&"planner".to_string()), "{roles:?}");
+        assert!(roles.contains(&"executor".to_string()), "{roles:?}");
+        assert_eq!(harnesses, &expected_harnesses);
+        assert_eq!(*active_field, 0);
+        assert!(!replace);
+    }
+    // Cycle task -> role -> harness -> replace, then Enter emits SpawnNativeAgent.
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Right);
+    let expected = match app.modal.as_ref().unwrap() {
+        ModalState::SpawnAgent {
+            tasks,
+            task_idx,
+            roles,
+            role_idx,
+            harnesses,
+            harness_idx,
+            replace,
+            active_field,
+            ..
+        } => {
+            assert_eq!(*active_field, 3);
+            assert!(*replace, "replace toggle should flip on Right");
+            (
+                tasks[*task_idx].clone(),
+                roles[*role_idx].clone(),
+                harnesses[*harness_idx].clone(),
+                *replace,
+            )
+        }
+        other => panic!("expected SpawnAgent modal, got {other:?}"),
+    };
+    let actions = press(&mut app, KeyCode::Enter);
+    assert_eq!(actions.len(), 1, "expected one spawn action: {actions:?}");
+    match &actions[0] {
+        AppAction::SpawnNativeAgent(act) => {
+            assert_eq!(act.task_id, expected.0);
+            assert_eq!(act.role, expected.1);
+            assert_eq!(act.harness, expected.2);
+            assert_eq!(act.replace, expected.3);
+            assert!(act.replace);
+        }
+        other => panic!("expected SpawnNativeAgent, got {other:?}"),
+    }
+
+    // `--readonly` blocks `[n]` with a warning toast.
+    let repo = TempRepo::new("agents-readonly");
+    create_task(repo.path(), "ro_task");
+    let mut ro_app = app_state(repo.path(), "ro_task", true, false, (100, 30));
+    press(&mut ro_app, KeyCode::Char('2'));
+    press(&mut ro_app, KeyCode::Char('n'));
+    assert!(
+        ro_app.modal.is_none(),
+        "readonly must not open SpawnAgent modal"
+    );
+    let toast = ro_app.toast.as_ref().expect("readonly toast");
+    assert_eq!(toast.level, ToastLevel::Warn);
+    assert!(
+        toast.text.contains("--readonly"),
+        "unexpected readonly toast: {}",
+        toast.text
+    );
+
+    // Bind NativeTermd seat: switching to Agents emits TermdAttach + TermdResize and renders.
+    let (_repo, mut app) = fixture_with_native_seat("agents-native", false, false);
+    let actions = select_native_agents(&mut app);
+    let expected_dims = app.native_terminal_viewport_dims().expect("viewport dims");
+    assert!(
+        actions.iter().any(|a| matches!(
+            a,
+            AppAction::TermdAttach { term_id, size_leader_eligible }
+                if term_id == "term_demo" && *size_leader_eligible
+        )),
+        "missing TermdAttach in {actions:?}"
+    );
+    assert!(
+        actions.iter().any(|a| matches!(
+            a,
+            AppAction::TermdResize { term_id, cols, rows }
+                if term_id == "term_demo" && (*cols, *rows) == expected_dims
+        )),
+        "missing TermdResize in {actions:?}"
+    );
+    app.reduce(AppEvent::Termd(native_attached_event(
+        "term_demo",
+        expected_dims.0,
+        expected_dims.1,
+    )));
+    app.reduce(AppEvent::Termd(TermdClientEvent::DataOut {
+        term_id: "term_demo".to_string(),
+        bytes: b"\x1b[2J\x1b[HHELLO_AGENTS_TERMINAL\r\nlive prompt> ".to_vec(),
+    }));
+    let screen = render_text(&app, 120, 36);
+    assert!(
+        screen.contains("Agents · Terminal"),
+        "missing terminal pane title: {screen}"
+    );
+    assert!(
+        screen.contains("termd://term_demo"),
+        "missing termd handle: {screen}"
+    );
+    assert!(
+        screen.contains("HELLO_AGENTS_TERMINAL"),
+        "missing live terminal screen: {screen}"
+    );
+
+    // Mouse routing matrix.
+    let body = body_rect(&app);
+    let click_col = body.x + 1;
+    let click_row = body.y + 1;
+
+    // Click inside terminal body enters Passthrough.
+    let actions = app.reduce(mouse_click(click_col, click_row));
+    assert_eq!(app.term_input.mode, TerminalInputMode::Passthrough);
+    assert!(
+        actions.iter().any(|a| matches!(
+            a,
+            AppAction::TermdFocus { term_id, focused: true } if term_id == "term_demo"
+        )),
+        "expected TermdFocus on click: {actions:?}"
+    );
+
+    // With mouse tracking + Passthrough + scroll_offset 0, wheel forwards SGR mouse bytes.
+    app.reduce(AppEvent::Termd(TermdClientEvent::DataOut {
+        term_id: "term_demo".to_string(),
+        bytes: b"\x1b[?1000h\x1b[?1006h".to_vec(),
+    }));
+    assert!(app.term_mirrors["term_demo"].modes.mouse_tracking());
+    let actions = app.reduce(mouse_wheel_up(click_col, click_row));
+    match actions.as_slice() {
+        [AppAction::TermdDataIn { term_id, bytes }] => {
+            assert_eq!(term_id, "term_demo");
+            assert!(
+                bytes.starts_with(b"\x1b[<64;"),
+                "expected SGR wheel-up mouse report, got {:?}",
+                String::from_utf8_lossy(bytes)
+            );
+        }
+        other => panic!("expected forwarded TermdDataIn, got {other:?}"),
+    }
+    assert_eq!(app.term_input.mode, TerminalInputMode::Passthrough);
+    assert_eq!(app.term_mirrors["term_demo"].scroll_offset, 0);
+
+    // Without mouse tracking, wheel enters CopyScrollback and scrolls locally.
+    app.reduce(AppEvent::Termd(TermdClientEvent::DataOut {
+        term_id: "term_demo".to_string(),
+        bytes: b"\x1b[?1000l\x1b[?1006l".to_vec(),
+    }));
+    let mut lines = Vec::new();
+    for i in 0..80 {
+        lines.extend_from_slice(format!("scroll-line-{i:02}\r\n").as_bytes());
+    }
+    app.reduce(AppEvent::Termd(TermdClientEvent::DataOut {
+        term_id: "term_demo".to_string(),
+        bytes: lines,
+    }));
+    let actions = app.reduce(mouse_wheel_up(click_col, click_row));
+    assert_eq!(app.term_input.mode, TerminalInputMode::CopyScrollback);
+    assert!(
+        app.term_mirrors["term_demo"].scroll_offset > 0,
+        "wheel must scroll locally in copy mode"
+    );
+    assert!(
+        !actions
+            .iter()
+            .any(|a| matches!(a, AppAction::TermdDataIn { .. })),
+        "wheel without mouse tracking must not forward PTY bytes: {actions:?}"
+    );
+
+    // Click on top bar exits Passthrough to Navigation.
+    app.term_input.exit_to_navigation();
+    app.reduce(mouse_click(click_col, click_row));
+    assert_eq!(app.term_input.mode, TerminalInputMode::Passthrough);
+    let ui = compute_layout(
+        &app,
+        Rect::new(0, 0, app.terminal_size.0, app.terminal_size.1),
+    );
+    let tab_rect = ui.task_tabs.first().expect("top bar task tab").0;
+    app.reduce(mouse_click(tab_rect.x + tab_rect.width / 2, tab_rect.y));
+    assert_eq!(app.term_input.mode, TerminalInputMode::Navigation);
+
+    // Click on left Tasks tree exits Passthrough to Navigation.
+    app.reduce(mouse_click(click_col, click_row));
+    assert_eq!(app.term_input.mode, TerminalInputMode::Passthrough);
+    let ui = compute_layout(
+        &app,
+        Rect::new(0, 0, app.terminal_size.0, app.terminal_size.1),
+    );
+    let roles_area = ui.live_roles_area.expect("left Tasks tree area");
+    // Click a blank row at the bottom of the Tasks tree so selection stays on the
+    // native seat while the click still exits Passthrough -> Navigation.
+    let blank_row = roles_area.bottom().saturating_sub(2);
+    assert!(
+        !ui.live_nav_rows.iter().any(|(r, _)| r.y == blank_row),
+        "expected blank row below nav rows"
+    );
+    app.reduce(mouse_click(roles_area.x + 1, blank_row));
+    assert_eq!(app.term_input.mode, TerminalInputMode::Navigation);
+
+    // Paste in Passthrough emits TermdDataIn (bracketed paste sanitized).
+    app.term_input.exit_to_navigation();
+    app.reduce(mouse_click(click_col, click_row));
+    assert_eq!(app.term_input.mode, TerminalInputMode::Passthrough);
+    app.reduce(AppEvent::Termd(TermdClientEvent::DataOut {
+        term_id: "term_demo".to_string(),
+        bytes: b"\x1b[?2004h".to_vec(),
+    }));
+    let actions = app.reduce(AppEvent::Paste("pasted\ntext".to_string()));
+    match actions.as_slice() {
+        [AppAction::TermdDataIn { term_id, bytes }] => {
+            assert_eq!(term_id, "term_demo");
+            assert_eq!(bytes, b"\x1b[200~pasted\ntext\x1b[201~");
+        }
+        other => panic!("expected paste TermdDataIn, got {other:?}"),
+    }
+
+    // Exited seat recovery: `r` emits SpawnNativeAgent replace; `u` opens ConfirmUnbind.
+    app.reduce(AppEvent::Termd(TermdClientEvent::SessionExited {
+        term_id: "term_demo".to_string(),
+        exit_code: Some(137),
+        signal: None,
+    }));
+    assert_eq!(app.term_input.mode, TerminalInputMode::Navigation);
+    let actions = press(&mut app, KeyCode::Char('r'));
+    match actions.as_slice() {
+        [AppAction::SpawnNativeAgent(act)] => {
+            assert_eq!(act.task_id, "agents_demo");
+            assert_eq!(act.role, "executor");
+            assert_eq!(act.harness, "pi");
+            assert!(act.replace, "restart must replace the exited seat");
+        }
+        other => panic!("expected SpawnNativeAgent replace, got {other:?}"),
+    }
+    press(&mut app, KeyCode::Char('u'));
+    match app.modal.as_ref() {
+        Some(ModalState::ConfirmUnbind { task_id, seats, .. }) => {
+            assert_eq!(task_id, "agents_demo");
+            assert!(!seats.is_empty());
+        }
+        other => panic!("expected ConfirmUnbind modal, got {other:?}"),
+    }
+
+    // `--inline` renders the passthrough-disabled banner and blocks Enter/click passthrough.
+    let (_repo, mut inline_app) = fixture_with_native_seat("agents-inline", false, true);
+    let actions = select_native_agents(&mut inline_app);
+    assert!(
+        actions.iter().any(|a| matches!(
+            a,
+            AppAction::TermdAttach { term_id, size_leader_eligible: false } if term_id == "term_demo"
+        )),
+        "inline must attach non-leader: {actions:?}"
+    );
+    assert!(
+        !actions
+            .iter()
+            .any(|a| matches!(a, AppAction::TermdResize { .. })),
+        "inline must not send resize: {actions:?}"
+    );
+    let dims = inline_app.native_terminal_viewport_dims().unwrap();
+    inline_app.reduce(AppEvent::Termd(native_attached_event(
+        "term_demo",
+        dims.0,
+        dims.1,
+    )));
+    inline_app.reduce(AppEvent::Termd(TermdClientEvent::DataOut {
+        term_id: "term_demo".to_string(),
+        bytes: b"\x1b[2J\x1b[HINLINE_SCREEN".to_vec(),
+    }));
+    let inline_screen = render_text(&inline_app, 120, 36);
+    assert!(
+        inline_screen.contains("--inline mode: interactive terminal passthrough disabled"),
+        "missing inline notice banner: {inline_screen}"
+    );
+    let actions = press(&mut inline_app, KeyCode::Enter);
+    assert!(
+        actions.is_empty(),
+        "inline Enter must not emit actions: {actions:?}"
+    );
+    assert_eq!(inline_app.term_input.mode, TerminalInputMode::Navigation);
+    assert!(
+        inline_app
+            .toast
+            .as_ref()
+            .is_some_and(|t| t.level == ToastLevel::Warn && t.text.contains("--inline"))
+    );
+    inline_app.toast = None;
+    let body = body_rect(&inline_app);
+    let actions = inline_app.reduce(mouse_click(body.x + 1, body.y + 1));
+    assert!(
+        !actions
+            .iter()
+            .any(|a| matches!(a, AppAction::TermdFocus { focused: true, .. })),
+        "inline click must not focus terminal: {actions:?}"
+    );
+    assert_eq!(inline_app.term_input.mode, TerminalInputMode::Navigation);
+    assert!(
+        inline_app
+            .toast
+            .as_ref()
+            .is_some_and(|t| t.level == ToastLevel::Warn && t.text.contains("--inline"))
+    );
+}
+
+// ---------------------------------------------------------------------------
+// 4. Architecture guard: UI-agnostic termd_client + zero orbitd dependency
+// ---------------------------------------------------------------------------
+
+#[test]
+fn architecture_ui_agnostic_termd_client_and_zero_orbitd_dependency() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let client_src = fs::read_to_string(root.join("src/termd_client.rs")).unwrap();
+    // Audit actual code/imports, skipping doc/line comments (same pattern as
+    // stage03_phase_a_theme_symbols.rs).
+    let code: String = client_src
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    for forbidden in ["ratatui", "crossterm", "AppState"] {
+        assert!(
+            !code.contains(forbidden),
+            "termd_client.rs code must stay UI-agnostic (found {forbidden:?})"
+        );
+    }
+    let cargo_toml = fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    for forbidden in ["orbitd", "orbit-termd", "orbit_termd"] {
+        assert!(
+            !cargo_toml.contains(forbidden),
+            "orbit-tui Cargo.toml must not depend on {forbidden:?}"
+        );
+    }
+}
