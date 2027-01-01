@@ -304,6 +304,14 @@ pub fn install_global(req: InstallGlobalRequest) -> Result<InstallGlobalReport, 
         resolved_transport.default = Some(normalize_transport_setting(raw_tr)?);
     }
     let effective_default_transport = resolved_transport.default.clone();
+    let preserved_tui = existing_global
+        .as_ref()
+        .map(|g| g.tui.clone())
+        .unwrap_or_default();
+    let preserved_termd = existing_global
+        .as_ref()
+        .map(|g| g.termd.clone())
+        .unwrap_or_default();
     let preserved_live_history = existing_global.as_ref().and_then(|g| g.live_history_lines);
     let preserved_live_thoughts = existing_global.as_ref().and_then(|g| g.live_show_thoughts);
     let resolved_exec_mode = existing_global
@@ -327,6 +335,8 @@ pub fn install_global(req: InstallGlobalRequest) -> Result<InstallGlobalReport, 
         acp_harnesses,
         acp_profiles: preserved_acp_profiles,
         transport: resolved_transport,
+        tui: preserved_tui,
+        termd: preserved_termd,
         live_history_lines: preserved_live_history,
         live_show_thoughts: preserved_live_thoughts,
         language: resolved_lang.clone(),

@@ -592,6 +592,7 @@ fn scenario_04_slices_panel_and_three_valued_liveness_badges() {
                 host: None,
                 pid: None,
                 handle: None,
+                termd_generation: None,
                 acp_session_id: None,
                 cwd: None,
                 model: None,

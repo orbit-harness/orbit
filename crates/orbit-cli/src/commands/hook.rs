@@ -59,9 +59,10 @@ fn normalize<'a>(args: &'a HookReport, data: &'a Value) -> Option<(SeatRuntimeSt
         "PreInvocation" | "UserPromptSubmit" | "PreToolUse" | "PostToolUse" | "agent_start"
         | "working" => (Working, event),
         "Notification" => match field(data, "notification_type").or_else(|| field(data, "type")) {
-            Some("permission_prompt" | "elicitation_dialog") | None => (Blocked, event),
+            Some("permission_prompt" | "elicitation_dialog") => (Blocked, event),
             Some("idle_prompt") => (Idle, event),
-            Some(_) => return None,
+            None if canonical(&args.harness) == "claude-code" => (Blocked, event),
+            Some(_) | None => return None,
         },
         "PermissionRequest" | "Elicitation" | "blocked" => (Blocked, event),
         "idle" => (Idle, event),
@@ -86,7 +87,12 @@ fn push_handle_variants(result: &mut Vec<String>, raw: &str) {
             result.push(val);
         }
     };
-    if let Some(rest) = raw.strip_prefix("rex://") {
+    if let Some(rest) = raw.strip_prefix("termd://") {
+        push(raw.to_owned());
+        if !rest.is_empty() {
+            push(rest.to_owned());
+        }
+    } else if let Some(rest) = raw.strip_prefix("rex://") {
         push(raw.to_owned());
         push(rest.to_owned());
     } else if raw.starts_with("block:") {
@@ -108,6 +114,22 @@ fn handles(explicit: Option<&str>, get: impl Fn(&str) -> Option<String>) -> Vec<
     let mut result = Vec::new();
     if let Some(h) = explicit {
         push_handle_variants(&mut result, h);
+        // When an explicit `termd://` handle is supplied, never mix in outer mux env vars.
+        if h.trim().starts_with("termd://") {
+            return result;
+        }
+    }
+    // `ORBIT_TERMD_TERM_ID` short-circuits inherited outer-mux env vars so launching `termd`
+    // from inside tmux/Herdr/Rex never triggers `SelectOutcome::Ambiguous`.
+    if let Some(t) = get("ORBIT_TERMD_TERM_ID") {
+        let prefixed = if t.starts_with("termd://") {
+            t
+        } else {
+            format!("termd://{t}")
+        };
+        result.clear();
+        push_handle_variants(&mut result, &prefixed);
+        return result;
     }
     if let Some(p) = get("TMUX_PANE") {
         push_handle_variants(&mut result, &p);
@@ -400,6 +422,27 @@ fn report(
             return Ok(());
         }
     };
+    let reported_generation = args.generation.or_else(|| {
+        std::env::var("ORBIT_TERMD_GENERATION")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+    });
+    if let Some(expected_gen) = seat.termd_generation
+        && let Some(got_gen) = reported_generation
+        && got_gen != expected_gen
+    {
+        log_drop(
+            Some(&root),
+            "generation_mismatch",
+            &args.harness,
+            event,
+            handles,
+            agent,
+            pid,
+            &cwd,
+        );
+        return Ok(());
+    }
     let canonical_harness = canonical(&args.harness);
     let cwd_str = cwd.to_str().filter(|s| !s.trim().is_empty());
     let effective_pid = if should_preserve_pane_pid(seat.pid, pid, seat.host.as_deref()) {
@@ -519,6 +562,7 @@ mod tests {
             agent_session_id: None,
             cwd: None,
             handle: None,
+            generation: None,
             no_stdin: false,
         }
     }

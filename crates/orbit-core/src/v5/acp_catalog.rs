@@ -190,6 +190,56 @@ pub fn format_cold_resume_command(harness: &str, session_id: &str) -> Option<Str
     Some(parts.join(" "))
 }
 
+/// Resolve the interactive TUI launch command (`interactive_cmd`) for a known harness id or alias
+/// from `orbit/adapters/harnesses.json` (used when spawning native `termd` seats).
+pub fn resolve_interactive_command(harness: &str) -> Option<Vec<String>> {
+    let canonical = canonicalize_harness_id(harness)?;
+    let arr = EMBEDDED_HARNESSES
+        .get("harnesses")
+        .and_then(|h| h.get(&canonical))
+        .and_then(|e| e.get("wake_capabilities"))
+        .and_then(|w| w.get("interactive_cmd"))
+        .and_then(Value::as_array)
+        .or_else(|| {
+            EMBEDDED_HARNESSES
+                .get("acp_agents")
+                .and_then(|a| a.get(&canonical))
+                .and_then(|e| e.get("interactive_cmd"))
+                .and_then(Value::as_array)
+        })?;
+    let parts: Vec<String> = arr
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+    (!parts.is_empty()).then_some(parts)
+}
+
+/// Return canonical harness ids that declare an `interactive_cmd` for spawning inside `termd`.
+pub fn interactive_harness_ids() -> Vec<String> {
+    let mut out = Vec::new();
+    for id in installable_harness_ids() {
+        if resolve_interactive_command(&id).is_some() {
+            out.push(id);
+        }
+    }
+    if let Some(agents) = EMBEDDED_HARNESSES
+        .get("acp_agents")
+        .and_then(Value::as_object)
+    {
+        for id in agents.keys() {
+            if !out.iter().any(|existing| existing == id)
+                && resolve_interactive_command(id).is_some()
+            {
+                out.push(id.clone());
+            }
+        }
+    }
+    out
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AcpHarnessSpec {
     pub id: String,

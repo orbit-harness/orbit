@@ -1398,6 +1398,16 @@ pub fn bind_seat(
     bind_role(root, req, lock_timeout)
 }
 
+/// Bind a human-controlled `native_termd` session while persisting its authoritative `termd_generation`.
+pub fn bind_seat_with_generation(
+    root: &Path,
+    req: BindRoleRequest,
+    termd_generation: Option<u64>,
+    lock_timeout: f64,
+) -> Result<SessionRecord, OrbitError> {
+    orbit_core::v5::sessions::bind_role_with_generation(root, req, termd_generation, lock_timeout)
+}
+
 /// Unbind `(task_id, role)`.
 pub fn unbind_seat(
     root: &Path,

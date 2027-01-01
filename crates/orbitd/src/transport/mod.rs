@@ -678,6 +678,7 @@ mod tests {
                 harness: Some("antigravity".to_string()),
                 transport: TransportKind::Acp,
                 handle: Some("cmd:agy acp --stdio".to_string()),
+                termd_generation: None,
                 acp_session_id: Some("conv-123".to_string()),
                 cwd: None,
                 model: None,

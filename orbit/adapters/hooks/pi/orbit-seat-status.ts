@@ -13,6 +13,8 @@ const RETRYABLE_ERROR_RE =
 let sawUiSession = false;
 
 function detectPaneHandle() {
+  const termd = process.env.ORBIT_TERMD_TERM_ID?.trim();
+  if (termd) return termd.startsWith("termd://") ? termd : "termd://" + termd;
   const tmux = process.env.TMUX_PANE?.trim();
   if (tmux) return tmux;
   const rex = process.env.REX_BLOCK?.trim();
@@ -20,6 +22,11 @@ function detectPaneHandle() {
   const pane = process.env.HERDR_PANE_ID?.trim();
   const session = process.env.HERDR_SESSION?.trim();
   if (pane) return "herdr://" + (session ? session + "/" : "") + pane;
+}
+
+function detectTermdGeneration() {
+  const gen = process.env.ORBIT_TERMD_GENERATION?.trim();
+  return gen && /^\d+$/.test(gen) ? gen : undefined;
 }
 
 // Serialize writes so a slow heartbeat cannot restore Working after agent_end.
@@ -53,10 +60,12 @@ function drainReportQueue(): void {
   try {
     const body = { cwd: process.cwd(), ...payload };
     const handle = detectPaneHandle();
+    const generation = detectTermdGeneration();
     const child = spawn(
       ORBIT_BIN,
       ["hook", "report", "--harness", "pi", "--pid", String(process.pid),
-        ...(handle ? ["--handle", handle] : [])],
+        ...(handle ? ["--handle", handle] : []),
+        ...(generation ? ["--generation", generation] : [])],
       { stdio: ["pipe", "ignore", "ignore"], windowsHide: true },
     );
     timer = setTimeout(() => {

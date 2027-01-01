@@ -1235,5 +1235,7 @@ pub(crate) struct HookReport {
     #[arg(long)]
     pub handle: Option<String>,
     #[arg(long)]
+    pub generation: Option<u64>,
+    #[arg(long)]
     pub no_stdin: bool,
 }

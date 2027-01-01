@@ -1,19 +1,26 @@
 //! Pure-Rust Orbit Native Transport & Multi-Client Control Protocol (`crates/orbit-protocol`,
-//! RFC 0004).
+//! RFC 0004 & RFC 0008).
 //!
-//! Shared by `termd`, `orbitd`, `orbit-cli`, `orbit-tui`, and future `orbit-app`.
+//! Shared by `orbit-termd`, `orbitd`, `orbit-cli`, `orbit-tui`, and future `orbit-app`.
 //! Strictly zero UI, PTY, storage, or async-runtime dependencies.
 
 pub mod arbitration;
+pub mod endpoint;
 pub mod error;
 pub mod frame;
 pub mod handshake;
 pub mod osc;
 pub mod rpc;
+pub mod screen_guard;
 pub mod watch;
 
 pub use arbitration::{
-    AttachedClient, CreditGrantOutcome, OutputDelivery, ResizeDecision, SessionArbitrator,
+    AttachedClient, AutoInputContext, ClientSlotKey, CreditGrantOutcome, OutputDelivery,
+    ReserveAutoInputDecision, ResizeDecision, SessionArbitrator,
+};
+pub use endpoint::{
+    EndpointEnv, EndpointError, EndpointPlatform, LINUX_UNIX_SOCKET_MAX_BYTES,
+    MACOS_UNIX_SOCKET_MAX_BYTES, TermdEndpoint, resolve_termd_endpoint,
 };
 pub use error::{
     ERR_CODE_OBSERVER_READONLY, ERR_CODE_ROLE_FORBIDDEN, ERR_CODE_WIRE_CAPABILITY_MISSING,
@@ -21,16 +28,18 @@ pub use error::{
 };
 pub use frame::{
     AutomaticInputPayload, ClosePayload, DEFAULT_ATTACH_CREDIT_BYTES, DEFAULT_QUIET_WINDOW_MS,
-    FRAME_HEADER_LEN, Frame, FrameDecoder, FrameKind, INITIAL_REPAINT_BURST_CAP_BYTES,
-    MAX_FRAME_PAYLOAD, Osc7501StatusRecord, ResizePayload, SessionFacts, SizeControlAction,
-    SizeControlPayload, TermLiveness,
+    ExternalSeatStatus, FRAME_HEADER_LEN, Frame, FrameDecoder, FrameKind,
+    INITIAL_REPAINT_BURST_CAP_BYTES, MAX_FRAME_PAYLOAD, OpOutcome, Osc7501StatusRecord,
+    ResizePayload, ResyncPayload, SessionFacts, SizeControlAction, SizeControlPayload,
+    TermLiveness, WireTermModes,
 };
 pub use handshake::{
-    CAP_AUTOMATIC_INPUT, CAP_CREDIT_FLOW_CONTROL, CAP_FRAMED_MUX_V1, CAP_NATIVE_TERMD,
-    CAP_OBSERVER_MODE, CAP_OSC_7501_V04, CAP_OSC_7577, ClientRole, HelloParams, HelloResult,
-    MIN_TERMD_PROTOCOL_VERSION, PHASE1_MAX_LINE_BYTES, ProtocolCapabilities,
-    TERMD_PROTOCOL_VERSION, WireCapabilities, decode_ndjson_line, encode_ndjson_line,
-    negotiate_termd_hello, verify_server_hello,
+    CAP_AUTOMATIC_INPUT, CAP_CREDIT_FLOW_CONTROL, CAP_FRAMED_MUX_V1, CAP_GRID_DELTA,
+    CAP_INPUT_OWNER, CAP_NATIVE_TERMD, CAP_OBSERVER_MODE, CAP_OSC_7501_V04, CAP_OSC_7577,
+    CAP_REMOTE_PTY, CAP_RESYNC_BARRIER_V1, CAP_SCROLL_VIEW, CAP_SEAT_STATUS_GUARD, CAP_TERM_MODES,
+    ClientRole, HelloParams, HelloResult, MIN_TERMD_PROTOCOL_VERSION, PHASE1_MAX_LINE_BYTES,
+    ProtocolCapabilities, TERMD_PROTOCOL_VERSION, WireCapabilities, decode_ndjson_line,
+    encode_ndjson_line, negotiate_termd_hello, verify_server_hello,
 };
 pub use osc::{
     OSC_7501_CAPABILITY_REPLY, OSC_7501_MAX_RECORDS, OSC_7501_MAX_SEQ_BYTES, Osc7501BlockedKind,
@@ -40,10 +49,19 @@ pub use rpc::{
     EVENT_FACTS_CHANGED, EVENT_LEADER_CHANGED, EVENT_SESSION_CREATED, EVENT_SESSION_EXITED,
     InjectWakeStatus, JSONRPC_VERSION, METHOD_HELLO, METHOD_PING, METHOD_SESSION_ATTACH,
     METHOD_SESSION_CLAIM_SIZE_LEADER, METHOD_SESSION_CREATE, METHOD_SESSION_DETACH,
-    METHOD_SESSION_GET, METHOD_SESSION_INJECT_WAKE, METHOD_SESSION_LIST, METHOD_SESSION_TERMINATE,
-    PingResult, RpcErrorObject, RpcNotification, RpcRequest, RpcResponse, SessionAttachParams,
-    SessionAttachResult, SessionCreateParams, SessionInjectWakeResult, SessionSummary,
-    SnapshotMode, role_allows_method,
+    METHOD_SESSION_GET, METHOD_SESSION_GET_OP_RESULT, METHOD_SESSION_INJECT_WAKE,
+    METHOD_SESSION_LIST, METHOD_SESSION_READ_SCREEN, METHOD_SESSION_TERMINATE, PingResult,
+    RpcErrorObject, RpcNotification, RpcRequest, RpcResponse, SessionAttachParams,
+    SessionAttachResult, SessionCreateParams, SessionCreateResult, SessionGetOpResultParams,
+    SessionGetOpResultResult, SessionInjectWakeParams, SessionInjectWakeResult,
+    SessionReadScreenParams, SessionReadScreenResult, SessionSummary, SnapshotMode, WireColor,
+    WireHistoryRow, WireStyledSpan, role_allows_method,
+};
+pub use screen_guard::{
+    HarnessInputProfile, harness_input_profile, has_empty_idle_prompt_at_bottom,
+    has_interactive_modal_prompt, has_tui_busy_indicator, has_unsent_draft,
+    has_unsent_draft_for_harness, normalize_harness_alias, normalize_screen_for_stability,
+    prompt_contains_unsent_text, strip_ansi_sequences,
 };
 pub use watch::{SeatModel, WatchClientRole, WatchTarget};
 
@@ -59,6 +77,24 @@ mod tests {
         assert_eq!(&encoded[0..4], &0u32.to_be_bytes());
         assert_eq!(encoded[4], 0x01);
         assert_eq!(Frame::decode_exact(&encoded).unwrap(), ctrl);
+
+        let resync = Frame::resync(
+            1,
+            &ResyncPayload {
+                history_end_line: 42,
+                cols: 160,
+                rows: 48,
+                modes: WireTermModes::default(),
+                generation: 2,
+                snapshot_bytes: 1024,
+            },
+        )
+        .unwrap();
+        assert_eq!(resync.kind.as_u8(), 0x0B);
+        assert_eq!(
+            Frame::decode_exact(&resync.encode().unwrap()).unwrap(),
+            resync
+        );
 
         // Channel rules: CONTROL_JSON on channel 1 rejected; DATA_OUT on channel 0 rejected
         assert!(matches!(
@@ -147,6 +183,7 @@ mod tests {
             require_idle: true,
             require_empty_draft: true,
             quiet_window_ms: 2500,
+            seat_status: None,
         };
         assert_eq!(
             arb.evaluate_automatic_input(ClientRole::Orchestrator, &wake, 6000, false)
