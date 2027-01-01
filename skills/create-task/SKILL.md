@@ -10,8 +10,8 @@ Run only when invoked. Bare `/create-task` or `/create-task <goal>` is **recomme
 
 ## Pre-flight (1 turn)
 
-1. Run **one** command: `orbit status --format text && orbit seats --format text && orbit role list --format text && echo "HERDR=${HERDR_PANE_ID:-} REX=${REX_BLOCK:-} TMUX=${TMUX_PANE:-}"` (fallback: `coord.py status --format text`), reading `~/.config/orbit/settings.json` in parallel. If uninitialized, confirm `orbit init` first.
-2. Check if **already bound** via `$HERDR_PANE_ID`, `$REX_BLOCK`, `$TMUX_PANE`, or Session ID (no PID trees). If bound, confirm unbinding first.
+1. Run **one** command: `orbit status --format text && orbit seats --current --format text && orbit seats --format text && orbit role list --format text` (fallback: `coord.py status --format text`), reading `~/.config/orbit/settings.json` in parallel. If uninitialized, confirm `orbit init` first.
+2. Check if **already bound** via `orbit seats --current` (`$HERDR_PANE_ID`/`$REX_BLOCK`/`$TMUX_PANE` exact `handle=`; no prefix/PID match). If bound, confirm unbinding first.
 3. If another active task occupies the checkout, offer `--worktree <path>` and `--write-scope`.
 
 ## Guided flow (skip answered steps)
@@ -28,4 +28,4 @@ Run only when invoked. Bare `/create-task` or `/create-task <goal>` is **recomme
 
 ## Execute (1 step)
 
-Run `orbit init-task --task <task_id> --goal "<goal>" --by <planner|solo> --mode <cowork|solo>` (defaults to `auto-wake`; pass `--execution manual`, `--worktree <path>`, or `--write-scope`; `orbit mode` edits existing tasks). `orbit init-task` creates the board only; if binding (after confirmed `orbit unbind`), auto-generate `--session` (never ask user) and run `orbit bind` (`--slot <name>` for multi-seat; no `--help`/multiplexer probes; `herdr_pane`/`rex_block`/`tmux_pane` use unbound env directly, ask `--handle` only if empty/colliding; or `--acp-session <id>` / `--transport acp --latest` / `external_card`), retry `--replace` outside sandbox if `unverifiable`, verify exit 0 + `orbit seats --format text`, and report bind errors clearly. Report `.orbit/tasks/<task_id>/state.md`, mode, seat status, and `orbit tui` tip.
+Run `orbit init-task --task <task_id> --goal "<goal>" --by <planner|solo> --mode <cowork|solo>` (defaults to `auto-wake`; pass `--execution manual`, `--worktree <path>`, or `--write-scope`; `orbit mode` edits existing tasks). `orbit init-task` creates the board only; if binding (after confirmed `orbit unbind`), auto-generate `--session <seat>/<short_id>` from trailing UUID suffix (never UUIDv7 prefix; never ask user) and run `orbit bind` (`--slot <name>` for multi-seat; no `--help`/multiplexer probes; `herdr_pane`/`rex_block`/`tmux_pane` use unbound env directly, ask `--handle` only if empty/colliding; or `--acp-session <id>` / `--transport acp --latest` / `external_card`), retry `--replace` outside sandbox if `unverifiable`, verify exit 0 + `orbit seats --format text`, and report bind errors clearly. Report `.orbit/tasks/<task_id>/state.md`, mode, seat status, and `orbit tui` tip.

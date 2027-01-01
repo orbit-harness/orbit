@@ -322,6 +322,7 @@ pub fn handoff(
                 role,
                 &event.id,
                 &req.actor,
+                &cur.seats,
                 cur.state.is_terminal(),
                 lock_timeout,
             )
@@ -763,9 +764,17 @@ fn retire_pending_wakes_as_superseded(
     role: &str,
     superseding_event_id: &str,
     actor: &str,
+    seats: &std::collections::BTreeMap<String, orbit_core::v5::schema::RoleSeat>,
     task_is_terminal: bool,
     lock_timeout: f64,
 ) -> Result<usize, OrbitError> {
+    // Never collapse a sibling's explicit session ID to the bare role.
+    let actor_key = infer_seat_from_next(actor).map(|s| s.as_key());
+    let bound_session = actor_key
+        .as_ref()
+        .filter(|_| !actor.contains('/'))
+        .and_then(|key| seats.get(key))
+        .map(|binding| binding.session_id.as_str());
     let pending_tickets: Vec<orbit_core::effects::RetireWakeTicket> = storage
         .read_inbox(role)?
         .into_iter()
@@ -778,7 +787,7 @@ fn retire_pending_wakes_as_superseded(
                         .as_deref()
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
-                        .is_none_or(|seat| seat == actor))
+                        .is_none_or(|seat| seat == actor || Some(seat) == bound_session))
         })
         .map(|m| orbit_core::effects::RetireWakeTicket {
             ticket_id: m.id,
@@ -1726,6 +1735,7 @@ mod tests {
             "executor",
             "ev_000001_wake",
             "planner/p1",
+            &Default::default(),
             false,
             2.0,
         )

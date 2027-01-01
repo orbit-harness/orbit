@@ -944,6 +944,9 @@ mod tests {
         }
         assert!(PI_EXTENSION_TEMPLATE.contains("session_start"));
         assert!(PI_EXTENSION_TEMPLATE.contains("agent_start"));
+        for event in ["message_start", "wake_ack", "heartbeat"] {
+            assert!(PI_EXTENSION_TEMPLATE.contains(event));
+        }
         assert!(PI_EXTENSION_TEMPLATE.contains("agent_end"));
         assert!(PI_EXTENSION_TEMPLATE.contains("session_before_compact"));
         assert!(PI_EXTENSION_TEMPLATE.contains("session_shutdown"));

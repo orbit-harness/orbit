@@ -952,3 +952,92 @@ async fn multi_seat_same_role_coalesces_per_seat_and_isolates_handoff_supersedin
         "executor/e1 handoff must NEVER retire sibling executor/e2's pending wake"
     );
 }
+
+#[tokio::test]
+async fn replayed_session_wake_matches_exact_handoff_seat_key() {
+    for (actor, sid) in [
+        ("executor", "executor/pi-1"),
+        ("executor:w4", "executor/w4-1"),
+    ] {
+        let area = TempArea::new("seat_replay");
+        let root = area.root();
+        setup_always_on_task(root, "demo");
+        for (role, session, handle) in
+            [(actor, sid, "%41"), ("executor:w5", "executor/w5-1", "%51")]
+        {
+            bind_role(
+                root,
+                BindRoleRequest {
+                    task_id: "demo".into(),
+                    role: role.into(),
+                    session_id: session.into(),
+                    harness: Some("pi".into()),
+                    transport: TransportKind::TmuxPane,
+                    handle: Some(handle.into()),
+                    acp_session_id: None,
+                    cwd: None,
+                    model: None,
+                    thinking: None,
+                    host: None,
+                    pid: Some(std::process::id()),
+                    replace: true,
+                    liveness_override: None,
+                },
+                2.0,
+            )
+            .unwrap();
+        }
+        let mut db = JsonlDirStorage::open(root, OpenMode::ReadWrite).unwrap();
+        let task = db.get_task("demo").unwrap();
+        db.apply_handoff(orbit_core::storage::HandoffV5Request {
+            task_id: "demo".into(),
+            actor: actor.into(),
+            msg: "done".into(),
+            expected_revision: None,
+            state: Some(WorkState::Review),
+            stage: None,
+            next: Some("planner".into()),
+            blocked_by: None,
+            evidence: vec![],
+            op_id: None,
+            inbox_target_role: None,
+        })
+        .unwrap();
+        for (id, target) in [("wake_self", sid), ("wake_other", "executor/w5-1")] {
+            db.append_inbox(
+                "executor",
+                InboxMessage {
+                    id: id.into(),
+                    ts: now_board_timestamp(),
+                    task_id: "demo".into(),
+                    slice_id: None,
+                    from_actor: "planner/p1".into(),
+                    target_role: "executor".into(),
+                    target_seat: Some(target.into()),
+                    kind: "wake".into(),
+                    summary: "work".into(),
+                    board_revision: task.board_revision.clone(),
+                    origin_event_id: task.head_event_id.clone(),
+                    op_id: None,
+                    force: false,
+                },
+            )
+            .unwrap();
+        }
+        let calls = Arc::new(AtomicUsize::new(0));
+        let cfg = LaneConfig::new(root).with_transport(
+            TransportKind::TmuxPane,
+            Arc::new(MockReadinessTransport {
+                state: ReadinessState::Ready,
+                detail: "ready".into(),
+                payload: None,
+                deliver_calls: calls.clone(),
+            }),
+        );
+        run_tick(&cfg).await.unwrap();
+        let effects = EffectJournal::latest_by_ticket(&EffectJournal::read_all(root).unwrap());
+        assert_eq!(effects["wake_self"].status, EffectStatus::Superseded);
+        assert_eq!(effects["wake_other"].status, EffectStatus::Delivered);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+}

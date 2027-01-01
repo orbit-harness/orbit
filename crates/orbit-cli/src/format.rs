@@ -277,13 +277,26 @@ impl<'a> SeatRow<'a> {
                 warning = " [unacked]"
             }
         }
-        format!(
+        let mut out = format!(
             "{} {}={} [{label}]{warning} transport={}",
             s.task_id,
             s.seat_key(),
             s.session_id,
             s.transport.as_str()
-        )
+        );
+        if let Some(ref handle) = s.handle
+            && !handle.is_empty()
+        {
+            out.push_str(" handle=");
+            out.push_str(handle);
+        }
+        if let Some(ref sid) = s.acp_session_id
+            && !sid.is_empty()
+        {
+            out.push_str(" acp_session=");
+            out.push_str(sid);
+        }
+        out
     }
 }
 
@@ -506,5 +519,31 @@ mod runtime_tests {
                 "demo executor:api=executor/e [live] transport=tmux_pane"
             );
         }
+    }
+
+    #[test]
+    fn seats_text_includes_handle_and_acp_session_when_present() {
+        let rex_seat: SessionRecord = serde_json::from_value(serde_json::json!({
+            "task_id":"demo","role":"planner","session_id":"planner/91ec",
+            "transport":"rex_block","handle":"rex://block:01a2cf61-71ac-7b4e-b456-e29be69391ec",
+            "liveness":"live","bound_at":"","updated_at":""
+        }))
+        .unwrap();
+        assert_eq!(
+            SeatRow::new(&rex_seat, None).text(),
+            "demo planner=planner/91ec [live] transport=rex_block handle=rex://block:01a2cf61-71ac-7b4e-b456-e29be69391ec"
+        );
+
+        let acp_seat: SessionRecord = serde_json::from_value(serde_json::json!({
+            "task_id":"demo","role":"reviewer","session_id":"reviewer/880b",
+            "transport":"rex_block","handle":"rex://block:01a2c71e-4444-7d71-a42f-f72ffc9d880b",
+            "acp_session_id":"60c42fb8-bb68-4425-8aba-66038d2d84f7",
+            "liveness":"live","bound_at":"","updated_at":""
+        }))
+        .unwrap();
+        assert_eq!(
+            SeatRow::new(&acp_seat, None).text(),
+            "demo reviewer=reviewer/880b [live] transport=rex_block handle=rex://block:01a2c71e-4444-7d71-a42f-f72ffc9d880b acp_session=60c42fb8-bb68-4425-8aba-66038d2d84f7"
+        );
     }
 }

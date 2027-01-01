@@ -634,3 +634,60 @@ fn handoff_wake_uses_refreshed_live_pid_from_sessions_json() {
     );
     assert_eq!(fixture.inbox("executor").len(), 1);
 }
+
+#[test]
+fn seat_key_handoff_retires_only_its_bound_session() {
+    use orbit_core::effects::{EffectJournal, EffectStatus};
+    for (actor, sid) in [
+        ("executor", "executor/pi-1"),
+        ("executor:w4", "executor/w4-1"),
+    ] {
+        let f = Fixture::new("seat_retire");
+        f.seed_always_on_task("demo");
+        f.bind_seat("demo", actor, sid);
+        f.bind_seat("demo", "executor:w5", "executor/w5-1");
+        let mut db = JsonlDirStorage::open(&f.root, OpenMode::ReadWrite).unwrap();
+        let task = f.state("demo");
+        for (id, target) in [("wake_self", sid), ("wake_other", "executor/w5-1")] {
+            db.append_inbox(
+                "executor",
+                InboxMessage {
+                    id: id.into(),
+                    ts: orbit_core::v5::now_board_timestamp(),
+                    task_id: "demo".into(),
+                    slice_id: None,
+                    from_actor: "planner/p1".into(),
+                    target_role: "executor".into(),
+                    target_seat: Some(target.into()),
+                    kind: "wake".into(),
+                    summary: "work".into(),
+                    board_revision: task.board_revision.clone(),
+                    origin_event_id: task.head_event_id.clone(),
+                    op_id: None,
+                    force: false,
+                },
+            )
+            .unwrap();
+        }
+        handoff(
+            &f.root,
+            handoff_req(
+                "demo",
+                actor,
+                "done",
+                Some(WorkState::Review),
+                Some("planner"),
+                vec![],
+                None,
+                WakeTriggerPolicy::NoWake,
+                None,
+                &f.trust_file,
+            ),
+            2.0,
+        )
+        .unwrap();
+        let effects = EffectJournal::latest_by_ticket(&EffectJournal::read_all(&f.root).unwrap());
+        assert_eq!(effects["wake_self"].status, EffectStatus::Superseded);
+        assert!(!effects.contains_key("wake_other"));
+    }
+}

@@ -844,16 +844,19 @@ async fn process_single_ticket(
         );
     }
 
-    // 2. If `!ticket.force` and the board moved past `ticket.board_revision`, check using the
-    //    exact `origin_event_id` (or `wake_<ev_id>`) whether `role` already recorded a newer
-    //    handoff after `ticket`'s originating event AND ownership (`task.next`) moved away from
-    //    the ticket's seat. Never guess by minute-precision timestamps.
+    // 2. If `!ticket.force` and this is an owning `wake` (not a peer `notify`) whose board
+    //    moved past `ticket.board_revision`, check using the exact `origin_event_id` (or
+    //    `wake_<ev_id>`) whether `role` already recorded a newer handoff after `ticket`'s
+    //    originating event AND ownership (`task.next`) moved away from the ticket's seat.
+    //    Peer `notify` tickets survive non-terminal handoffs (matching `orbit-actions`) and
+    //    are only retired when the task becomes terminal (handled in guard 1 above).
     let requested_seat = ticket
         .target_seat
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
     if !ticket.force
+        && ticket.kind == "wake"
         && !ticket.board_revision.is_empty()
         && task.board_revision != ticket.board_revision
         && !next_targets_lane(&task.next, role, requested_seat, sessions, &ticket.task_id)
@@ -864,6 +867,18 @@ async fn process_single_ticket(
         && let Ok(events) = ro.get_events(&ticket.task_id, &EventQuery::default())
         && let Some(idx) = events.iter().position(|e| e.id == origin_ev_id)
     {
+        let target_key = requested_seat.and_then(|seat| {
+            sessions
+                .iter()
+                .find(|s| s.task_id == ticket.task_id && s.session_id == seat)
+                .map(|s| s.seat_key())
+                .or_else(|| {
+                    task.seats
+                        .iter()
+                        .find(|(_, b)| b.session_id == seat)
+                        .map(|(key, _)| key.clone())
+                })
+        });
         let role_acted_after = events[idx + 1..].iter().any(|e| {
             e.kind == EventKind::Handoff
                 && match requested_seat {
@@ -871,7 +886,11 @@ async fn process_single_ticket(
                         e.actor == seat
                             || infer_seat_token(&e.actor)
                                 .map(|s| s.as_key())
-                                .is_some_and(|k| k == seat)
+                                .is_some_and(|k| {
+                                    k == seat
+                                        || (!e.actor.contains('/')
+                                            && target_key.as_deref() == Some(&k))
+                                })
                     }
                     None => infer_role_token(&e.actor).as_deref() == Some(role),
                 }

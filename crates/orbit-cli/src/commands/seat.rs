@@ -982,9 +982,17 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
             }
             Ok(0)
         }
-        Commands::Seats { task, format } => {
+        Commands::Seats {
+            task,
+            current,
+            format,
+        } => {
             let root = resolve_root(cli.root.as_deref(), None)?;
-            let seats = list_sessions(&root, task.as_deref())?;
+            let mut seats = list_sessions(&root, task.as_deref())?;
+            if current {
+                let env_handles = collect_current_pane_handles(|k| std::env::var(k).ok());
+                seats.retain(|s| seat_matches_current_pane(s, &env_handles));
+            }
             let rows: Vec<_> = seats
                 .iter()
                 .map(|s| {
@@ -1000,7 +1008,13 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
                 .collect();
             match resolve_output_format(format) {
                 OutputFormat::Json => print_json(&rows)?,
-                OutputFormat::Text if rows.is_empty() => println!("(no bound seats)"),
+                OutputFormat::Text if rows.is_empty() => {
+                    if current {
+                        println!("(no bound seat for current pane)");
+                    } else {
+                        println!("(no bound seats)");
+                    }
+                }
                 OutputFormat::Text => {
                     for row in rows {
                         println!("{}", row.text());
@@ -1034,5 +1048,211 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
             }
         }
         _ => Err(OrbitError::invalid("internal dispatch error")),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PaneHandle {
+    Rex(String),
+    Herdr {
+        session: Option<String>,
+        pane: String,
+    },
+    Tmux(String),
+}
+
+fn parse_rex_handle(raw: &str) -> Option<PaneHandle> {
+    let trimmed = raw.trim();
+    let norm = trimmed.strip_prefix("rex://").unwrap_or(trimmed).trim();
+    (!norm.is_empty()).then(|| PaneHandle::Rex(norm.to_owned()))
+}
+
+fn parse_herdr_handle(raw: &str, default_session: Option<&str>) -> Option<PaneHandle> {
+    let trimmed = raw.trim();
+    let norm = trimmed.strip_prefix("herdr://").unwrap_or(trimmed).trim();
+    if norm.is_empty() {
+        return None;
+    }
+    if let Some((sess, pane)) = norm.split_once('/') {
+        let pane = pane.trim();
+        if pane.is_empty() {
+            return None;
+        }
+        let sess = sess.trim();
+        let session =
+            (!sess.is_empty() && !sess.eq_ignore_ascii_case("default")).then(|| sess.to_owned());
+        return Some(PaneHandle::Herdr {
+            session,
+            pane: pane.to_owned(),
+        });
+    }
+    let session = default_session
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default"))
+        .map(str::to_owned);
+    Some(PaneHandle::Herdr {
+        session,
+        pane: norm.to_owned(),
+    })
+}
+
+fn parse_tmux_handle(raw: &str) -> Option<PaneHandle> {
+    let trimmed = raw.trim();
+    (!trimmed.is_empty()).then(|| PaneHandle::Tmux(trimmed.to_owned()))
+}
+
+fn pane_handles_match(a: &PaneHandle, b: &PaneHandle) -> bool {
+    match (a, b) {
+        (PaneHandle::Rex(x), PaneHandle::Rex(y)) => x == y,
+        (PaneHandle::Tmux(x), PaneHandle::Tmux(y)) => x == y,
+        (
+            PaneHandle::Herdr {
+                session: sx,
+                pane: px,
+            },
+            PaneHandle::Herdr {
+                session: sy,
+                pane: py,
+            },
+        ) => px == py && (sx.is_none() || sy.is_none() || sx == sy),
+        _ => false,
+    }
+}
+
+fn collect_current_pane_handles(get: impl Fn(&str) -> Option<String>) -> Vec<PaneHandle> {
+    let mut handles = Vec::new();
+    let herdr_session = get("HERDR_SESSION")
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty() && !v.eq_ignore_ascii_case("default"));
+    if let Some(raw) = get("HERDR_PANE_ID")
+        && let Some(h) = parse_herdr_handle(&raw, herdr_session.as_deref())
+    {
+        handles.push(h);
+    }
+    if let Some(raw) = get("REX_BLOCK")
+        && let Some(h) = parse_rex_handle(&raw)
+    {
+        handles.push(h);
+    }
+    if let Some(raw) = get("TMUX_PANE")
+        && let Some(h) = parse_tmux_handle(&raw)
+    {
+        handles.push(h);
+    }
+    handles
+}
+
+fn seat_matches_current_pane(seat: &SessionRecord, env_handles: &[PaneHandle]) -> bool {
+    if env_handles.is_empty() {
+        return false;
+    }
+    let Some(raw) = seat.handle.as_deref() else {
+        return false;
+    };
+    let parsed = match seat.transport {
+        TransportKind::RexBlock => parse_rex_handle(raw),
+        TransportKind::HerdrPane => parse_herdr_handle(raw, None),
+        TransportKind::TmuxPane => parse_tmux_handle(raw),
+        TransportKind::Acp
+        | TransportKind::ExternalCard
+        | TransportKind::NativeTermd
+        | TransportKind::PiRpc
+        | TransportKind::OrbitPty
+        | TransportKind::ColdResume => None,
+    };
+    parsed.is_some_and(|seat_h| {
+        env_handles
+            .iter()
+            .any(|env_h| pane_handles_match(&seat_h, env_h))
+    })
+}
+
+#[cfg(test)]
+mod current_seat_tests {
+    use super::*;
+
+    fn mk_seat(transport: TransportKind, handle: Option<&str>) -> SessionRecord {
+        serde_json::from_value(serde_json::json!({
+            "task_id": "demo",
+            "role": "planner",
+            "session_id": "planner/01a2cf61",
+            "transport": transport.as_str(),
+            "handle": handle,
+            "liveness": "live",
+            "bound_at": "",
+            "updated_at": ""
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn current_pane_matching_is_exact_and_immune_to_uuidv7_prefix_collision() {
+        let planner = mk_seat(
+            TransportKind::RexBlock,
+            Some("rex://block:01a2cf61-71ac-7b4e-b456-e29be69391ec"),
+        );
+        let executor = mk_seat(
+            TransportKind::RexBlock,
+            Some("rex://block:01a2cf61-77c4-7883-99fa-597786898bde"),
+        );
+
+        let env_executor = collect_current_pane_handles(|k| match k {
+            "REX_BLOCK" => Some("block:01a2cf61-77c4-7883-99fa-597786898bde".into()),
+            _ => None,
+        });
+        assert!(seat_matches_current_pane(&executor, &env_executor));
+        assert!(
+            !seat_matches_current_pane(&planner, &env_executor),
+            "shared UUIDv7 timestamp prefix must never match a sibling Rex block"
+        );
+
+        let env_prefixed = collect_current_pane_handles(|k| match k {
+            "REX_BLOCK" => Some("rex://block:01a2cf61-71ac-7b4e-b456-e29be69391ec".into()),
+            _ => None,
+        });
+        assert!(seat_matches_current_pane(&planner, &env_prefixed));
+        assert!(!seat_matches_current_pane(&executor, &env_prefixed));
+    }
+
+    #[test]
+    fn current_pane_matching_handles_herdr_sessions_tmux_and_empty_env() {
+        let herdr_s1 = mk_seat(TransportKind::HerdrPane, Some("herdr://s1/w1:p2"));
+        let herdr_bare = mk_seat(TransportKind::HerdrPane, Some("herdr://w1:p2"));
+        let tmux = mk_seat(TransportKind::TmuxPane, Some("%42"));
+
+        let env_s1 = collect_current_pane_handles(|k| match k {
+            "HERDR_SESSION" => Some("s1".into()),
+            "HERDR_PANE_ID" => Some("w1:p2".into()),
+            _ => None,
+        });
+        assert!(seat_matches_current_pane(&herdr_s1, &env_s1));
+        assert!(seat_matches_current_pane(&herdr_bare, &env_s1));
+
+        let env_s2 = collect_current_pane_handles(|k| match k {
+            "HERDR_SESSION" => Some("s2".into()),
+            "HERDR_PANE_ID" => Some("w1:p2".into()),
+            _ => None,
+        });
+        assert!(
+            !seat_matches_current_pane(&herdr_s1, &env_s2),
+            "distinct explicit Herdr sessions must not collide on the same pane id"
+        );
+        assert!(seat_matches_current_pane(&herdr_bare, &env_s2));
+
+        let env_bare_herdr = collect_current_pane_handles(|k| match k {
+            "HERDR_PANE_ID" => Some("w1:p2".into()),
+            _ => None,
+        });
+        assert!(seat_matches_current_pane(&herdr_s1, &env_bare_herdr));
+
+        let env_tmux = collect_current_pane_handles(|k| match k {
+            "TMUX_PANE" => Some("%42".into()),
+            _ => None,
+        });
+        assert!(seat_matches_current_pane(&tmux, &env_tmux));
+        assert!(!seat_matches_current_pane(&herdr_s1, &env_tmux));
+
+        let empty = collect_current_pane_handles(|_| None);
+        assert!(!seat_matches_current_pane(&tmux, &empty));
     }
 }

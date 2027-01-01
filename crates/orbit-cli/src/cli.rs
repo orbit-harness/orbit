@@ -438,6 +438,9 @@ pub(crate) enum Commands {
     Seats {
         #[arg(long)]
         task: Option<String>,
+        /// Filter to seats matching the current terminal pane ($HERDR_PANE_ID, $REX_BLOCK, $TMUX_PANE)
+        #[arg(long)]
+        current: bool,
         /// Output format (defaults to readable text on a TTY, json when piped)
         #[arg(long, value_enum)]
         format: Option<OutputFormat>,

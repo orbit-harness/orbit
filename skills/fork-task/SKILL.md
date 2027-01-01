@@ -16,7 +16,7 @@ numbered message**. Match user language (`settings.json` or prompt).
 ## Procedure
 
 1. **Confirm source and target (1 fast pre-flight):**
-   - Run `orbit status --format text && orbit seats --format text` (fallback: `coord.py status --format text`) if source is missing. Default to this session's bound task; never infer `source_task` by recency.
+   - Run `orbit status --format text && orbit seats --current --format text` (fallback: `coord.py status --format text`) if source is missing. Default to this session's bound task via `orbit seats --current` (exact `handle=`; no `session_id` prefix match or recency guess).
    - If `source_task`, `new_task` (`snake_case`, ≤64 chars), `goal`, `mode` (`cowork (Recommended)` / `solo`), or `copy decisions` is missing, propose defaults and confirm in one picker call / one numbered message.
 2. **Read only the source task:**
    - Read `.orbit/tasks/<source_task>/state.md` (and on demand its `README.md` or active stage plan). Never bulk-read unrelated boards.

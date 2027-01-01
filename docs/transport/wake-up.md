@@ -287,6 +287,8 @@ Orbit coalesces pending wakes per task and seat. On delivery it records `pending
 
 When a wake arrives during an active turn (`queued_turn`), `ack_wait_for_idle` stays true. The current turn’s heartbeats cannot acknowledge it. The first `idle` starts the grace period. A new `working` or `blocked` transition acknowledges the wake. Idle, stop and compact reports alone never acknowledge it.
 
+When Pi starts a `[Orbit wake …]` or `[Orbit notify …]` user message queued via `steer` or `followUp`, `message_start` sends `wake_ack` without waiting for idle. During active turns only, a `heartbeat` every 180 seconds refreshes liveness without acknowledging a wake. Pi serializes reports so earlier heartbeats finish before end events.
+
 After `ORBIT_WAKE_ACK_GRACE_SECS` (default 20 seconds), an outstanding wake shows `[unacked wake]`. Orbit does not send another copy. An idle owner can still become `stalled`.
 
 ### 8.3 Crash Detection & Bare-Shell Guard
@@ -308,7 +310,7 @@ Pi reports UI and headless roots and filters child agents. Codex `SessionEnd` si
 - `tmux_pane` checks pane dimensions before input heuristics: if
   `width < ORBIT_TMUX_MIN_WIDTH` (default `40`) or `height < ORBIT_TMUX_MIN_HEIGHT`
   (default `8`), the wake defers with reason `pane_too_small` (enlarge/zoom the pane or rely
-  on agent hooks). A verified `Hook: Idle` is not hidden by this check.
+  on agent hooks). A verified `Hook: Idle` skips only the size limit. Orbit still checks for drafts, confirmation dialogs and screen stability.
 - Soft deferral reason priority is deterministic: **`busy > draft`** — while an agent is still
   running/streaming the reason is `busy`; `draft` is only reported when the input box contains
   an unsent user draft and the agent is otherwise idle.

@@ -125,6 +125,7 @@ pub struct LiveRuntimeState {
     pub in_flight_roles: Vec<String>,
     pub waiting_user_roles: Vec<String>,
     pub settled_tickets: BTreeSet<String>,
+    pub in_flight_tickets: BTreeSet<String>,
 }
 
 impl LiveRuntimeState {
@@ -168,6 +169,7 @@ pub struct DaemonRuntimeSnapshot {
     /// `ticket_id -> latest DeferredWakeInfo` (for active non-terminal `deferred` tickets)
     pub deferred_by_ticket: BTreeMap<String, DeferredWakeInfo>,
     pub settled_tickets: BTreeSet<String>,
+    pub in_flight_tickets: BTreeSet<String>,
     /// `(task_id, role) -> pending_wake_count`
     pub pending_by_task_role: BTreeMap<(String, String), usize>,
     /// Visible errors from unreadable/oversized `.orbit/inbox/<role>.jsonl` files.
@@ -307,6 +309,8 @@ pub fn load_daemon_runtime_snapshot(root: &Path) -> DaemonRuntimeSnapshot {
             "delivered" | "superseded" | "failed" | "unverifiable"
         ) {
             snap.settled_tickets.insert(ticket_id.clone());
+        } else if status == "in_flight" && snap.daemon_running {
+            snap.in_flight_tickets.insert(ticket_id.clone());
         }
     }
 
@@ -446,6 +450,7 @@ fn with_transcript(
 fn merge_seat_status(rt: &mut LiveRuntimeState, s: SeatRuntimeStatus) {
     if let Some(d) = &s.deferred
         && !rt.settled_tickets.contains(&d.ticket_id)
+        && !rt.in_flight_tickets.contains(&d.ticket_id)
     {
         let role = s
             .seat_key
@@ -494,6 +499,7 @@ pub(crate) fn background_runtime(
         daemon_running: selected.daemon_running,
         daemon_pid: selected.daemon_pid,
         settled_tickets: selected.settled_tickets.clone(),
+        in_flight_tickets: selected.in_flight_tickets.clone(),
         ..Default::default()
     };
     let now = orbit_core::v5::acp_events::now_epoch_ms();
@@ -537,6 +543,7 @@ pub fn compute_task_live_runtime(
         daemon_running: daemon.daemon_running,
         daemon_pid: daemon.daemon_pid,
         settled_tickets: daemon.settled_tickets.clone(),
+        in_flight_tickets: daemon.in_flight_tickets.clone(),
         ..LiveRuntimeState::default()
     };
 
@@ -1035,6 +1042,23 @@ mod runtime_tests {
         assert_eq!(
             rt.all_deferred_wakes[&("demo".into(), "executor".into())].consecutive_defers,
             Some(10)
+        );
+        // Once a previously deferred ticket transitions to in_flight, suppress the stale deferred badge.
+        let mut in_flight_daemon = daemon.clone();
+        in_flight_daemon.deferred_by_ticket.remove("ticket");
+        in_flight_daemon.in_flight_tickets.insert("ticket".into());
+        let rt_in_flight = compute_task_live_runtime(
+            &root,
+            Some("demo"),
+            Some(&task),
+            &seats,
+            &in_flight_daemon,
+            &HashSet::new(),
+            &HashSet::from(["codex".into()]),
+        );
+        assert!(
+            !rt_in_flight.deferred_wakes.contains_key("executor:a"),
+            "in-flight ticket must not keep showing stale deferred badge from seat-status"
         );
         task.next = "executor:b — run".into();
         task.state = WorkState::Running;

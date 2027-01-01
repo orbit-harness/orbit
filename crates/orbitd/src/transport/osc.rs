@@ -140,18 +140,44 @@ fn extract_pi_input_box_lines<'a>(
     Some(input)
 }
 
+fn is_pi_thinking_level(token: &str) -> bool {
+    matches!(
+        token.to_ascii_lowercase().as_str(),
+        "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "auto"
+    )
+}
+
+fn is_pi_quota_segment(seg: &str) -> bool {
+    seg.contains('%') || seg.contains('|') || seg.contains('$')
+}
+
 fn is_pi_model_status_row(text: &str) -> bool {
     let t = text.trim();
     if t.is_empty() {
         return false;
     }
-    let lower = t.to_ascii_lowercase();
-    let ends_with_thinking = [
-        " off", " minimal", " low", " medium", " high", " xhigh", " max", " auto",
-    ]
-    .iter()
-    .any(|suf| lower.ends_with(suf));
-    t.contains("  ") && ends_with_thinking
+    let segments: Vec<&str> = t
+        .split("  ")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if segments.len() < 2 {
+        return false;
+    }
+    if segments
+        .last()
+        .and_then(|s| s.split_whitespace().last())
+        .is_some_and(is_pi_thinking_level)
+    {
+        return true;
+    }
+    segments[1..].iter().enumerate().any(|(offset, seg)| {
+        is_pi_thinking_level(seg)
+            && !segments[offset + 2..].is_empty()
+            && segments[offset + 2..]
+                .iter()
+                .all(|tail| is_pi_quota_segment(tail))
+    })
 }
 
 /// Declarative input-box and prompt profile for a known agent harness.
@@ -775,6 +801,42 @@ Turn took 3m 41s
  8.7%/1.0M (auto) | $0.071";
         assert!(has_unsent_draft(pi_draft));
         assert!(prompt_contains_unsent_text(pi_draft, "half typed"));
+
+        // pi-zentui with trailing quota/usage segment after thinking level must still be idle.
+        let pi_idle_quota = "\
+ Thinking level: medium
+────────────────────────────────────────
+│
+│
+│
+│ GPT-6.3 Astra  OpenAI  medium  5h 74% | week 96%
+────────────────────────────────────────
+ orbit on main
+ 5h 74% | week 96% | 19.6%/272k (auto) | $0.028 (sub)";
+        assert!(!has_unsent_draft(pi_idle_quota));
+        assert!(!has_unsent_draft_for_harness(pi_idle_quota, Some("pi")));
+
+        let pi_draft_with_quota_bar = "\
+────────────────────────────────────────
+│ hold on checking one detail
+│ GPT-6.3 Astra  OpenAI  medium  5h 74% | week 96%
+────────────────────────────────────────
+ orbit on main";
+        assert!(has_unsent_draft_for_harness(
+            pi_draft_with_quota_bar,
+            Some("pi")
+        ));
+
+        // Human prose containing double-spaces and a thinking word without quota tokens stays protected.
+        let pi_human_prose_draft = "\
+────────────────────────────────────────
+│ fix bug  medium  priority please
+────────────────────────────────────────
+ orbit on main";
+        assert!(has_unsent_draft_for_harness(
+            pi_human_prose_draft,
+            Some("pi")
+        ));
 
         let pi_spinner = "\
 ⠋ Running cargo test --workspace...
