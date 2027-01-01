@@ -14,7 +14,7 @@ Orbit 以单一 Rust 二进制（`orbit`）交付，内置 CLI、原生 4 标签
 
 所有官方渠道在写入前均自动校验 `SHA256SUMS`。
 
-默认的 `install.sh` / `install.ps1` 解析最新**正式版** GitHub Release（`/releases/latest`）。撰写本文时为 `v0.3.6`。预发布版（如 `v0.3.7-rc.4`）需要 `ORBIT_VERSION=<tag>` 或 `orbit update --pre`。
+默认的 `install.sh` / `install.ps1` 解析最新**正式版** GitHub Release（`/releases/latest`）。撰写本文时为 `v0.3.6`。预发布版（如 `v0.3.7-rc.5`）需要 `ORBIT_VERSION=<tag>` 或 `orbit update --pre`。
 
 === "macOS / Linux (curl)"
 
@@ -23,7 +23,7 @@ Orbit 以单一 Rust 二进制（`orbit`）交付，内置 CLI、原生 4 标签
     curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh
 
     # 如需指定版本（也支持 --no-setup / --yes / --force）：
-    ORBIT_VERSION=v0.3.7-rc.4 curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh
+    ORBIT_VERSION=v0.3.7-rc.5 curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh
     ```
 
 === "Windows (PowerShell)"
@@ -33,7 +33,7 @@ Orbit 以单一 Rust 二进制（`orbit`）交付，内置 CLI、原生 4 标签
     irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
 
     # 如需指定版本或体验最新预发布版（通过 ORBIT_VERSION）：
-    $env:ORBIT_VERSION="v0.3.7-rc.4"; irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
+    $env:ORBIT_VERSION="v0.3.7-rc.5"; irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
     ```
 
     若当前 PowerShell 会话尚未识别 `orbit`，新开一个终端窗口即可。
@@ -194,7 +194,7 @@ orbit daemon start --background --root /path/to/your-repo
 orbit update --dry-run
 orbit update
 # 预发布通道：orbit update --pre
-# 指定标签：  orbit update --version v0.3.7-rc.4
+# 指定标签：  orbit update --version v0.3.7-rc.5
 
 # 安全全局卸载（先打印路径；默认保留 ~/.config/orbit/ 与所有项目的 .orbit/ 任务板）：
 orbit uninstall --dry-run

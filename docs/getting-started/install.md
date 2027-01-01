@@ -14,7 +14,7 @@ Three commands cover setup. They are not interchangeable:
 
 All official channels verify `SHA256SUMS` before replacing the binary.
 
-Default `install.sh` / `install.ps1` resolve the latest **stable** GitHub Release (`/releases/latest`). As of this writing that is `v0.3.6`. Pre-releases such as `v0.3.7-rc.4` require `ORBIT_VERSION=<tag>` or `orbit update --pre`.
+Default `install.sh` / `install.ps1` resolve the latest **stable** GitHub Release (`/releases/latest`). As of this writing that is `v0.3.6`. Pre-releases such as `v0.3.7-rc.5` require `ORBIT_VERSION=<tag>` or `orbit update --pre`.
 
 === "macOS / Linux (curl)"
 
@@ -24,7 +24,7 @@ Default `install.sh` / `install.ps1` resolve the latest **stable** GitHub Releas
     curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh
 
     # Pin a specific version (or pass --no-setup / --yes / --force):
-    ORBIT_VERSION=v0.3.7-rc.4 curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh
+    ORBIT_VERSION=v0.3.7-rc.5 curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh
     ```
 
 === "Windows (PowerShell)"
@@ -35,7 +35,7 @@ Default `install.sh` / `install.ps1` resolve the latest **stable** GitHub Releas
     irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
 
     # Pin a specific tag or latest pre-release via ORBIT_VERSION:
-    $env:ORBIT_VERSION="v0.3.7-rc.4"; irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
+    $env:ORBIT_VERSION="v0.3.7-rc.5"; irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
     ```
 
     Open a new PowerShell window if `orbit` is not recognized in your current session yet.
@@ -196,7 +196,7 @@ For full update, safe uninstall, `--purge`, `--repo`, and removal-vs-preservatio
 orbit update --dry-run
 orbit update
 # Pre-release channel: orbit update --pre
-# Pin a tag:           orbit update --version v0.3.7-rc.4
+# Pin a tag:           orbit update --version v0.3.7-rc.5
 
 # Safe global uninstall (prints paths first; preserves ~/.config/orbit/ and all repo .orbit/ tasks):
 orbit uninstall --dry-run

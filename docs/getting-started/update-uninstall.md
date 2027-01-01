@@ -13,7 +13,7 @@ Orbit updates globally once for all repositories (with fail-closed `SHA256SUMS` 
 | Command | Target |
 |---|---|
 | `orbit update` | Latest **stable** GitHub Release (`/releases/latest`). Pre-releases are ignored. |
-| `orbit update --version <tag>` | That exact tag, including a pre-release such as `v0.3.7-rc.4`. |
+| `orbit update --version <tag>` | That exact tag, including a pre-release such as `v0.3.7-rc.5`. |
 | `orbit update --pre` | Newest release on the releases list, including pre-releases. Ignored when `--version` is set. |
 
 Orbit compares the selected online release with your installed version before downloading. For example, `0.3.7-rc.3` is newer than `0.3.6` under SemVer. In that case even `orbit update --dry-run` rejects the downgrade. Use `orbit update --pre` to include pre-releases. To install an older version deliberately, pin it with `--version v0.3.6` or use `--force`.
@@ -37,8 +37,8 @@ orbit update --dry-run
 orbit update --yes          # equivalent to: orbit update --apply
 
 # Stay on / move to a specific tag:
-orbit update --version v0.3.7-rc.4 --dry-run
-orbit update --version v0.3.7-rc.4 --yes
+orbit update --version v0.3.7-rc.5 --dry-run
+orbit update --version v0.3.7-rc.5 --yes
 
 # Include pre-releases when resolving "latest":
 orbit update --pre --dry-run

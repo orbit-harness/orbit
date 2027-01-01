@@ -31,16 +31,16 @@ Works in any Git repository **or** plain empty folder. **`orbit tui` runs alongs
 # macOS / Linux (latest stable):
 curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh
 
-# Latest pre-release (v0.3.7-rc.4 — unified seat status, non-destructive hooks & dogfooding fixes):
-ORBIT_VERSION=v0.3.7-rc.4 curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh
+# Latest pre-release (v0.3.7-rc.5 — unified seat status, non-destructive hooks & dogfooding fixes):
+ORBIT_VERSION=v0.3.7-rc.5 curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh
 ```
 
 ```powershell
 # Windows PowerShell (latest stable — also adds %LOCALAPPDATA%\orbit\bin to your User PATH):
 irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
 
-# Latest pre-release (v0.3.7-rc.4):
-$env:ORBIT_VERSION="v0.3.7-rc.4"; irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
+# Latest pre-release (v0.3.7-rc.5):
+$env:ORBIT_VERSION="v0.3.7-rc.5"; irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
 ```
 
 **2. Open any project with `orbit tui`** *(no manual `orbit init` or `orbit daemon start` needed)*:

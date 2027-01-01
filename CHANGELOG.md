@@ -4,6 +4,30 @@ All notable changes to Orbit are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and releases adhere to Semantic Versioning. `orbit update` reads this file to display only the entries between your installed version and the target release.
 
+## [0.3.7-rc.5] - 2027-01-01
+
+Pre-release candidate resolving all 4 wake-up pipeline issues in Issue #50 (PR #52) plus live multi-task dogfooding fixes across `orbitd`, `orbit-cli`, `orbit-tui`, and skills:
+
+### Fixed
+- **Cramped `tmux` `Hook: Idle` Screen Guards (`orbitd`):**
+  - When `has_fresh_authoritative_idle()` is true on a `< 40×8` `tmux` pane, suppresses only `pane_too_small` deferral and still runs `capture-pane -p -e -J`, draft/modal checks, and stability checks so unsent drafts and interactive modals are never clobbered.
+- **Exact `seat_key` Retirement & Deferred Peer `notify` Preservation (`orbit-actions`, `orbitd`):**
+  - Resolved exact bound `seat_key` <-> `session_id` in `retire_pending_wakes_as_superseded` and `lanes.rs` stale-wake guard (preserving sibling `:slot` isolation).
+  - Restricted `lanes.rs` `role_acted_after` superseding to `kind == "wake"` so deferred peer `notify` messages survive non-terminal target handoffs and deliver once idle.
+- **Pi Queued `wake_ack` & Serialized 180s Active-Only `heartbeat` (`orbit/adapters/hooks/pi/`, `orbit-cli`, `orbit-core`, `orbitd`):**
+  - Subscribed Pi `message_start` to emit unthrottled `wake_ack` on queued `steer`/`followUp` Orbit prompts, clearing `ack_wait_for_idle` immediately (including the fast-path `delivered()` race).
+  - Serialized Pi hook subprocesses via a bounded FIFO queue (with timeout cleanup) and added a 180s active-only `heartbeat` timer that refreshes long (>10 min) turns without falsely acknowledging pending wakes.
+- **Cross-Pane Hook Hijack Protection (`orbit-cli`):**
+  - Rejected seats with conflicting bound handles before ranking in `hook.rs::select()` and guarded Rank-1 `cwd` fallback against conflicting `agent_session_id` or live non-daemon PIDs.
+- **`orbit seats` Handle Output, `--current` Matching & Skill UUIDv7 Hygiene (`orbit-cli`, `skills/`):**
+  - Included `handle=` and `acp_session=` in `orbit seats --format text` and added deterministic `orbit seats --current` matching (`$HERDR_PANE_ID`, `$REX_BLOCK`, `$TMUX_PANE`) immune to Rex UUIDv7 prefix collisions and Herdr cross-session collisions.
+  - Updated `/bind-task`, `/create-task`, and `/fork-task` skills to rely on `orbit seats --current`, forbid `session_id` prefix matching, and derive auto-generated `--session` IDs from trailing random UUID suffixes.
+- **Watchdog, `pi-zentui` Quota Row & TUI `in_flight` Polish (`orbitd`, `orbit-tui`):**
+  - Stopped marking unwoken `State: ready` seats (without `compact` or a prior wake) as `stalled`, recovering existing false-positive `stalled` records back to `idle`.
+  - Recognized `pi-zentui` model status rows with trailing quota/usage segments (`%`, `|`, `$`) after the thinking level in `osc.rs`.
+  - Tracked `in_flight_tickets` in `orbit-tui` so stale `[deferred]` badges clear immediately once wake injection begins.
+- **Docs (`docs/`):** Updated EN + ZH `cli`, `harnesses`, and `wake-up` reference guides.
+
 ## [0.3.7-rc.4] - 2027-01-01
 
 Pre-release candidate resolving all 8 dogfooding audit bugs reported in Issue #48 (PR #49), plus Pi long-draft protection and Antigravity 1.6.6 placeholder detection:
