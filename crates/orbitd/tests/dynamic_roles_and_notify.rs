@@ -1296,3 +1296,92 @@ async fn busy_lock_refresh_skip_does_not_commit_roster_seen() {
         "snapshot must commit after refresh + Delivered: {after:?}"
     );
 }
+
+#[tokio::test]
+async fn deferred_notify_survives_non_terminal_target_handoff_and_delivers() {
+    let area = TempArea::new("deferred-notify-survives-handoff");
+    let root = area.root();
+    setup_always_on_task(root, "notify_survive");
+    bind_seat(root, "notify_survive", "planner", "planner/p1", "%51");
+    bind_seat(root, "notify_survive", "executor", "executor/e1", "%52");
+    bind_seat(root, "notify_survive", "reviewer", "reviewer/r1", "%53");
+
+    // 1. Planner is working; Reviewer sends an advisory notify to Planner.
+    let notify_id = match notify_seat(
+        root,
+        NotifyAction {
+            task_id: "notify_survive".to_string(),
+            actor: "reviewer/r1".to_string(),
+            target: "planner".to_string(),
+            msg: "Important security finding before Stage 02".to_string(),
+            force: false,
+            op_id: None,
+        },
+        5.0,
+    )
+    .expect("reviewer notify planner")
+    {
+        NotifyOutcome::Enqueued { ticket_id, .. } => ticket_id,
+        other => panic!("expected Enqueued, got {other:?}"),
+    };
+
+    // 2. First tick while Planner is busy -> notify is Deferred (not delivered yet).
+    let delivered: RecordedDeliveries = Arc::new(Mutex::new(Vec::new()));
+    let busy = Arc::new(AtomicBool::new(true));
+    let transport = Arc::new(RecordingTransport {
+        delivered: delivered.clone(),
+        busy: busy.clone(),
+    });
+    let cfg =
+        LaneConfig::new(root.to_path_buf()).with_transport(TransportKind::TmuxPane, transport);
+    let r1 = run_tick(&cfg).await.expect("tick while planner busy");
+    assert!(
+        r1.lane_outcomes
+            .iter()
+            .any(|o| o.ticket_id == notify_id && o.status == EffectStatus::Deferred),
+        "notify must defer while planner is busy: {:?}",
+        r1.lane_outcomes
+    );
+
+    // 3. Before receiving the deferred notify, Planner advances the board with a non-terminal
+    //    handoff to Executor (moving Next away from Planner).
+    handoff(
+        root,
+        HandoffAction {
+            task_id: "notify_survive".to_string(),
+            actor: "planner/p1".to_string(),
+            msg: "Handing Stage 02 to executor".to_string(),
+            expected_revision: None,
+            state: Some(WorkState::Ready),
+            stage: None,
+            next: Some("executor/e1 — implement".to_string()),
+            blocked_by: None,
+            decisions: Vec::new(),
+            op_id: None,
+            inbox_target_role: None,
+            wake_policy: WakeTriggerPolicy::NoWake,
+            next_role: None,
+            trust_file: None,
+        },
+        5.0,
+    )
+    .expect("planner non-terminal handoff");
+
+    // 4. Planner becomes ready/idle -> deferred peer notify MUST survive and deliver (NOT superseded).
+    busy.store(false, Ordering::SeqCst);
+    let r2 = run_tick(&cfg).await.expect("tick once planner idle");
+    assert!(
+        r2.lane_outcomes
+            .iter()
+            .any(|o| o.ticket_id == notify_id && o.status == EffectStatus::Delivered),
+        "deferred peer notify must survive non-terminal handoff and deliver: {:?}",
+        r2.lane_outcomes
+    );
+    let injected = delivered.lock().unwrap().clone();
+    assert!(
+        injected.iter().any(|(tid, sid, prompt)| tid == &notify_id
+            && sid == "planner/p1"
+            && prompt.contains("Important security finding")),
+        "expected reviewer's deferred notify prompt to be delivered to planner: {injected:?}"
+    );
+}

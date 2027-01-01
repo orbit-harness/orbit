@@ -844,16 +844,19 @@ async fn process_single_ticket(
         );
     }
 
-    // 2. If `!ticket.force` and the board moved past `ticket.board_revision`, check using the
-    //    exact `origin_event_id` (or `wake_<ev_id>`) whether `role` already recorded a newer
-    //    handoff after `ticket`'s originating event AND ownership (`task.next`) moved away from
-    //    the ticket's seat. Never guess by minute-precision timestamps.
+    // 2. If `!ticket.force` and this is an owning `wake` (not a peer `notify`) whose board
+    //    moved past `ticket.board_revision`, check using the exact `origin_event_id` (or
+    //    `wake_<ev_id>`) whether `role` already recorded a newer handoff after `ticket`'s
+    //    originating event AND ownership (`task.next`) moved away from the ticket's seat.
+    //    Peer `notify` tickets survive non-terminal handoffs (matching `orbit-actions`) and
+    //    are only retired when the task becomes terminal (handled in guard 1 above).
     let requested_seat = ticket
         .target_seat
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
     if !ticket.force
+        && ticket.kind == "wake"
         && !ticket.board_revision.is_empty()
         && task.board_revision != ticket.board_revision
         && !next_targets_lane(&task.next, role, requested_seat, sessions, &ticket.task_id)
