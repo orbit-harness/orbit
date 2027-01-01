@@ -13,7 +13,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::app::{AppState, FocusPane, SearchPane};
 use crate::highlight;
-use crate::layout::{ScrollbarHit, UiLayout, diff_header_scope_badge};
+use crate::layout::{ScrollbarHit, UiLayout, diff_header_scope_pills};
 use crate::symbols::SymbolSet;
 use crate::theme::Theme;
 use crate::views::shell::{
@@ -1278,17 +1278,22 @@ fn render_viewer(state: &AppState, frame: &mut Frame, area: Rect) {
                     .add_modifier(Modifier::BOLD),
             ));
         }
-        let scope_capsule = diff_header_scope_badge(state.diff.scope);
-        let right_spans = vec![
-            Span::styled(
-                format!(" {scope_capsule} "),
+        let pills = diff_header_scope_pills(hdr.width, state.diff.scope);
+        let single_pill = pills.len() == 1;
+        let mut right_spans: Vec<Span<'static>> = Vec::with_capacity(pills.len() + 1);
+        for (scope, lbl) in pills {
+            let is_active = single_pill || scope == state.diff.scope;
+            let style = if is_active {
                 Style::default()
                     .fg(theme.accent)
                     .bg(theme.surface_2)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(" ", Style::default().bg(theme.surface_1)),
-        ];
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(theme.muted).bg(theme.surface_1)
+            };
+            right_spans.push(Span::styled(format!(" {lbl} "), style));
+        }
+        right_spans.push(Span::styled(" ", Style::default().bg(theme.surface_1)));
         render_main_header(frame, hdr, left_spans, right_spans, theme);
     }
 

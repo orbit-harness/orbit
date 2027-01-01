@@ -229,7 +229,7 @@ pub struct LiveState {
     /// Flat seats of `selected_task_id` (kept synchronized for compatibility & quick lookup).
     pub roles: Vec<LiveRoleEntry>,
     pub collapsed_tasks: HashSet<String>,
-    pub manually_toggled_tasks: HashSet<String>,
+    pub seen_tasks: HashSet<String>,
     pub collapsed_roles: HashSet<(String, String)>,
     pub selected_task_id: Option<String>,
     pub selected_role: Option<String>,
@@ -278,7 +278,7 @@ impl Default for LiveState {
             tasks: Vec::new(),
             roles: Vec::new(),
             collapsed_tasks: HashSet::new(),
-            manually_toggled_tasks: HashSet::new(),
+            seen_tasks: HashSet::new(),
             collapsed_roles: HashSet::new(),
             selected_task_id: None,
             selected_role: None,
@@ -544,6 +544,7 @@ impl LiveState {
     pub fn select_task_merged(&mut self, task_id: &str) {
         let changed_task = self.selected_task_id.as_deref() != Some(task_id);
         self.selected_task_id = Some(task_id.to_string());
+        self.seen_tasks.insert(task_id.to_string());
         self.collapsed_tasks.remove(task_id);
         self.sync_roles_for_selected_task();
         self.view_mode = LiveViewMode::Merged;
@@ -568,7 +569,10 @@ impl LiveState {
             || self.selected_role.as_deref() != Some(role)
             || self.selected_seat_key.as_deref() != Some(seat_key);
         self.selected_task_id = Some(task_id.to_string());
+        self.seen_tasks.insert(task_id.to_string());
         self.collapsed_tasks.remove(task_id);
+        self.collapsed_roles
+            .remove(&(task_id.to_string(), role.to_string()));
         self.sync_roles_for_selected_task();
         self.view_mode = LiveViewMode::Single;
         if changed {
@@ -615,10 +619,13 @@ impl LiveState {
     }
 
     pub fn toggle_task_fold(&mut self, task_id: &str) {
-        self.manually_toggled_tasks.insert(task_id.to_string());
+        self.seen_tasks.insert(task_id.to_string());
         if !self.collapsed_tasks.remove(task_id) {
             self.collapsed_tasks.insert(task_id.to_string());
         }
+        self.anchor_nav_cursor_to(&LiveNavTarget::Task {
+            task_id: task_id.to_string(),
+        });
     }
 
     pub fn toggle_role_fold(&mut self, task_id: &str, role: &str) {
@@ -626,24 +633,104 @@ impl LiveState {
         if !self.collapsed_roles.remove(&key) {
             self.collapsed_roles.insert(key);
         }
+        self.anchor_nav_cursor_to(&LiveNavTarget::Role {
+            task_id: task_id.to_string(),
+            role: role.to_string(),
+        });
+    }
+
+    pub fn anchor_nav_cursor_to(&mut self, target: &LiveNavTarget) {
+        let rows = self.build_nav_rows();
+        if rows.is_empty() {
+            self.nav_cursor = 0;
+            self.nav_scroll = 0;
+            return;
+        }
+        if let Some(pos) = rows.iter().position(|r| &r.target == target) {
+            self.nav_cursor = pos;
+        } else {
+            self.nav_cursor = self.nav_cursor.min(rows.len() - 1);
+        }
+    }
+
+    /// Pure effective scroll offset for the left `Agents` sidebar tree, shared identically
+    /// between layout hit-testing (`layout.rs`), mouse click dispatch (`mouse.rs`), and rendering.
+    pub fn effective_nav_scroll(&self, total_rows: usize, viewport_h: usize) -> usize {
+        if viewport_h == 0 || total_rows <= viewport_h {
+            return 0;
+        }
+        let max_scroll = total_rows.saturating_sub(viewport_h);
+        let cursor = self.nav_cursor.min(total_rows - 1);
+        let cur = self.nav_scroll.min(max_scroll);
+        if cursor < cur {
+            cursor
+        } else if cursor >= cur + viewport_h {
+            (cursor + 1 - viewport_h).min(max_scroll)
+        } else {
+            cur
+        }
+    }
+
+    /// Standard tree Left-arrow behavior in the `Agents` sidebar:
+    /// collapse an expanded Task/Role, or jump up to its parent row.
+    pub fn fold_or_parent_nav(&mut self) {
+        let rows = self.build_nav_rows();
+        let Some(row) = rows.get(self.nav_cursor).cloned() else {
+            return;
+        };
+        match row.target {
+            LiveNavTarget::Task { task_id } => {
+                if row.expanded {
+                    self.seen_tasks.insert(task_id.clone());
+                    self.collapsed_tasks.insert(task_id.clone());
+                    self.anchor_nav_cursor_to(&LiveNavTarget::Task { task_id });
+                }
+            }
+            LiveNavTarget::Role { task_id, role } => {
+                if row.expanded {
+                    self.collapsed_roles.insert((task_id.clone(), role.clone()));
+                    self.anchor_nav_cursor_to(&LiveNavTarget::Role { task_id, role });
+                } else {
+                    self.anchor_nav_cursor_to(&LiveNavTarget::Task { task_id });
+                }
+            }
+            LiveNavTarget::Seat { task_id, role, .. } => {
+                self.anchor_nav_cursor_to(&LiveNavTarget::Role { task_id, role });
+            }
+        }
+    }
+
+    /// Standard tree Right-arrow behavior in the `Agents` sidebar:
+    /// expand a collapsed Task/Role (`true`), or signal caller to move focus to right pane (`false`).
+    pub fn unfold_or_focus_right(&mut self) -> bool {
+        let rows = self.build_nav_rows();
+        let Some(row) = rows.get(self.nav_cursor).cloned() else {
+            return false;
+        };
+        match row.target {
+            LiveNavTarget::Task { task_id } if !row.expanded => {
+                self.seen_tasks.insert(task_id.clone());
+                self.collapsed_tasks.remove(&task_id);
+                self.anchor_nav_cursor_to(&LiveNavTarget::Task { task_id });
+                true
+            }
+            LiveNavTarget::Role { task_id, role } if !row.expanded => {
+                self.collapsed_roles
+                    .remove(&(task_id.clone(), role.clone()));
+                self.anchor_nav_cursor_to(&LiveNavTarget::Role { task_id, role });
+                true
+            }
+            _ => false,
+        }
     }
 
     pub fn activate_nav_target(&mut self, target: &LiveNavTarget) {
         match target {
             LiveNavTarget::Task { task_id } => {
-                self.select_task_merged(task_id);
+                self.toggle_task_fold(task_id);
             }
             LiveNavTarget::Role { task_id, role } => {
                 self.toggle_role_fold(task_id, role);
-                self.selected_task_id = Some(task_id.clone());
-                self.sync_roles_for_selected_task();
-                if self.view_mode == LiveViewMode::Merged {
-                    self.merged_role_filter = if self.merged_role_filter.as_deref() == Some(role) {
-                        None
-                    } else {
-                        Some(role.clone())
-                    };
-                }
             }
             LiveNavTarget::Seat {
                 task_id,
@@ -1030,10 +1117,11 @@ impl LiveState {
                 .or_else(|| self.tasks.first().map(|t| t.task_id.clone()));
         }
 
-        // Default: expand ONLY the currently selected task; collapse other tasks to 1 row
-        // unless the user explicitly toggled them.
+        // Default fold policy applied ONCE per newly discovered task:
+        // expand ONLY the currently selected task; collapse other tasks to 1 row.
+        // Subsequent refreshes NEVER override the user's manual fold/unfold choices.
         for t in &self.tasks {
-            if !self.manually_toggled_tasks.contains(&t.task_id) {
+            if self.seen_tasks.insert(t.task_id.clone()) {
                 if self.selected_task_id.as_deref() == Some(t.task_id.as_str()) {
                     self.collapsed_tasks.remove(&t.task_id);
                 } else {
@@ -2271,15 +2359,7 @@ pub fn render(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
                 let w = inner.width as usize;
                 let vp = inner.height as usize;
                 let cursor = state.live.nav_cursor.min(nav_rows.len().saturating_sub(1));
-                let start = if vp == 0 || nav_rows.len() <= vp {
-                    0
-                } else if cursor < state.live.nav_scroll {
-                    cursor
-                } else if cursor >= state.live.nav_scroll + vp {
-                    cursor + 1 - vp
-                } else {
-                    state.live.nav_scroll.min(nav_rows.len().saturating_sub(vp))
-                };
+                let start = state.live.effective_nav_scroll(nav_rows.len(), vp);
                 for (abs_idx, row) in nav_rows.iter().enumerate().skip(start).take(vp) {
                     let is_cursor = focused && abs_idx == cursor;
                     let is_active_sel = is_nav_row_selected(&state.live, &row.target);
@@ -2315,25 +2395,21 @@ pub fn render(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
                         });
 
                     let (dot, dot_color) = if matches!(row.target, LiveNavTarget::Task { .. }) {
+                        // Always show the fold chevron (`▾`/`▸`) on Task rows so fold state
+                        // never disappears behind an active spinner or deferred icon.
                         let fold = if row.expanded {
                             sym.fold_open
                         } else {
                             sym.fold_closed
                         };
-                        if row.active {
-                            (sym.working_spinner(state.anim_frame), theme.accent)
+                        let col = if row.active || highlighted {
+                            theme.accent
                         } else if row.deferred || row.waiting_perm {
-                            (sym.deferred, theme.warning)
+                            theme.warning
                         } else {
-                            (
-                                fold,
-                                if highlighted {
-                                    theme.accent
-                                } else {
-                                    theme.muted
-                                },
-                            )
-                        }
+                            theme.muted
+                        };
+                        (fold, col)
                     } else if matches!(row.target, LiveNavTarget::Role { .. }) {
                         let fold = if row.expanded {
                             sym.fold_open
@@ -2373,24 +2449,39 @@ pub fn render(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
                     }
                     let prefix = format!("{indent_str}{dot} ");
 
-                    let (right_tag, right_color) = if let Some(ref badge) = row.count_badge {
-                        (format!(" {badge}"), theme.muted)
-                    } else if let Some(k) = observed
-                        && k != "working"
-                    {
-                        (format!(" {k}"), theme.state_color(k))
-                    } else if let Some(ref tag) = row.transport_tag {
-                        (format!(" {tag}"), theme.muted)
-                    } else if matches!(row.target, LiveNavTarget::Seat { .. })
-                        && !row.active
-                        && !row.deferred
-                        && !row.waiting_perm
-                        && !row.is_native_termd
-                    {
-                        (format!(" {}", sym.idle_dot), theme.muted)
-                    } else {
-                        (String::new(), theme.muted)
-                    };
+                    let (right_tag, right_color) =
+                        if matches!(row.target, LiveNavTarget::Task { .. }) {
+                            let state_glyph = if row.active {
+                                Some((sym.working_spinner(state.anim_frame), theme.accent))
+                            } else if row.deferred || row.waiting_perm {
+                                Some((sym.deferred, theme.warning))
+                            } else {
+                                None
+                            };
+                            match (state_glyph, &row.count_badge) {
+                                (Some((g, col)), Some(badge)) => (format!(" {g} {badge}"), col),
+                                (Some((g, col)), None) => (format!(" {g}"), col),
+                                (None, Some(badge)) => (format!(" {badge}"), theme.muted),
+                                (None, None) => (String::new(), theme.muted),
+                            }
+                        } else if let Some(ref badge) = row.count_badge {
+                            (format!(" {badge}"), theme.muted)
+                        } else if let Some(k) = observed
+                            && k != "working"
+                        {
+                            (format!(" {k}"), theme.state_color(k))
+                        } else if let Some(ref tag) = row.transport_tag {
+                            (format!(" {tag}"), theme.muted)
+                        } else if matches!(row.target, LiveNavTarget::Seat { .. })
+                            && !row.active
+                            && !row.deferred
+                            && !row.waiting_perm
+                            && !row.is_native_termd
+                        {
+                            (format!(" {}", sym.idle_dot), theme.muted)
+                        } else {
+                            (String::new(), theme.muted)
+                        };
 
                     let lead_w = 1 + UnicodeWidthStr::width(prefix.as_str());
                     let right_w = UnicodeWidthStr::width(right_tag.as_str());

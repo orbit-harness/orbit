@@ -638,8 +638,8 @@ fn render_status_bar(state: &AppState, frame: &mut Frame, area: Rect) {
             format!("f find{sep}? help "),
         ),
         ViewMode::Diff => (
-            format!("m mode{sep}g scope{sep}]/[ hunk{sep}? help "),
-            format!("m mode{sep}? help "),
+            format!("g scope{sep}m tree/br{sep}v split{sep}H hist{sep}? help "),
+            format!("g scope{sep}? help "),
         ),
         ViewMode::Board => (
             format!("q quit{sep}{mouse_chip}{sep}{theme_chip}{sep}? help "),
@@ -729,36 +729,139 @@ pub fn render_scrollbar_track(
 }
 
 /// Pre-wrap styled spans to display width, preserving span styles on every visual line.
+/// Word-boundary-aware styled span wrapper (falls back to character-boundary only when a
+/// single unbroken token exceeds `max_width`).
 pub fn wrap_styled_spans(spans: &[Span<'static>], max_width: usize) -> Vec<Vec<Span<'static>>> {
     if max_width == 0 {
         return vec![spans.to_vec()];
     }
-    let mut lines: Vec<Vec<Span<'static>>> = Vec::new();
-    let mut current: Vec<Span<'static>> = Vec::new();
-    let mut used = 0usize;
+    if spans.is_empty() {
+        return vec![Vec::new()];
+    }
+    // Flatten into styled `(char, width, Style)` units so word boundaries work cleanly across
+    // span transitions (`**bold**`, `` `code` ``, colored keys, etc.).
+    let mut cells: Vec<(char, usize, Style)> = Vec::new();
     for span in spans {
-        let mut chunk = String::new();
-        let style = span.style;
         for ch in span.content.chars() {
             let w = UnicodeWidthChar::width(ch).unwrap_or(0);
-            if used + w > max_width && used > 0 {
-                if !chunk.is_empty() {
-                    current.push(Span::styled(std::mem::take(&mut chunk), style));
-                }
-                lines.push(std::mem::take(&mut current));
-                used = 0;
-            }
-            chunk.push(ch);
-            used += w;
-        }
-        if !chunk.is_empty() {
-            current.push(Span::styled(chunk, style));
+            cells.push((ch, w, span.style));
         }
     }
-    if !current.is_empty() || lines.is_empty() {
-        lines.push(current);
+    if cells.is_empty() {
+        return vec![Vec::new()];
+    }
+    let total_w: usize = cells.iter().map(|(_, w, _)| *w).sum();
+    if total_w <= max_width {
+        return vec![spans.to_vec()];
+    }
+
+    let push_slice = |slice: &[(char, usize, Style)]| -> Vec<Span<'static>> {
+        let mut out: Vec<Span<'static>> = Vec::new();
+        for &(ch, _, style) in slice {
+            if let Some(last) = out.last_mut()
+                && last.style == style
+            {
+                last.content.to_mut().push(ch);
+            } else {
+                out.push(Span::styled(ch.to_string(), style));
+            }
+        }
+        out
+    };
+
+    let mut lines: Vec<Vec<Span<'static>>> = Vec::new();
+    let mut start = 0usize;
+    while start < cells.len() {
+        let mut end = start;
+        let mut used = 0usize;
+        let mut last_break: Option<usize> = None;
+        while end < cells.len() {
+            let (ch, w, _) = cells[end];
+            if used + w > max_width && used > 0 {
+                break;
+            }
+            used += w;
+            end += 1;
+            if ch.is_whitespace() && end > start {
+                last_break = Some(end);
+            }
+        }
+        if end < cells.len() {
+            // Prefer breaking right after the last whitespace inside the line (unless it would
+            // leave only leading indentation spaces).
+            if let Some(brk) = last_break
+                && cells[start..brk].iter().any(|(c, _, _)| !c.is_whitespace())
+            {
+                let mut trim_end = brk;
+                while trim_end > start && cells[trim_end - 1].0.is_whitespace() {
+                    trim_end -= 1;
+                }
+                lines.push(push_slice(&cells[start..trim_end]));
+                start = brk;
+                while start < cells.len() && cells[start].0.is_whitespace() {
+                    start += 1;
+                }
+                continue;
+            }
+        }
+        lines.push(push_slice(&cells[start..end]));
+        start = end;
+    }
+    if lines.is_empty() {
+        lines.push(Vec::new());
     }
     lines
+}
+
+/// Wrap a rendered Markdown line with clean hanging indentation for bulleted/task-list items
+/// (`  • ...`, `  - ...`, `  [x] ...`, `  [ ] ...`) so wrapped continuations align cleanly.
+pub fn wrap_markdown_line_spans(
+    spans: &[Span<'static>],
+    max_width: usize,
+) -> Vec<Vec<Span<'static>>> {
+    if max_width == 0 || spans.is_empty() {
+        return vec![spans.to_vec()];
+    }
+    let total_w: usize = spans
+        .iter()
+        .map(|s| UnicodeWidthStr::width(s.content.as_ref()))
+        .sum();
+    if total_w <= max_width {
+        return vec![spans.to_vec()];
+    }
+    let indent_w = spans
+        .first()
+        .and_then(|s| {
+            let txt = s.content.as_ref();
+            let is_bullet = txt.starts_with("  • ")
+                || txt.starts_with("  - ")
+                || txt.starts_with("  [x] ")
+                || txt.starts_with("  [ ] ");
+            is_bullet.then(|| UnicodeWidthStr::width(txt))
+        })
+        .filter(|&w| w > 0 && w + 8 < max_width);
+
+    let Some(indent_w) = indent_w else {
+        return wrap_styled_spans(spans, max_width);
+    };
+
+    let first_prefix = spans[0].clone();
+    let rest = &spans[1..];
+    let body_w = max_width.saturating_sub(indent_w).max(8);
+    let wrapped_rest = wrap_styled_spans(rest, body_w);
+    let mut out = Vec::with_capacity(wrapped_rest.len());
+    let pad_span = Span::raw(" ".repeat(indent_w));
+    for (idx, mut chunk) in wrapped_rest.into_iter().enumerate() {
+        let mut line = Vec::with_capacity(chunk.len() + 1);
+        if idx == 0 {
+            line.push(first_prefix.clone());
+        } else {
+            line.push(pad_span.clone());
+        }
+        line.append(&mut chunk);
+        out.push(line);
+    }
+    out
 }
 
 /// Truncate styled spans to a maximum display width.

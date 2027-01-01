@@ -1024,13 +1024,13 @@ fn board_current_state_semantic_highlights_line_spacing_and_no_doc_tab_bar() {
     let tmp = TempRoot::new("state_highlights");
     seed_v5_task(tmp.path(), "color_task");
 
-    let mut state = new_state(tmp.path(), "color_task", false, 140, 48);
+    let mut state = new_state(tmp.path(), "color_task", false, 140, 52);
     state.set_theme_kind(ThemeKind::Slate);
-    let ui = compute_layout(&state, Rect::new(0, 0, 140, 48));
+    let ui = compute_layout(&state, Rect::new(0, 0, 140, 52));
     // Redundant doc-tab bar is removed.
     assert!(ui.doc_tab_bar.is_none());
 
-    let buf = render_buf(&state, 140, 48);
+    let buf = render_buf(&state, 140, 52);
     let screen = buf_text(&buf);
     let theme = state.theme;
 

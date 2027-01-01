@@ -277,7 +277,13 @@ fn diff_panel_side_by_side_filler_controls_and_scope_keys() {
     assert!(screen.contains("src/fresh.rs"), "{screen}");
     assert!(screen.contains("Old") && screen.contains("New"), "{screen}");
     assert!(
-        screen.contains("[m] WORKING TREE") && screen.contains("3 hunks"),
+        screen.contains("Unstaged")
+            && screen.contains("Staged")
+            && screen.contains("HEAD")
+            && screen.contains("Unpushed")
+            && screen.contains("Branch")
+            && screen.contains("History")
+            && screen.contains("3 hunks"),
         "{screen}"
     );
     assert!(
@@ -399,7 +405,10 @@ fn diff_panel_side_by_side_filler_controls_and_scope_keys() {
     assert!(!state.diff.commits.is_empty());
     assert!(state.diff.selected_commit.is_some());
     let history_screen = render_screen(&state, 140, 36);
-    assert!(history_screen.contains("[m] HISTORY"), "{history_screen}");
+    assert!(
+        history_screen.contains("History") && history_screen.contains("Commits ("),
+        "{history_screen}"
+    );
     assert!(
         history_screen.contains("secondary") || history_screen.contains("second"),
         "{history_screen}"

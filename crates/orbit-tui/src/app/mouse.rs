@@ -83,6 +83,25 @@ impl AppState {
             self.scroll_rail_by(delta);
             return Vec::new();
         }
+        if let Some(tree) = ui.files_tree_area
+            && rect_contains(tree, col, row)
+        {
+            self.scroll_files_tree_by(delta);
+            return Vec::new();
+        }
+        if let Some(panel) = ui.diff_files_area
+            && rect_contains(panel, col, row)
+        {
+            self.diff.move_panel_cursor(delta);
+            return Vec::new();
+        }
+        if let Some(roles) = ui.live_roles_area
+            && rect_contains(roles, col, row)
+        {
+            self.live.focus = LiveFocus::Roles;
+            self.live.step_nav(if delta >= 0 { 1 } else { -1 });
+            return Vec::new();
+        }
         if let Some(logs) = ui.logs_area
             && rect_contains(logs, col, row)
         {
@@ -93,11 +112,7 @@ impl AppState {
             match self.active_mode {
                 ViewMode::Board => self.scroll_board_by(delta),
                 ViewMode::Files => {
-                    if let Some(tree) = ui.files_tree_area
-                        && rect_contains(tree, col, row)
-                    {
-                        self.scroll_files_tree_by(delta);
-                    } else if ui
+                    if ui
                         .files_code_area
                         .is_some_and(|code| rect_contains(code, col, row))
                     {
@@ -105,21 +120,10 @@ impl AppState {
                     }
                 }
                 ViewMode::Diff => {
-                    if let Some(panel) = ui.diff_files_area
-                        && rect_contains(panel, col, row)
-                    {
-                        self.diff.move_panel_cursor(delta);
-                    } else {
-                        self.scroll_diff_by(delta);
-                    }
+                    self.scroll_diff_by(delta);
                 }
                 ViewMode::Live => {
-                    if let Some(roles) = ui.live_roles_area
-                        && rect_contains(roles, col, row)
-                    {
-                        self.live.step_role(if delta >= 0 { 1 } else { -1 });
-                        self.sync_live_viewport_scroll();
-                    } else if let Some(term_id) = self.selected_native_term_id() {
+                    if let Some(term_id) = self.selected_native_term_id() {
                         let tr_area = ui.live_transcript_area.unwrap_or(ui.main_area);
                         let inner = pane_inner_rect(tr_area, ui.bordered);
                         let search_open =
@@ -447,10 +451,23 @@ impl AppState {
                         self.term_input.exit_to_navigation();
                         self.focus = FocusPane::Main;
                         self.live.focus = LiveFocus::Roles;
-                        self.live.nav_cursor = self.live.nav_scroll + idx;
+                        let vp = ui
+                            .live_roles_area
+                            .map(|a| sidebar_body_rect(a, ui.bordered).height as usize)
+                            .unwrap_or(0);
+                        let total = self.live.build_nav_rows().len();
+                        let start = self.live.effective_nav_scroll(total, vp);
+                        self.live.nav_scroll = start;
+                        self.live.nav_cursor = start + idx;
                         let target_cloned = target.clone();
+                        let is_seat = matches!(
+                            target_cloned,
+                            crate::views::live::LiveNavTarget::Seat { .. }
+                        );
                         self.live.activate_nav_target(&target_cloned);
-                        self.refresh_live_state();
+                        if is_seat {
+                            self.refresh_live_state();
+                        }
                         self.sync_live_viewport_scroll();
                         return Vec::new();
                     }
@@ -659,9 +676,24 @@ impl AppState {
     }
 
     pub fn board_total_lines(&self, width: u16) -> usize {
-        self.render_document(Self::board_content_width(width))
-            .lines
-            .len()
+        let content_w = Self::board_content_width(width);
+        let mut total = self.render_document(content_w).lines.len();
+        if matches!(self.active_doc, BoardDocKind::State)
+            && self.selected_v5_task.is_some()
+            && let Some(tid) = self.selected_task.as_deref()
+        {
+            let sym = crate::symbols::SymbolSet::for_ascii(self.ascii);
+            total += crate::views::board::load_recent_effects_lines(
+                &self.root,
+                tid,
+                &self.theme,
+                &sym,
+                content_w as usize,
+                self.ascii,
+            )
+            .len();
+        }
+        total
     }
 
     pub(super) fn scrollbar_pane_at(

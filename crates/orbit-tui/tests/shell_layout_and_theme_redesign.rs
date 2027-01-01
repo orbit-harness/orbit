@@ -400,3 +400,174 @@ fn orbit_theme_presets_and_config_resolution() {
         ThemeKind::Slate
     );
 }
+
+#[test]
+fn agents_sidebar_fold_unfold_and_board_card_spacing_regressions() {
+    use orbit_tui::views::live::{LiveFocus, LiveNavTarget, LiveViewMode};
+    use ratatui::crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+
+    let click = |col: u16, row: u16| {
+        AppEvent::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: col,
+            row,
+            modifiers: KeyModifiers::NONE,
+        })
+    };
+    let wheel_down = |col: u16, row: u16| {
+        AppEvent::Mouse(MouseEvent {
+            kind: MouseEventKind::ScrollDown,
+            column: col,
+            row,
+            modifiers: KeyModifiers::NONE,
+        })
+    };
+
+    let repo = TempRepo::new("fold-and-spacing");
+    create_v5_task(repo.path(), "alpha_task", "05_shell");
+    create_v5_task(repo.path(), "beta_task", "02_impl");
+
+    for (tid, role, sid) in [
+        ("alpha_task", "planner", "planner/a1"),
+        ("alpha_task", "executor", "executor/a2"),
+        ("beta_task", "reviewer", "reviewer/b1"),
+    ] {
+        bind_role(
+            repo.path(),
+            BindRoleRequest {
+                task_id: tid.to_string(),
+                role: role.to_string(),
+                session_id: sid.to_string(),
+                harness: Some("pi".to_string()),
+                transport: TransportKind::NativeTermd,
+                handle: Some(format!("termd://term_{tid}_{role}")),
+                acp_session_id: None,
+                cwd: Some(repo.path().to_string_lossy().to_string()),
+                model: None,
+                thinking: None,
+                host: None,
+                pid: Some(std::process::id()),
+                replace: false,
+                liveness_override: None,
+            },
+            2.0,
+        )
+        .unwrap();
+    }
+
+    let status = load_status_auto(repo.path()).unwrap();
+    let mut app = AppState::new(
+        repo.path().to_path_buf(),
+        status,
+        Some("alpha_task".to_string()),
+        false,
+        false,
+        (120, 34),
+    );
+
+    // 1. Board mode: vertical 1-row gaps between cards + 1-col horizontal inset inside coord card.
+    let board_ui = compute_layout(&app, Rect::new(0, 0, 120, 34));
+    let goal_card = board_ui.board_goal_card.expect("goal card");
+    let seats_card = board_ui.seats_strip.expect("seats card");
+    let body_card = board_ui.board_body_card.expect("body card");
+    assert_eq!(
+        seats_card.y,
+        goal_card.bottom() + 1,
+        "Goal and Team Seats cards must have 1-row vertical spacing"
+    );
+    assert_eq!(
+        body_card.y,
+        seats_card.bottom() + 1,
+        "Team Seats and Recent Coordination cards must have 1-row vertical spacing"
+    );
+    assert_eq!(
+        board_ui.board_body.x,
+        body_card.x + 2,
+        "Board body must have 1-col inner horizontal padding inside card border"
+    );
+
+    // 2. Agents mode: default expands ONLY alpha_task; beta_task is collapsed.
+    app.reduce(key(KeyCode::Char('2')));
+    assert!(!app.live.collapsed_tasks.contains("alpha_task"));
+    assert!(app.live.collapsed_tasks.contains("beta_task"));
+    assert_eq!(app.live.view_mode, LiveViewMode::Single);
+    let initial_seat = app.live.selected_seat_key.clone();
+
+    // Clicking beta_task expands it WITHOUT collapsing alpha_task or forcing Merged mode!
+    let ui1 = compute_layout(&app, Rect::new(0, 0, 120, 34));
+    let beta_rect = ui1
+        .live_nav_rows
+        .iter()
+        .find_map(|(r, t)| {
+            matches!(t, LiveNavTarget::Task { task_id } if task_id == "beta_task").then_some(*r)
+        })
+        .expect("beta_task row");
+    app.reduce(click(beta_rect.x + 2, beta_rect.y));
+    assert!(!app.live.collapsed_tasks.contains("beta_task"));
+    assert!(
+        !app.live.collapsed_tasks.contains("alpha_task"),
+        "expanding beta_task must NOT auto-collapse alpha_task"
+    );
+    assert_eq!(
+        app.live.view_mode,
+        LiveViewMode::Single,
+        "clicking a Task row must toggle fold instead of forcing Merged mode"
+    );
+    assert_eq!(app.live.selected_seat_key, initial_seat);
+
+    // Clicking beta_task again collapses it cleanly!
+    let ui2 = compute_layout(&app, Rect::new(0, 0, 120, 34));
+    let beta_rect2 = ui2
+        .live_nav_rows
+        .iter()
+        .find_map(|(r, t)| {
+            matches!(t, LiveNavTarget::Task { task_id } if task_id == "beta_task").then_some(*r)
+        })
+        .expect("beta_task row expanded");
+    app.reduce(click(beta_rect2.x + 2, beta_rect2.y));
+    assert!(app.live.collapsed_tasks.contains("beta_task"));
+
+    // Clicking a Role row toggles that Role fold WITHOUT changing selected seat/task.
+    let ui3 = compute_layout(&app, Rect::new(0, 0, 120, 34));
+    let exec_role_rect = ui3
+        .live_nav_rows
+        .iter()
+        .find_map(|(r, t)| {
+            matches!(t, LiveNavTarget::Role { task_id, role } if task_id == "alpha_task" && role == "executor")
+                .then_some(*r)
+        })
+        .expect("executor role row");
+    app.reduce(click(exec_role_rect.x + 2, exec_role_rect.y));
+    assert!(
+        app.live
+            .collapsed_roles
+            .contains(&("alpha_task".to_string(), "executor".to_string()))
+    );
+    assert_eq!(app.live.selected_seat_key, initial_seat);
+
+    // Keyboard Right expands the collapsed Role; Left collapses it again.
+    app.live.focus = LiveFocus::Roles;
+    app.reduce(key(KeyCode::Right));
+    assert!(
+        !app.live
+            .collapsed_roles
+            .contains(&("alpha_task".to_string(), "executor".to_string()))
+    );
+    app.reduce(key(KeyCode::Left));
+    assert!(
+        app.live
+            .collapsed_roles
+            .contains(&("alpha_task".to_string(), "executor".to_string()))
+    );
+
+    // Mouse wheel over the Agents left sidebar moves nav_cursor cleanly!
+    let roles_area = ui3.live_roles_area.expect("agents sidebar");
+    let before_cursor = app.live.nav_cursor;
+    app.live.nav_cursor = 0;
+    app.reduce(wheel_down(roles_area.x + 3, roles_area.y + 2));
+    assert!(
+        app.live.nav_cursor > 0 || before_cursor == 0,
+        "wheel down on Agents sidebar must move nav_cursor"
+    );
+    assert_eq!(app.live.nav_cursor, 1);
+}

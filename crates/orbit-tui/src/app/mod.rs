@@ -336,7 +336,12 @@ impl AppState {
         let wrap_w = viewport_width.max(1) as usize;
         let mut wrapped = Vec::with_capacity(raw.lines.len());
         for line in raw.lines {
-            for chunk in crate::views::wrap_styled_spans(&line.spans, wrap_w) {
+            let chunks = if is_markdown {
+                crate::views::wrap_markdown_line_spans(&line.spans, wrap_w)
+            } else {
+                crate::views::wrap_styled_spans(&line.spans, wrap_w)
+            };
+            for chunk in chunks {
                 wrapped.push(ratatui::text::Line::from(chunk));
             }
         }

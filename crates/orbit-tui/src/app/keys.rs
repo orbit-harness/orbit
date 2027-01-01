@@ -796,11 +796,11 @@ impl AppState {
                 let rows = self.live.build_nav_rows();
                 if let Some(row) = rows.get(self.live.nav_cursor) {
                     let target = row.target.clone();
-                    if let crate::views::live::LiveNavTarget::Task { ref task_id } = target {
-                        self.live.collapsed_tasks.remove(task_id);
-                    }
+                    let is_seat = matches!(target, crate::views::live::LiveNavTarget::Seat { .. });
                     self.live.activate_nav_target(&target);
-                    self.refresh_live_state();
+                    if is_seat {
+                        self.refresh_live_state();
+                    }
                     self.sync_live_viewport_scroll();
                 }
                 Vec::new()
@@ -812,16 +812,11 @@ impl AppState {
             {
                 let rows = self.live.build_nav_rows();
                 if let Some(row) = rows.get(self.live.nav_cursor) {
-                    match &row.target {
-                        crate::views::live::LiveNavTarget::Task { task_id } => {
-                            let tid = task_id.clone();
-                            self.live.toggle_task_fold(&tid);
-                        }
-                        other => {
-                            let cloned = other.clone();
-                            self.live.activate_nav_target(&cloned);
-                            self.refresh_live_state();
-                        }
+                    let target = row.target.clone();
+                    let is_seat = matches!(target, crate::views::live::LiveNavTarget::Seat { .. });
+                    self.live.activate_nav_target(&target);
+                    if is_seat {
+                        self.refresh_live_state();
                     }
                     self.sync_live_viewport_scroll();
                 }
@@ -898,7 +893,11 @@ impl AppState {
                     && self.active_mode == ViewMode::Live
                     && self.live.sidebar_visible =>
             {
-                self.live.focus = LiveFocus::Roles;
+                if self.live.focus == LiveFocus::Roles {
+                    self.live.fold_or_parent_nav();
+                } else {
+                    self.live.focus = LiveFocus::Roles;
+                }
                 Vec::new()
             }
             KeyCode::Right
@@ -906,7 +905,13 @@ impl AppState {
                     && self.active_mode == ViewMode::Live
                     && self.live.sidebar_visible =>
             {
-                self.live.focus = LiveFocus::Transcript;
+                if self.live.focus == LiveFocus::Roles {
+                    if !self.live.unfold_or_focus_right() {
+                        self.live.focus = LiveFocus::Transcript;
+                    }
+                } else {
+                    self.live.focus = LiveFocus::Transcript;
+                }
                 Vec::new()
             }
             KeyCode::Left

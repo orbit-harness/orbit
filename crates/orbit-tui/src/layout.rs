@@ -607,7 +607,8 @@ fn compute_board_sublayout(state: &AppState, ui: &mut UiLayout) {
         return;
     }
 
-    // Card-based Board dashboard (3 vertical `surface_1` rounded cards on `surface_0` canvas):
+    // Card-based Board dashboard (vertical `surface_1` rounded cards on `surface_0` canvas
+    // separated by clean 1-row gaps so borders never collide):
     // 1. Goal & Pending Approvals
     // 2. Team Seats (clickable to jump straight into Agents terminal)
     // 3. Optional compact Active Slices strip + Recent Coordination & State body
@@ -622,10 +623,25 @@ fn compute_board_sublayout(state: &AppState, ui: &mut UiLayout) {
         body
     };
 
+    let goal_inner_w = padded.width.saturating_sub(4).max(12) as usize;
+    let goal_text_lines: u16 = if pending_cards_count > 0 {
+        1
+    } else {
+        let goal_w = state
+            .selected_v5_task
+            .as_ref()
+            .map(|v5| UnicodeWidthStr::width(v5.goal.trim()))
+            .unwrap_or(0);
+        if goal_w > goal_inner_w && padded.height >= 20 {
+            2
+        } else {
+            1
+        }
+    };
     let goal_h: u16 = if pending_cards_count > 0 {
         (3 + pending_cards_count.min(4) as u16).min(8)
     } else {
-        3
+        2 + goal_text_lines
     };
     let has_roster = state.selected_v5_task.as_ref().is_some_and(|v5| {
         !v5.seats.is_empty()
@@ -643,24 +659,43 @@ fn compute_board_sublayout(state: &AppState, ui: &mut UiLayout) {
     };
 
     let visible_slices = state.visible_board_slices_count();
+    let card_gap: u16 = u16::from(padded.height >= 18);
+    let fixed_gaps = card_gap * (1 + u16::from(has_roster));
     let has_slices = state
         .selected_v5_task
         .as_ref()
         .is_some_and(|v5| !v5.slices.is_empty())
-        && padded.height >= goal_h + seats_h + 8;
+        && padded.height >= goal_h + seats_h + fixed_gaps + 8;
     let slices_h: u16 = if has_slices {
         2 + visible_slices.clamp(1, 3) as u16
     } else {
         0
     };
 
-    let mut constraints = vec![Constraint::Length(goal_h)];
+    let mut constraints: Vec<Constraint> = Vec::new();
+    let goal_slot = constraints.len();
+    let mut seats_slot = None;
+    let mut slices_slot = None;
+
+    constraints.push(Constraint::Length(goal_h));
     if has_roster {
+        if card_gap > 0 {
+            constraints.push(Constraint::Length(card_gap));
+        }
+        seats_slot = Some(constraints.len());
         constraints.push(Constraint::Length(seats_h));
     }
     if has_slices {
+        if card_gap > 0 {
+            constraints.push(Constraint::Length(card_gap));
+        }
+        slices_slot = Some(constraints.len());
         constraints.push(Constraint::Length(slices_h));
     }
+    if card_gap > 0 {
+        constraints.push(Constraint::Length(card_gap));
+    }
+    let coord_slot = constraints.len();
     constraints.push(Constraint::Min(4));
 
     let chunks = Layout::default()
@@ -668,8 +703,7 @@ fn compute_board_sublayout(state: &AppState, ui: &mut UiLayout) {
         .constraints(constraints)
         .split(padded);
 
-    let mut idx = 0usize;
-    let goal_rect = chunks[idx];
+    let goal_rect = chunks[goal_slot];
     ui.board_goal_card = Some(goal_rect);
     if pending_cards_count > 0 {
         ui.cards_strip = Some(goal_rect);
@@ -684,10 +718,9 @@ fn compute_board_sublayout(state: &AppState, ui: &mut UiLayout) {
             StripChipAction::AnswerCard,
         ));
     }
-    idx += 1;
 
-    if has_roster {
-        let seats_rect = chunks[idx];
+    if let Some(s_idx) = seats_slot {
+        let seats_rect = chunks[s_idx];
         ui.seats_strip = Some(seats_rect);
         let seats_inner = inner_rect(seats_rect);
         for (i, role) in roles.iter().enumerate() {
@@ -699,17 +732,25 @@ fn compute_board_sublayout(state: &AppState, ui: &mut UiLayout) {
                 ));
             }
         }
-        idx += 1;
     }
 
-    if has_slices {
-        ui.slices_strip = Some(chunks[idx]);
-        idx += 1;
+    if let Some(sl_idx) = slices_slot {
+        ui.slices_strip = Some(chunks[sl_idx]);
     }
 
-    let coord_card = chunks[idx];
+    let coord_card = chunks[coord_slot];
     ui.board_body_card = Some(coord_card);
-    ui.board_body = inner_rect(coord_card);
+    let coord_inner = inner_rect(coord_card);
+    ui.board_body = if coord_inner.width >= 20 {
+        Rect::new(
+            coord_inner.x.saturating_add(1),
+            coord_inner.y,
+            coord_inner.width.saturating_sub(2),
+            coord_inner.height,
+        )
+    } else {
+        coord_inner
+    };
     ui.board_scrollbar = ScrollbarHit::from_inner(ui.board_body);
 }
 
@@ -727,20 +768,54 @@ fn compute_diff_sublayout(state: &AppState, ui: &mut UiLayout) {
         .and_then(|r| ScrollbarHit::from_inner(sidebar_body_rect(r, bordered)));
     ui.diff_scrollbar = ScrollbarHit::from_inner(main_body_rect(ui.main_area, bordered));
 
-    // Clickable scope toggle capsule on the right of Diff's 1-line main header.
+    // Clickable diff condition pills on the right of Diff's unified 1-line main header:
+    // shows all 6 scopes (`Unstaged`, `Staged`, `HEAD`, `Unpushed`, `Branch`, `History`)
+    // whenever horizontal budget allows, falling back to compact 6-pill labels or a single
+    // cycling badge on narrow panes — keeping zero vertical jump across all 4 tabs.
     let main_inner = pane_inner_rect(ui.main_area, bordered);
     if main_inner.height > 0 && main_inner.width >= 16 {
-        let label = diff_header_scope_badge(state.diff.scope);
-        let w = (UnicodeWidthStr::width(label) as u16)
-            .saturating_add(2)
-            .min(main_inner.width);
-        let rect = Rect::new(main_inner.right().saturating_sub(w), main_inner.y, w, 1);
-        ui.diff_mode_badge = Some(rect);
-        let next_scope = match state.diff.scope {
-            DiffScope::Branch => DiffScope::Unstaged,
-            _ => DiffScope::Branch,
-        };
-        ui.diff_scope_tabs.push((rect, next_scope));
+        let pills = diff_header_scope_pills(main_inner.width, state.diff.scope);
+        let total_w: u16 = pills
+            .iter()
+            .map(|(_, lbl)| UnicodeWidthStr::width(*lbl) as u16 + 2)
+            .sum::<u16>()
+            .saturating_add(1);
+        if total_w <= main_inner.width {
+            let mut x = main_inner.right().saturating_sub(total_w);
+            ui.diff_mode_badge = Some(Rect::new(x, main_inner.y, total_w.saturating_sub(1), 1));
+            for (scope, lbl) in pills {
+                let w = UnicodeWidthStr::width(lbl) as u16 + 2;
+                let rect = Rect::new(x, main_inner.y, w, 1);
+                ui.diff_scope_tabs.push((rect, scope));
+                x = x.saturating_add(w);
+            }
+        }
+    }
+}
+
+/// Ordered clickable diff condition pills rendered right-aligned inside Diff's 1-line header.
+/// Returns `(target_scope_on_click, label)` pairs shared identically between `layout.rs` and `views/diff.rs`.
+pub fn diff_header_scope_pills(header_w: u16, active: DiffScope) -> Vec<(DiffScope, &'static str)> {
+    if header_w >= 76 {
+        vec![
+            (DiffScope::Unstaged, "Unstaged"),
+            (DiffScope::Staged, "Staged"),
+            (DiffScope::Head, "HEAD"),
+            (DiffScope::Unpushed, "Unpushed"),
+            (DiffScope::Branch, "Branch"),
+            (DiffScope::History, "History"),
+        ]
+    } else if header_w >= 50 {
+        vec![
+            (DiffScope::Unstaged, "Work"),
+            (DiffScope::Staged, "Stg"),
+            (DiffScope::Head, "HEAD"),
+            (DiffScope::Unpushed, "Unp"),
+            (DiffScope::Branch, "Br"),
+            (DiffScope::History, "Hist"),
+        ]
+    } else {
+        vec![(active.next(), diff_header_scope_badge(active))]
     }
 }
 
@@ -774,7 +849,7 @@ fn compute_live_sublayout(state: &AppState, ui: &mut UiLayout) {
         let inner = sidebar_body_rect(roles_area, bordered);
         let nav_rows = state.live.build_nav_rows();
         let vp = inner.height as usize;
-        let start = state.live.nav_scroll.min(nav_rows.len().saturating_sub(vp));
+        let start = state.live.effective_nav_scroll(nav_rows.len(), vp);
         for (i, nav) in nav_rows.iter().skip(start).take(vp).enumerate() {
             let ry = inner.y.saturating_add(i as u16);
             if ry >= inner.bottom() {

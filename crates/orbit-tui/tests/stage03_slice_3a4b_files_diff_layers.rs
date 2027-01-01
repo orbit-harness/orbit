@@ -434,29 +434,46 @@ fn diff_clickable_multi_layer_bar_switches_all_six_scopes() {
     let mut state = fx.app("layers_task", 140, 36);
     assert!(state.reduce(key(KeyCode::Char('4'))).is_empty());
     let ui = ui_for(&state);
-    // Unified ShellLayout removes the separate top scope bar so Diff aligns with Board/Agents/Files;
-    // the clickable scope toggle capsule lives inside the single-line Diff header.
+    // Unified ShellLayout keeps all 6 clickable diff condition pills right inside Diff's
+    // single-line main header so Diff aligns identically with Board/Agents/Files while
+    // exposing every diff scope (`Unstaged`, `Staged`, `HEAD`, `Unpushed`, `Branch`, `History`).
     assert!(ui.diff_scope_bar.is_none());
-    assert_eq!(ui.diff_scope_tabs.len(), 1);
+    assert_eq!(ui.diff_scope_tabs.len(), 6);
     let screen = render_screen(&state, 140, 36);
     let header = screen
         .lines()
-        .find(|line| line.contains("[m] WORKING TREE"))
-        .expect("diff single-line header");
+        .find(|line| line.contains("Unstaged") && line.contains("History"))
+        .expect("diff single-line header with all 6 scopes");
     assert!(!header.contains("v layout"), "{header}");
     assert!(!header.contains("g scope"), "{header}");
 
-    // Clicking the header capsule toggles Working Tree <-> Branch (`main...HEAD`).
-    let (badge_rect, _) = ui.diff_scope_tabs[0];
-    assert!(
-        state
-            .reduce(click(badge_rect.x + badge_rect.width / 2, badge_rect.y))
-            .is_empty()
-    );
-    assert_eq!(state.diff.scope, DiffScope::Branch);
-    assert!(render_screen(&state, 140, 36).contains("[m] main...HEAD"));
+    // Clicking each of the 6 header pills switches directly to that exact diff scope.
+    for expected_scope in [
+        DiffScope::Staged,
+        DiffScope::Head,
+        DiffScope::Unpushed,
+        DiffScope::Branch,
+        DiffScope::History,
+        DiffScope::Unstaged,
+    ] {
+        let ui_now = ui_for(&state);
+        let (rect, _) = ui_now
+            .diff_scope_tabs
+            .iter()
+            .find(|(_, s)| *s == expected_scope)
+            .copied()
+            .expect("scope pill rect");
+        assert!(
+            state
+                .reduce(click(rect.x + rect.width / 2, rect.y))
+                .is_empty()
+        );
+        assert_eq!(state.diff.scope, expected_scope);
+    }
 
-    // Pressing `m` toggles back to Working Tree, and `g` cycles all 6 scopes cleanly.
+    // Pressing `m` still quick-toggles Working Tree <-> Branch, and `g` cycles all 6 scopes.
+    assert!(state.reduce(key(KeyCode::Char('m'))).is_empty());
+    assert_eq!(state.diff.scope, DiffScope::Branch);
     assert!(state.reduce(key(KeyCode::Char('m'))).is_empty());
     assert_eq!(state.diff.scope, DiffScope::Unstaged);
     for expected_scope in [

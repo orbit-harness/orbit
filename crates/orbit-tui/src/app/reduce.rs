@@ -486,8 +486,6 @@ impl AppState {
                 ViewMode::Live => {
                     if self.live.focus == LiveFocus::Roles {
                         self.live.step_nav(if delta >= 0 { 1 } else { -1 });
-                        self.refresh_live_state();
-                        self.sync_live_viewport_scroll();
                     } else {
                         self.scroll_live_transcript_by(delta);
                     }

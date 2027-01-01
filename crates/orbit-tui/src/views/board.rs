@@ -196,19 +196,29 @@ fn render_goal_and_approvals_card(
     }
     let bg = theme.surface_1;
     let mut lines: Vec<Line<'static>> = Vec::new();
-    let goal_text = if v5.goal.trim().is_empty() {
-        "(no goal set)".to_string()
+    let goal_w = inner.width.saturating_sub(2).max(8) as usize;
+    let pending_take = pending_cards.len().min(4);
+    let max_goal_lines = (inner.height as usize).saturating_sub(pending_take).max(1);
+    let goal_raw = if v5.goal.trim().is_empty() {
+        "(no goal set)"
     } else {
-        truncate_display(
-            v5.goal.trim(),
-            inner.width.saturating_sub(2) as usize,
-            state.ascii,
-        )
+        v5.goal.trim()
     };
-    lines.push(Line::from(vec![
-        Span::styled(" ", Style::default().bg(bg)),
-        Span::styled(goal_text, Style::default().fg(theme.fg).bg(bg)),
-    ]));
+    let goal_spans = vec![Span::styled(
+        goal_raw.to_string(),
+        Style::default().fg(theme.fg).bg(bg),
+    )];
+    let wrapped_goal = crate::views::wrap_styled_spans(&goal_spans, goal_w);
+    for (idx, chunk) in wrapped_goal.into_iter().take(max_goal_lines).enumerate() {
+        let mut row = vec![Span::styled(" ", Style::default().bg(bg))];
+        if idx + 1 == max_goal_lines && max_goal_lines == 1 && goal_raw.len() > goal_w {
+            let trimmed = truncate_display(goal_raw, goal_w, state.ascii);
+            row.push(Span::styled(trimmed, Style::default().fg(theme.fg).bg(bg)));
+        } else {
+            row.extend(chunk);
+        }
+        lines.push(Line::from(row));
+    }
     for c in pending_cards.iter().take(4) {
         let prompt = truncate_display(
             &format!("{}: {}", c.title, c.prompt),
@@ -230,7 +240,7 @@ fn render_goal_and_approvals_card(
     frame.render_widget(Paragraph::new(lines).style(theme.surface_1_style()), inner);
 }
 
-fn load_recent_effects_lines(
+pub(crate) fn load_recent_effects_lines(
     root: &std::path::Path,
     task_id: &str,
     theme: &Theme,
@@ -999,11 +1009,12 @@ fn render_document_body(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
         (area, None)
     };
     let content_w = AppState::board_content_width(content_area.width);
-    let body_style = if ui.board_body_card.is_some() {
-        theme.surface_1_style()
+    let body_bg = if ui.board_body_card.is_some() {
+        theme.surface_1
     } else {
-        theme.surface_0_style()
+        theme.surface_0
     };
+    let body_style = Style::default().fg(theme.fg).bg(body_bg);
     let mut rendered = state.render_document(content_w);
     if ui.board_body_card.is_some()
         && let Some(tid) = state.selected_task.as_deref()
@@ -1036,12 +1047,12 @@ fn render_document_body(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
                 let roles_txt = state.live_runtime.waiting_user_roles.join(", ");
                 state_line
                     .spans
-                    .push(Span::styled("  ", Style::default().bg(theme.panel_bg)));
+                    .push(Span::styled("  ", Style::default().bg(body_bg)));
                 state_line.spans.push(Span::styled(
                     format!("{} review ({roles_txt})", sym.state_icon("review")),
                     Style::default()
                         .fg(theme.warning)
-                        .bg(theme.panel_bg)
+                        .bg(body_bg)
                         .add_modifier(Modifier::BOLD),
                 ));
             }
@@ -1049,7 +1060,7 @@ fn render_document_body(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
                 let roles_txt = state.live_runtime.in_flight_roles.join(", ");
                 state_line
                     .spans
-                    .push(Span::styled("  ", Style::default().bg(theme.panel_bg)));
+                    .push(Span::styled("  ", Style::default().bg(body_bg)));
                 state_line.spans.push(Span::styled(
                     format!(
                         "{} running ({roles_txt})",
@@ -1057,7 +1068,7 @@ fn render_document_body(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
                     ),
                     Style::default()
                         .fg(theme.accent)
-                        .bg(theme.panel_bg)
+                        .bg(body_bg)
                         .add_modifier(Modifier::BOLD),
                 ));
             }
@@ -1115,12 +1126,12 @@ fn render_document_body(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
             };
             stage_line
                 .spans
-                .push(Span::styled("  ", Style::default().bg(theme.panel_bg)));
+                .push(Span::styled("  ", Style::default().bg(body_bg)));
             stage_line.spans.push(Span::styled(
                 format!("{icon} {label}"),
                 Style::default()
                     .fg(col)
-                    .bg(theme.panel_bg)
+                    .bg(body_bg)
                     .add_modifier(Modifier::BOLD),
             ));
             if state.wrap_lines {
