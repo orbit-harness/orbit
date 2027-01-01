@@ -599,9 +599,14 @@ async fn inspect(
         }
     }
     let owner = owns(&task, seat);
-    if s.state == State::Stalled && !owner {
+    let stall_eligible = task.state == WorkState::Running
+        || s.last_event == "compact"
+        || s.delivered_at_ms.is_some()
+        || s.acked_ticket_id.is_some();
+    if s.state == State::Stalled && (!owner || !stall_eligible) {
         transition(&mut next, State::Idle, now, String::new());
     } else if owner
+        && stall_eligible
         && task.execution_mode == ExecutionMode::AlwaysOn
         && authoritative(&s)
         && (next.pending_ack_ticket_id.is_none() || next.unacked)
@@ -1236,6 +1241,55 @@ esac
         f.hook(State::Idle, "stop");
         f.inspect().await;
         assert_eq!(f.status().state, State::Idle);
+    }
+
+    #[tokio::test]
+    async fn fresh_ready_task_without_wake_does_not_false_stall() {
+        let mut f = Fixture::new("executor");
+        f.hook(State::Idle, "stop");
+        f.inspect().await;
+        assert_eq!(
+            f.status().state,
+            State::Idle,
+            "brand-new Ready seat with no wake or compact must stay Idle"
+        );
+
+        // Pre-existing false-positive Stalled on a never-woken Ready seat clears back to Idle.
+        update_wake_status(&f.cfg.root, &f.seat, now_epoch_ms(), |s, _| {
+            transition(
+                s,
+                State::Stalled,
+                now_epoch_ms(),
+                "stalled (idle while owning Next)".into(),
+            );
+            true
+        })
+        .unwrap();
+        f.inspect().await;
+        assert_eq!(f.status().state, State::Idle);
+
+        // Once the task is actively Running, an idle owner without handoff still stalls.
+        f.db.apply_handoff(HandoffV5Request {
+            task_id: "demo".into(),
+            actor: "planner/p".into(),
+            msg: "start work".into(),
+            expected_revision: None,
+            state: Some(WorkState::Running),
+            stage: None,
+            next: Some("executor".into()),
+            blocked_by: None,
+            evidence: vec![],
+            op_id: None,
+            inbox_target_role: None,
+        })
+        .unwrap();
+        f.hook(State::Idle, "stop");
+        let after_debounce = f.status().state_since_ms + 60_000;
+        inspect(&f.cfg, &TransportConfig::default(), &f.seat, after_debounce)
+            .await
+            .unwrap();
+        assert_eq!(f.status().state, State::Stalled);
+        assert_eq!(f.status().detail, "stalled (idle while owning Next)");
     }
 
     #[tokio::test]
