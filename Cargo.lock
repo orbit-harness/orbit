@@ -1035,7 +1035,7 @@ dependencies = [
 
 [[package]]
 name = "orbit-termd"
-version = "0.3.7-rc.4"
+version = "0.3.7-rc.5"
 dependencies = [
  "orbit-protocol",
  "orbit-vt",
@@ -1068,7 +1068,7 @@ dependencies = [
 
 [[package]]
 name = "orbit-vt"
-version = "0.3.7-rc.4"
+version = "0.3.7-rc.5"
 dependencies = [
  "alacritty_terminal",
  "portable-pty",

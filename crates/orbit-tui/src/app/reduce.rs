@@ -234,6 +234,9 @@ impl AppState {
                 }
                 self.reload_active_doc();
                 let mut actions = Vec::new();
+                if self.active_mode != ViewMode::Live {
+                    self.pending_spawn_after_create = None;
+                }
                 if self.active_mode == ViewMode::Live || self.pending_spawn_select.is_some() {
                     self.refresh_live_state();
                     if let Some((tid, role, term_id)) = self.pending_spawn_select.take() {
@@ -287,10 +290,24 @@ impl AppState {
                     } else {
                         actions.extend(self.sync_native_term_attachment());
                     }
-                    if let Some(created_tid) = self.pending_spawn_after_create.take() {
-                        self.selected_task = Some(created_tid.clone());
-                        self.live.selected_task_id = Some(created_tid);
-                        self.open_spawn_agent_modal();
+                    if self.active_mode == ViewMode::Live
+                        && let Some(created_tid) = self.pending_spawn_after_create.clone()
+                    {
+                        let created_eligible = self.status.tasks.iter().any(|t| {
+                            t.task == created_tid
+                                && !t.archived_only.unwrap_or(false)
+                                && !matches!(t.state.as_str(), "done" | "cancelled")
+                        });
+                        if created_eligible {
+                            self.pending_spawn_after_create = None;
+                            self.selected_task = Some(created_tid.clone());
+                            self.live.selected_task_id = Some(created_tid);
+                            self.open_spawn_agent_modal();
+                        } else {
+                            // Snapshot predates task creation (e.g. an in-flight FetchStatus
+                            // coalesced away our follow-up); keep armed and refetch.
+                            actions.push(AppAction::FetchStatus);
+                        }
                     }
                 }
                 actions
@@ -376,6 +393,9 @@ impl AppState {
             AppEvent::Mouse(m) => {
                 self.dirty = true;
                 let mut actions = self.handle_mouse(m);
+                if self.active_mode != ViewMode::Live {
+                    self.pending_spawn_after_create = None;
+                }
                 if self.active_mode == ViewMode::Live || self.attached_term_id.is_some() {
                     actions.extend(self.sync_native_term_attachment());
                 }
@@ -449,6 +469,9 @@ impl AppState {
                     return self.reduce_modal_key(key);
                 }
                 let mut actions = self.reduce_normal_key(key);
+                if self.active_mode != ViewMode::Live {
+                    self.pending_spawn_after_create = None;
+                }
                 if self.active_mode == ViewMode::Live || self.attached_term_id.is_some() {
                     actions.extend(self.sync_native_term_attachment());
                 }

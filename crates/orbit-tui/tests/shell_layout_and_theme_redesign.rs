@@ -820,3 +820,73 @@ fn files_d_jump_searches_mixed_diff_scopes_and_reports_clean_file() {
         app.toast
     );
 }
+
+#[test]
+fn new_task_in_agents_waits_for_fresh_snapshot_and_clears_on_tab_leave() {
+    use orbit_tui::app::MutationOutcome;
+
+    let repo = TempRepo::new("create-spawn-race");
+    create_v5_task(repo.path(), "task_a", "01_init");
+
+    let status_a = load_status_auto(repo.path()).unwrap();
+    let mut app = AppState::new(
+        repo.path().to_path_buf(),
+        status_a.clone(),
+        Some("task_a".to_string()),
+        false,
+        false,
+        (120, 34),
+    );
+    app.reduce(key(KeyCode::Char('2')));
+    assert_eq!(app.active_mode, orbit_tui::app::ViewMode::Live);
+
+    // 1. MutationDone reports creation of task_b on disk.
+    create_v5_task(repo.path(), "task_b", "01_init");
+    let status_ab = load_status_auto(repo.path()).unwrap();
+    let mut_actions = app.reduce(AppEvent::MutationDone(MutationOutcome {
+        ok: true,
+        exit_code: 0,
+        label: "create_task:task_b".to_string(),
+        message: "Created task task_b".to_string(),
+    }));
+    assert!(mut_actions.contains(&AppAction::FetchStatus));
+    assert_eq!(app.pending_spawn_after_create.as_deref(), Some("task_b"));
+
+    // 2. Stale RefreshDone([task_a]) predates task_b: MUST NOT open SpawnAgent for task_a,
+    //    must keep pending_spawn_after_create armed, and must request another FetchStatus!
+    let stale_actions = app.reduce(AppEvent::RefreshDone(Ok(status_a.clone())));
+    assert!(
+        app.modal.is_none(),
+        "stale snapshot must not open SpawnAgent for unrelated task_a: {:?}",
+        app.modal
+    );
+    assert_eq!(app.pending_spawn_after_create.as_deref(), Some("task_b"));
+    assert!(
+        stale_actions.contains(&AppAction::FetchStatus),
+        "stale snapshot must re-trigger FetchStatus: {stale_actions:?}"
+    );
+
+    // 3. Fresh RefreshDone([task_a, task_b]) opens SpawnAgent targeting ONLY task_b!
+    let _ = app.reduce(AppEvent::RefreshDone(Ok(status_ab.clone())));
+    assert!(app.pending_spawn_after_create.is_none());
+    match app.modal.as_ref() {
+        Some(ModalState::SpawnAgent {
+            tasks, task_idx, ..
+        }) => {
+            assert_eq!(
+                tasks.get(*task_idx).map(String::as_str),
+                Some("task_b"),
+                "SpawnAgent must target newly created task_b, got {tasks:?}[{task_idx}]"
+            );
+        }
+        other => panic!("expected SpawnAgent modal for task_b, got {other:?}"),
+    }
+    app.reduce(key(KeyCode::Esc));
+
+    // 4. Leaving Agents clears pending_spawn_after_create so later refreshes never pop SpawnAgent.
+    app.pending_spawn_after_create = Some("task_b".to_string());
+    app.reduce(key(KeyCode::Char('1')));
+    assert!(app.pending_spawn_after_create.is_none());
+    let _ = app.reduce(AppEvent::RefreshDone(Ok(status_ab)));
+    assert!(app.modal.is_none());
+}
