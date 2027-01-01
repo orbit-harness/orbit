@@ -536,6 +536,19 @@ impl SessionArbitrator {
             .is_some_and(|c| c.resync_required && c.credit_bytes > 0)
     }
 
+    /// Returns the bounded credit deficit (`needed_bytes - client.credit_bytes`) if a snapshot
+    /// within [`INITIAL_REPAINT_BURST_CAP_BYTES`] cannot currently be sent due to insufficient
+    /// client credit.
+    pub fn slot_credit_deficit(&self, slot: ClientSlotKey, needed_bytes: usize) -> Option<u32> {
+        let client = self.clients.get(&slot)?;
+        let needed = u32::try_from(needed_bytes).ok()?;
+        if needed == 0 || needed > INITIAL_REPAINT_BURST_CAP_BYTES || client.credit_bytes >= needed
+        {
+            return None;
+        }
+        Some(needed - client.credit_bytes)
+    }
+
     /// Single-connection compatibility wrapper that immediately clears `resync_required` when
     /// positive credit arrives (for legacy callers that do not use [`Self::try_begin_resync_slot`]).
     pub fn grant_credit(

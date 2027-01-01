@@ -11,9 +11,10 @@ use std::time::{Duration, Instant};
 use orbit_protocol::{
     CAP_CREDIT_FLOW_CONTROL, CAP_FRAMED_MUX_V1, CAP_NATIVE_TERMD, CAP_OBSERVER_MODE,
     CAP_OSC_7501_V04, CAP_RESYNC_BARRIER_V1, CAP_SCROLL_VIEW, CAP_TERM_MODES, ClientRole,
-    DEFAULT_ATTACH_CREDIT_BYTES, EVENT_FACTS_CHANGED, EVENT_SESSION_CREATED, EVENT_SESSION_EXITED,
-    EndpointEnv, EndpointPlatform, Frame, FrameDecoder, FrameKind, HelloParams, HelloResult,
-    METHOD_HELLO, METHOD_PING, METHOD_SESSION_ATTACH, METHOD_SESSION_CREATE, METHOD_SESSION_DETACH,
+    DEFAULT_ATTACH_CREDIT_BYTES, EVENT_CREDIT_NEEDED, EVENT_FACTS_CHANGED, EVENT_SESSION_CREATED,
+    EVENT_SESSION_EXITED, EndpointEnv, EndpointPlatform, Frame, FrameDecoder, FrameKind,
+    HelloParams, HelloResult, INITIAL_REPAINT_BURST_CAP_BYTES, METHOD_HELLO, METHOD_PING,
+    METHOD_SESSION_ATTACH, METHOD_SESSION_CREATE, METHOD_SESSION_DETACH,
     METHOD_SESSION_READ_SCREEN, METHOD_SESSION_TERMINATE, MIN_TERMD_PROTOCOL_VERSION,
     PHASE1_MAX_LINE_BYTES, ResizePayload, ResyncPayload, RpcNotification, RpcRequest, RpcResponse,
     SessionAttachParams, SessionAttachResult, SessionCreateParams, SessionCreateResult,
@@ -26,7 +27,76 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWrite
 use tokio::sync::{mpsc, oneshot};
 
 const CREDIT_REPLENISH_THRESHOLD: u32 = 65_536;
+const SUBTHRESHOLD_CREDIT_FLUSH_DELAY: Duration = Duration::from_millis(40);
 const CLIENT_NAME: &str = concat!("orbit-tui/", env!("CARGO_PKG_VERSION"));
+
+#[derive(Debug, Clone)]
+struct ChannelCreditState {
+    server_credit: u32,
+    in_flight_unacked: u32,
+    acked_since_flush: u32,
+    pending_snapshot_deficit: Option<u32>,
+}
+
+impl ChannelCreditState {
+    fn new(required_credit_bytes: Option<u32>) -> Self {
+        Self {
+            server_credit: DEFAULT_ATTACH_CREDIT_BYTES,
+            in_flight_unacked: 0,
+            acked_since_flush: 0,
+            pending_snapshot_deficit: required_credit_bytes
+                .map(|b| b.min(INITIAL_REPAINT_BURST_CAP_BYTES)),
+        }
+    }
+
+    fn has_subthreshold_pending(&self) -> bool {
+        self.in_flight_unacked == 0
+            && self.acked_since_flush > 0
+            && DEFAULT_ATTACH_CREDIT_BYTES.saturating_sub(self.server_credit) > 0
+    }
+}
+
+fn maybe_flush_credit(
+    ch: u32,
+    state: &mut ChannelCreditState,
+    out_tx: &mpsc::UnboundedSender<Frame>,
+    force_subthreshold: bool,
+) {
+    // 1. If the server withheld a large snapshot (>256 KiB, <=4 MiB), grant the exact
+    //    bounded one-time deficit ONLY once the consumer has drained all in-flight bytes.
+    if state.in_flight_unacked == 0
+        && let Some(deficit) = state.pending_snapshot_deficit.take()
+    {
+        let cap_room = INITIAL_REPAINT_BURST_CAP_BYTES.saturating_sub(state.server_credit);
+        let grant = deficit.min(cap_room);
+        if grant > 0
+            && let Ok(credit_frame) = Frame::credit(ch, grant)
+        {
+            let _ = out_tx.send(credit_frame);
+            state.server_credit = state.server_credit.saturating_add(grant);
+            state.acked_since_flush = 0;
+        }
+        return;
+    }
+
+    // 2. Normal consumer-driven streaming window replenishment back up to 256 KiB.
+    let room = DEFAULT_ATTACH_CREDIT_BYTES.saturating_sub(state.server_credit);
+    if room == 0 {
+        if state.in_flight_unacked == 0 {
+            state.acked_since_flush = 0;
+        }
+        return;
+    }
+    let grant = state.acked_since_flush.min(room);
+    if (grant >= CREDIT_REPLENISH_THRESHOLD
+        || (force_subthreshold && state.in_flight_unacked == 0 && grant > 0))
+        && let Ok(credit_frame) = Frame::credit(ch, grant)
+    {
+        let _ = out_tx.send(credit_frame);
+        state.server_credit = state.server_credit.saturating_add(grant);
+        state.acked_since_flush = state.acked_since_flush.saturating_sub(grant);
+    }
+}
 
 /// Commands sent by a frontend (`orbit-tui`, future desktop/mobile UI) to the background client.
 #[derive(Debug)]
@@ -630,7 +700,8 @@ where
     let mut pending_rpcs: BTreeMap<u64, PendingRpc> = BTreeMap::new();
     let mut term_to_ch: BTreeMap<String, u32> = BTreeMap::new();
     let mut ch_to_term: BTreeMap<u32, String> = BTreeMap::new();
-    let mut consumed_bytes: BTreeMap<u32, u32> = BTreeMap::new();
+    let mut credit_states: BTreeMap<u32, ChannelCreditState> = BTreeMap::new();
+    let mut subthreshold_flush_at: Option<Instant> = None;
 
     if let Some((ref tid, eligible, epoch)) = *desired_attach {
         send_attach_rpc(
@@ -652,7 +723,7 @@ where
             &mut pending_rpcs,
             &mut term_to_ch,
             &mut ch_to_term,
-            &mut consumed_bytes,
+            &mut credit_states,
             &out_tx,
         );
     }
@@ -669,10 +740,20 @@ where
                 &mut pending_rpcs,
                 &mut term_to_ch,
                 &mut ch_to_term,
-                &mut consumed_bytes,
+                &mut credit_states,
                 &out_tx,
                 event_tx,
             );
+        }
+
+        if credit_states
+            .values()
+            .any(ChannelCreditState::has_subthreshold_pending)
+        {
+            subthreshold_flush_at
+                .get_or_insert_with(|| Instant::now() + SUBTHRESHOLD_CREDIT_FLUSH_DELAY);
+        } else {
+            subthreshold_flush_at = None;
         }
 
         tokio::select! {
@@ -692,7 +773,7 @@ where
                             &mut pending_rpcs,
                             &mut term_to_ch,
                             &mut ch_to_term,
-                            &mut consumed_bytes,
+                            &mut credit_states,
                             &out_tx,
                         );
                     }
@@ -706,6 +787,16 @@ where
                             break;
                         }
                     }
+                }
+            }
+            _ = async {
+                if let Some(deadline) = subthreshold_flush_at {
+                    tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)).await;
+                }
+            }, if subthreshold_flush_at.is_some() => {
+                subthreshold_flush_at = None;
+                for (&ch, st) in &mut credit_states {
+                    maybe_flush_credit(ch, st, &out_tx, true);
                 }
             }
             _ = &mut write_done_rx => {
@@ -775,7 +866,7 @@ fn handle_cmd(
     pending_rpcs: &mut BTreeMap<u64, PendingRpc>,
     term_to_ch: &mut BTreeMap<String, u32>,
     ch_to_term: &mut BTreeMap<u32, String>,
-    consumed_bytes: &mut BTreeMap<u32, u32>,
+    credit_states: &mut BTreeMap<u32, ChannelCreditState>,
     out_tx: &mpsc::UnboundedSender<Frame>,
 ) {
     match cmd {
@@ -794,7 +885,7 @@ fn handle_cmd(
             for (old_tid, old_ch) in prev_terms {
                 term_to_ch.remove(&old_tid);
                 ch_to_term.remove(&old_ch);
-                consumed_bytes.remove(&old_ch);
+                credit_states.remove(&old_ch);
                 send_detach_rpc(next_rpc_id, pending_rpcs, out_tx, old_ch);
             }
             *desired_attach = Some((term_id.clone(), size_leader_eligible, epoch));
@@ -819,7 +910,7 @@ fn handle_cmd(
             }
             if let Some(ch) = term_to_ch.remove(&term_id) {
                 ch_to_term.remove(&ch);
-                consumed_bytes.remove(&ch);
+                credit_states.remove(&ch);
                 send_detach_rpc(next_rpc_id, pending_rpcs, out_tx, ch);
             }
         }
@@ -884,15 +975,12 @@ fn handle_cmd(
             }
         }
         TermdClientCommand::AckBytes { term_id, bytes } => {
-            if let Some(&ch) = term_to_ch.get(&term_id) {
-                let acc = consumed_bytes.entry(ch).or_insert(0);
-                *acc = acc.saturating_add(bytes);
-                if *acc >= CREDIT_REPLENISH_THRESHOLD {
-                    let grant = std::mem::take(acc);
-                    if let Ok(credit_frame) = Frame::credit(ch, grant) {
-                        let _ = out_tx.send(credit_frame);
-                    }
-                }
+            if let Some(&ch) = term_to_ch.get(&term_id)
+                && let Some(st) = credit_states.get_mut(&ch)
+            {
+                st.in_flight_unacked = st.in_flight_unacked.saturating_sub(bytes);
+                st.acked_since_flush = st.acked_since_flush.saturating_add(bytes);
+                maybe_flush_credit(ch, st, out_tx, false);
             }
         }
         TermdClientCommand::Shutdown => {}
@@ -907,7 +995,7 @@ fn handle_incoming_frame(
     pending_rpcs: &mut BTreeMap<u64, PendingRpc>,
     term_to_ch: &mut BTreeMap<String, u32>,
     ch_to_term: &mut BTreeMap<u32, String>,
-    consumed_bytes: &mut BTreeMap<u32, u32>,
+    credit_states: &mut BTreeMap<u32, ChannelCreditState>,
     out_tx: &mpsc::UnboundedSender<Frame>,
     event_tx: &mpsc::UnboundedSender<TermdClientEvent>,
 ) {
@@ -954,11 +1042,13 @@ fn handle_incoming_frame(
                                 && old_ch != attached.channel_id
                             {
                                 ch_to_term.remove(&old_ch);
-                                consumed_bytes.remove(&old_ch);
+                                credit_states.remove(&old_ch);
                                 send_detach_rpc(next_rpc_id, pending_rpcs, out_tx, old_ch);
                             }
                             ch_to_term.insert(attached.channel_id, term_id.clone());
-                            consumed_bytes.insert(attached.channel_id, 0);
+                            let mut st = ChannelCreditState::new(attached.required_credit_bytes);
+                            maybe_flush_credit(attached.channel_id, &mut st, out_tx, false);
+                            credit_states.insert(attached.channel_id, st);
                             let _ = event_tx.send(TermdClientEvent::Attached {
                                 term_id,
                                 channel_id: attached.channel_id,
@@ -988,6 +1078,22 @@ fn handle_incoming_frame(
                 && let Some(params) = notif.params
             {
                 match notif.method.as_str() {
+                    EVENT_CREDIT_NEEDED => {
+                        if let Some(ch) = params
+                            .get("channel_id")
+                            .and_then(Value::as_u64)
+                            .and_then(|v| u32::try_from(v).ok())
+                            && let Some(needed) = params
+                                .get("required_credit_bytes")
+                                .and_then(Value::as_u64)
+                                .and_then(|v| u32::try_from(v).ok())
+                            && let Some(st) = credit_states.get_mut(&ch)
+                        {
+                            st.pending_snapshot_deficit =
+                                Some(needed.min(INITIAL_REPAINT_BURST_CAP_BYTES));
+                            maybe_flush_credit(ch, st, out_tx, false);
+                        }
+                    }
                     EVENT_FACTS_CHANGED => {
                         if let Some(tid) = params.get("term_id").and_then(Value::as_str)
                             && let Some(facts_val) = params.get("facts")
@@ -1024,7 +1130,12 @@ fn handle_incoming_frame(
         }
         FrameKind::DataOut => {
             let ch = frame.channel_id;
+            let len = u32::try_from(frame.payload.len()).unwrap_or(u32::MAX);
             if let Some(tid) = ch_to_term.get(&ch).cloned() {
+                if let Some(st) = credit_states.get_mut(&ch) {
+                    st.server_credit = st.server_credit.saturating_sub(len);
+                    st.in_flight_unacked = st.in_flight_unacked.saturating_add(len);
+                }
                 // Do NOT replenish CREDIT on wire receipt; wait for consumer `AckBytes` after
                 // the UI mirror actually drains these bytes so a stalled UI backpressures termd.
                 let _ = event_tx.send(TermdClientEvent::DataOut {
@@ -1070,7 +1181,7 @@ fn handle_incoming_frame(
             let ch = frame.channel_id;
             if let Some(tid) = ch_to_term.remove(&ch) {
                 term_to_ch.remove(&tid);
-                consumed_bytes.remove(&ch);
+                credit_states.remove(&ch);
                 let reason = frame
                     .decode_json::<orbit_protocol::ClosePayload>()
                     .map(|c| c.reason)

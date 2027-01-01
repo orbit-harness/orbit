@@ -106,6 +106,25 @@ fn run_fake_agent(mode: &str) -> ! {
             child_out(b"\x1b[2J\x1b[H\x1b[48;1H\x1b]7577;idle;draft=1\x07> half typed human draft");
             child_log("READY", "1");
         }
+        "large_colored_snapshot" => {
+            // Render a 200x120 alternating truecolor grid whose VT ANSI snapshot is
+            // strictly > 256 KiB (DEFAULT_ATTACH_CREDIT_BYTES) and < 4 MiB.
+            let mut out = String::with_capacity(600_000);
+            out.push_str("\x1b[2J\x1b[H");
+            for r in 0..119u16 {
+                for c in 0..200u16 {
+                    let red = ((r * 7 + c * 3) % 250) + 1;
+                    let grn = ((r * 5 + c * 11) % 250) + 1;
+                    let blu = ((r * 13 + c * 17) % 250) + 1;
+                    let ch = if (r + c) % 2 == 0 { 'A' } else { 'B' };
+                    out.push_str(&format!("\x1b[38;2;{red};{grn};{blu}m{ch}"));
+                }
+                out.push_str("\r\n");
+            }
+            out.push_str("\x1b[0mLARGE_SNAP_END_OK");
+            child_out(out.as_bytes());
+            child_log("READY", "1");
+        }
         "blocked_resume" => {
             child_out(b"\x1b[2J\x1b[H\x1b[48;1H> \x1b[1;1H");
             child_log("READY", "1");
@@ -1424,4 +1443,138 @@ async fn termd_bind_rollback_fail_closed_and_watchdog_termd_osc_status() {
 
     runtime.shutdown().await;
     server.shutdown().await;
+}
+
+#[cfg(feature = "tui")]
+#[tokio::test]
+async fn real_termd_server_and_tui_client_large_snapshot_attaches_without_manual_credit() {
+    let _guard = SERIAL.lock().await;
+    let area = TempArea::new("large-snap-tui");
+    let root = area.root.clone();
+    create_task(&root, "task_large_snap");
+
+    let server = TestServer::start(SeatRuntimeConfig::default()).await;
+    let mut creator =
+        TermdClient::connect(&server.endpoint, "snap-creator", ClientRole::Interactive)
+            .await
+            .unwrap();
+    let log_path = area.base.join("large_snap.log");
+    let exe = std::env::current_exe().unwrap();
+    let mut env = BTreeMap::new();
+    env.insert(CHILD_ENV.to_string(), "large_colored_snapshot".to_string());
+    env.insert(LOG_ENV.to_string(), log_path.display().to_string());
+    let created = creator
+        .create_session(&SessionCreateParams {
+            cwd: root.display().to_string(),
+            argv: vec![
+                exe.display().to_string(),
+                "fake_agent_child_entry".to_string(),
+                "--exact".to_string(),
+                "--nocapture".to_string(),
+                "--test-threads=1".to_string(),
+            ],
+            env,
+            cols: 200,
+            rows: 120,
+            labels: BTreeMap::new(),
+        })
+        .await
+        .expect("create 200x120 colored session");
+    server.track_pid(created.child_pid);
+    wait_log_contains(&log_path, "READY:1", Duration::from_secs(5)).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    // Bind the native_termd seat and drive REAL orbit-tui `TermdClientHandle` + `AppState`
+    // with ZERO manual credit calls!
+    bind_native_termd_seat(
+        &root,
+        "task_large_snap",
+        &created.term_id,
+        Some(created.generation),
+    );
+    let status = orbit_core::v4::read_global_status(&root, true, false).unwrap();
+    let mut app = orbit_tui::app::AppState::new(
+        root.clone(),
+        status,
+        Some("task_large_snap".to_string()),
+        true, // Observer so host viewport does not shrink the 200x120 PTY before snapshot verification
+        false,
+        (220, 128),
+    );
+
+    let (ev_tx, mut ev_rx) = tokio::sync::mpsc::unbounded_channel();
+    let client = orbit_tui::termd_client::TermdClientHandle::spawn(
+        server.endpoint.clone(),
+        ClientRole::Observer,
+        ev_tx,
+    );
+
+    // Switch AppState to Agents tab and forward emitted AppActions to the real client.
+    app.enter_live_mode();
+    let init_actions = app.sync_native_term_attachment();
+    assert!(
+        init_actions.iter().any(|a| matches!(
+            a,
+            orbit_tui::app::AppAction::TermdAttach { term_id, .. } if term_id == &created.term_id
+        )),
+        "expected TermdAttach action: {init_actions:?}"
+    );
+    for act in init_actions {
+        if let orbit_tui::app::AppAction::TermdAttach {
+            term_id,
+            size_leader_eligible,
+        } = act
+        {
+            client.attach(term_id, size_leader_eligible);
+        }
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut total_data_bytes = 0usize;
+    let mut saw_resync = false;
+    let mut saw_end_marker = false;
+    while Instant::now() < deadline {
+        match tokio::time::timeout(Duration::from_millis(100), ev_rx.recv()).await {
+            Ok(Some(ev)) => {
+                if let orbit_tui::termd_client::TermdClientEvent::DataOut { ref bytes, .. } = ev {
+                    total_data_bytes += bytes.len();
+                }
+                if matches!(ev, orbit_tui::termd_client::TermdClientEvent::Resync { .. }) {
+                    saw_resync = true;
+                }
+                let actions = app.reduce(orbit_tui::app::AppEvent::Termd(ev));
+                for act in actions {
+                    if let orbit_tui::app::AppAction::TermdAckBytes { term_id, bytes } = act {
+                        client.ack_bytes(term_id, bytes);
+                    }
+                }
+                if app
+                    .term_mirrors
+                    .get(&created.term_id)
+                    .is_some_and(|m| m.visible_plain_text().contains("LARGE_SNAP_END_OK"))
+                {
+                    saw_end_marker = true;
+                    break;
+                }
+            }
+            Ok(None) => break,
+            Err(_) => {}
+        }
+    }
+
+    client.shutdown();
+    server.shutdown().await;
+
+    assert!(
+        total_data_bytes > orbit_protocol::DEFAULT_ATTACH_CREDIT_BYTES as usize,
+        "snapshot must exceed 256 KiB default attach credit window to exercise bounded top-up (got {total_data_bytes} bytes)"
+    );
+    assert!(
+        saw_resync,
+        "withheld >256 KiB initial snapshot must be delivered via ordered RESYNC after automatic bounded credit top-up"
+    );
+    assert!(
+        saw_end_marker,
+        "real orbit-tui mirror must receive full >256 KiB colored snapshot without manual credit (received {total_data_bytes} bytes)"
+    );
 }

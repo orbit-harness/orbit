@@ -46,16 +46,16 @@ pub use osc::{
     Osc7501Record, Osc7501State, OscPromptState, parse_osc_prompt_state,
 };
 pub use rpc::{
-    EVENT_FACTS_CHANGED, EVENT_LEADER_CHANGED, EVENT_SESSION_CREATED, EVENT_SESSION_EXITED,
-    InjectWakeStatus, JSONRPC_VERSION, METHOD_HELLO, METHOD_PING, METHOD_SESSION_ATTACH,
-    METHOD_SESSION_CLAIM_SIZE_LEADER, METHOD_SESSION_CREATE, METHOD_SESSION_DETACH,
-    METHOD_SESSION_GET, METHOD_SESSION_GET_OP_RESULT, METHOD_SESSION_INJECT_WAKE,
-    METHOD_SESSION_LIST, METHOD_SESSION_READ_SCREEN, METHOD_SESSION_TERMINATE, PingResult,
-    RpcErrorObject, RpcNotification, RpcRequest, RpcResponse, SessionAttachParams,
-    SessionAttachResult, SessionCreateParams, SessionCreateResult, SessionGetOpResultParams,
-    SessionGetOpResultResult, SessionInjectWakeParams, SessionInjectWakeResult,
-    SessionReadScreenParams, SessionReadScreenResult, SessionSummary, SnapshotMode, WireColor,
-    WireHistoryRow, WireStyledSpan, role_allows_method,
+    EVENT_CREDIT_NEEDED, EVENT_FACTS_CHANGED, EVENT_LEADER_CHANGED, EVENT_SESSION_CREATED,
+    EVENT_SESSION_EXITED, InjectWakeStatus, JSONRPC_VERSION, METHOD_HELLO, METHOD_PING,
+    METHOD_SESSION_ATTACH, METHOD_SESSION_CLAIM_SIZE_LEADER, METHOD_SESSION_CREATE,
+    METHOD_SESSION_DETACH, METHOD_SESSION_GET, METHOD_SESSION_GET_OP_RESULT,
+    METHOD_SESSION_INJECT_WAKE, METHOD_SESSION_LIST, METHOD_SESSION_READ_SCREEN,
+    METHOD_SESSION_TERMINATE, PingResult, RpcErrorObject, RpcNotification, RpcRequest, RpcResponse,
+    SessionAttachParams, SessionAttachResult, SessionCreateParams, SessionCreateResult,
+    SessionGetOpResultParams, SessionGetOpResultResult, SessionInjectWakeParams,
+    SessionInjectWakeResult, SessionReadScreenParams, SessionReadScreenResult, SessionSummary,
+    SnapshotMode, WireColor, WireHistoryRow, WireStyledSpan, role_allows_method,
 };
 pub use screen_guard::{
     HarnessInputProfile, harness_input_profile, has_empty_idle_prompt_at_bottom,

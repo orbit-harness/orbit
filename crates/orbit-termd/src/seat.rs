@@ -10,12 +10,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use orbit_protocol::{
-    AutoInputContext, ClientRole, ClientSlotKey, EVENT_FACTS_CHANGED, EVENT_LEADER_CHANGED,
-    EVENT_SESSION_EXITED, ExternalSeatStatus, Frame, INITIAL_REPAINT_BURST_CAP_BYTES,
-    InjectWakeStatus, MAX_FRAME_PAYLOAD, OpOutcome, OutputDelivery, ProtocolError,
-    ReserveAutoInputDecision, ResizeDecision, ResizePayload, ResyncPayload, RpcNotification,
-    SessionArbitrator, SessionAttachParams, SessionAttachResult, SessionCreateParams,
-    SessionCreateResult, SessionGetOpResultResult, SessionInjectWakeParams,
+    AutoInputContext, ClientRole, ClientSlotKey, EVENT_CREDIT_NEEDED, EVENT_FACTS_CHANGED,
+    EVENT_LEADER_CHANGED, EVENT_SESSION_EXITED, ExternalSeatStatus, Frame,
+    INITIAL_REPAINT_BURST_CAP_BYTES, InjectWakeStatus, MAX_FRAME_PAYLOAD, OpOutcome,
+    OutputDelivery, ProtocolError, ReserveAutoInputDecision, ResizeDecision, ResizePayload,
+    ResyncPayload, RpcNotification, SessionArbitrator, SessionAttachParams, SessionAttachResult,
+    SessionCreateParams, SessionCreateResult, SessionGetOpResultResult, SessionInjectWakeParams,
     SessionInjectWakeResult, SessionReadScreenParams, SessionReadScreenResult, SessionSummary,
     SizeControlPayload, SnapshotMode, TermLiveness, WireColor, WireHistoryRow, WireStyledSpan,
     WireTermModes, has_interactive_modal_prompt, has_tui_busy_indicator,
@@ -555,6 +555,7 @@ pub fn spawn_seat(
         harness,
         clients: BTreeMap::new(),
         resync_pending_slots: BTreeSet::new(),
+        resync_credit_notified: BTreeSet::new(),
         resync_retry_at: None,
         pending_resize: None,
         auto_txn: None,
@@ -594,6 +595,7 @@ struct SeatActor {
     harness: Option<String>,
     clients: BTreeMap<ClientSlotKey, mpsc::Sender<Frame>>,
     resync_pending_slots: BTreeSet<ClientSlotKey>,
+    resync_credit_notified: BTreeSet<ClientSlotKey>,
     resync_retry_at: Option<Instant>,
     pending_resize: Option<(u16, u16, Instant)>,
     auto_txn: Option<ActiveAutoInputTxn>,
@@ -721,24 +723,29 @@ impl SeatActor {
                 ) {
                     Ok(size_control) => {
                         self.clients.insert(slot, frame_tx);
-                        let initial_snapshot = if params.snapshot == SnapshotMode::None {
-                            None
-                        } else {
-                            let snap = self.vt.render_ansi_snapshot();
-                            if snap.is_empty()
-                                || snap.len() > INITIAL_REPAINT_BURST_CAP_BYTES as usize
-                            {
-                                None
-                            } else if self
-                                .arb
-                                .consume_slot_credit_or_mark_resync(slot, snap.len())
-                                .unwrap_or(false)
-                            {
-                                Some(snap)
+                        let (initial_snapshot, required_credit_bytes) =
+                            if params.snapshot == SnapshotMode::None {
+                                (None, None)
                             } else {
-                                None
-                            }
-                        };
+                                let snap = self.vt.render_ansi_snapshot();
+                                if snap.is_empty()
+                                    || snap.len() > INITIAL_REPAINT_BURST_CAP_BYTES as usize
+                                {
+                                    (None, None)
+                                } else if self
+                                    .arb
+                                    .consume_slot_credit_or_mark_resync(slot, snap.len())
+                                    .unwrap_or(false)
+                                {
+                                    (Some(snap), None)
+                                } else {
+                                    let deficit = self.arb.slot_credit_deficit(slot, snap.len());
+                                    if deficit.is_some() {
+                                        self.resync_credit_notified.insert(slot);
+                                    }
+                                    (None, deficit)
+                                }
+                            };
                         let result = SessionAttachResult {
                             term_id: self.term_id.clone(),
                             channel_id: slot.channel_id,
@@ -747,6 +754,7 @@ impl SeatActor {
                             modes: vt_modes_to_wire(self.vt.modes()),
                             facts: self.arb.facts.clone(),
                             size_control: size_control.clone(),
+                            required_credit_bytes,
                         };
                         if prev_leader != self.arb.leader_client_id {
                             self.broadcast_leader_changed(&size_control);
@@ -764,6 +772,7 @@ impl SeatActor {
             SeatCommand::Detach { slot, reply } => {
                 self.clients.remove(&slot);
                 self.resync_pending_slots.remove(&slot);
+                self.resync_credit_notified.remove(&slot);
                 if self.resync_pending_slots.is_empty() {
                     self.resync_retry_at = None;
                 }
@@ -786,6 +795,7 @@ impl SeatActor {
                 for slot in slots {
                     self.clients.remove(&slot);
                     self.resync_pending_slots.remove(&slot);
+                    self.resync_credit_notified.remove(&slot);
                     if let Some(size_ctrl) = self.arb.detach_slot(slot) {
                         self.broadcast_size_control(&size_ctrl);
                         self.broadcast_leader_changed(&size_ctrl);
@@ -941,24 +951,31 @@ impl SeatActor {
         for chunk in bytes.chunks(MAX_FRAME_PAYLOAD) {
             let deliveries = self.arb.enqueue_output_slots(chunk);
             for (slot, delivery) in deliveries {
-                if let OutputDelivery::Send {
-                    bytes: out_bytes, ..
-                } = delivery
-                    && let Some(tx) = self.clients.get(&slot)
-                {
-                    let out_len = out_bytes.len();
-                    if let Ok(frame) = Frame::data_out(slot.channel_id, out_bytes) {
-                        if let Ok(permit) = tx.try_reserve() {
-                            permit.send(frame);
-                        } else {
-                            // Outbox is full: refund unsent bytes so credit is never leaked,
-                            // mark resync_required, and arm a non-blocking capacity waiter.
-                            self.arb.refund_and_mark_resync_required(slot, out_len);
+                match delivery {
+                    OutputDelivery::Send {
+                        bytes: out_bytes, ..
+                    } => {
+                        if let Some(tx) = self.clients.get(&slot) {
+                            let out_len = out_bytes.len();
+                            if let Ok(frame) = Frame::data_out(slot.channel_id, out_bytes) {
+                                if let Ok(permit) = tx.try_reserve() {
+                                    permit.send(frame);
+                                } else {
+                                    // Outbox is full: refund unsent bytes so credit is never leaked,
+                                    // mark resync_required, and arm a non-blocking capacity retry.
+                                    self.arb.refund_and_mark_resync_required(slot, out_len);
+                                    retry_slots.push(slot);
+                                }
+                            } else {
+                                self.arb.refund_and_mark_resync_required(slot, out_len);
+                                retry_slots.push(slot);
+                            }
+                        }
+                    }
+                    OutputDelivery::CoalescedResyncPending => {
+                        if !self.resync_credit_notified.contains(&slot) {
                             retry_slots.push(slot);
                         }
-                    } else {
-                        self.arb.refund_and_mark_resync_required(slot, out_len);
-                        retry_slots.push(slot);
                     }
                 }
             }
@@ -974,8 +991,9 @@ impl SeatActor {
     }
 
     /// Atomically reserve outbox permits for `RESYNC` + snapshot chunks and send them.
-    /// If the client's bounded outbox currently lacks capacity, spawns a non-blocking waiter
-    /// that notifies `SeatActor` as soon as capacity frees up (without requiring extra `CREDIT`).
+    /// If the client lacks credit for a snapshot `<= INITIAL_REPAINT_BURST_CAP_BYTES`,
+    /// emits a single-client `event.credit_needed` hint so an unstalled client can grant
+    /// a bounded top-up without deadlocking on a blank screen.
     fn try_flush_resync_for_slot(&mut self, slot: ClientSlotKey) {
         if !self.arb.needs_resync_slot(slot) {
             return;
@@ -984,6 +1002,22 @@ impl SeatActor {
             return;
         };
         let snap = self.vt.render_ansi_snapshot();
+        if let Some(deficit) = self.arb.slot_credit_deficit(slot, snap.len()) {
+            if self.resync_credit_notified.insert(slot) {
+                let notif = RpcNotification::new(
+                    EVENT_CREDIT_NEEDED,
+                    Some(json!({
+                        "term_id": self.term_id,
+                        "channel_id": slot.channel_id,
+                        "required_credit_bytes": deficit,
+                    })),
+                );
+                if let Ok(frame) = Frame::control_json(&notif) {
+                    let _ = tx.try_send(frame);
+                }
+            }
+            return;
+        }
         let chunk_count = if snap.is_empty() {
             0
         } else {
@@ -993,6 +1027,7 @@ impl SeatActor {
         match tx.try_reserve_many(frames_needed) {
             Ok(mut permits) => {
                 if let Ok(true) = self.arb.try_begin_resync_slot(slot, snap.len()) {
+                    self.resync_credit_notified.remove(&slot);
                     let resync_payload = ResyncPayload {
                         history_end_line: self.vt.history_end_line(),
                         cols: self.arb.cols,

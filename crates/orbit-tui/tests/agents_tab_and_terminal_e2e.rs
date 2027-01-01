@@ -1304,6 +1304,7 @@ async fn termd_client_attach_epoch_detaches_obsolete_delayed_ack_and_surfaces_rp
                 cols: 80,
                 rows: 24,
             },
+            required_credit_bytes: None,
         };
         let resp1 = RpcResponse::ok(r1.id, serde_json::to_value(stale_ack).unwrap());
         stream
@@ -1429,6 +1430,7 @@ async fn termd_client_credit_backpressure_waits_for_consumer_ack_bytes() {
                 cols: 80,
                 rows: 24,
             },
+            required_credit_bytes: None,
         };
         stream
             .write_all(

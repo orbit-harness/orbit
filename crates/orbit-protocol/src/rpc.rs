@@ -32,6 +32,7 @@ pub const EVENT_SESSION_CREATED: &str = "event.session_created";
 pub const EVENT_SESSION_EXITED: &str = "event.session_exited";
 pub const EVENT_FACTS_CHANGED: &str = "event.facts_changed";
 pub const EVENT_LEADER_CHANGED: &str = "event.leader_changed";
+pub const EVENT_CREDIT_NEEDED: &str = "event.credit_needed";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RpcRequest {
@@ -265,6 +266,8 @@ pub struct SessionAttachResult {
     pub modes: WireTermModes,
     pub facts: SessionFacts,
     pub size_control: SizeControlPayload,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required_credit_bytes: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
