@@ -199,7 +199,7 @@ pub(crate) fn get_native_termd_session(
     root: &Path,
     term_id: &str,
     timeout_secs: f64,
-) -> Result<Option<SessionSummary>, OrbitError> {
+) -> Result<SessionSummary, OrbitError> {
     let endpoint = resolve_cli_termd_endpoint(Some(root), None)?;
     let timeout = Duration::from_secs_f64(timeout_secs.clamp(0.5, 10.0));
     let rt = build_termd_tokio_runtime()?;
@@ -212,11 +212,48 @@ pub(crate) fn get_native_termd_session(
                 ClientRole::Interactive,
             )
             .await
-            .ok()?;
-            client.get_session(&tid).await.ok()
+            .map_err(|e| {
+                OrbitError::invalid(format!(
+                    "unable to connect to native termd at {}: {e}",
+                    endpoint.display_path()
+                ))
+            })?;
+            client.get_session(&tid).await.map_err(|e| {
+                OrbitError::invalid(format!("native termd session '{tid}' lookup failed: {e}"))
+            })
         };
-        Ok(tokio::time::timeout(timeout, fut).await.ok().flatten())
+        tokio::time::timeout(timeout, fut).await.map_err(|_| {
+            OrbitError::invalid(format!(
+                "timed out querying native termd session '{tid}' at {}",
+                endpoint.display_path()
+            ))
+        })?
     })
+}
+
+#[cfg(feature = "termd")]
+pub(crate) fn terminate_native_termd_session(root: &Path, term_id: &str, timeout_secs: f64) {
+    let Ok(endpoint) = resolve_cli_termd_endpoint(Some(root), None) else {
+        return;
+    };
+    let timeout = Duration::from_secs_f64(timeout_secs.clamp(0.5, 5.0));
+    let Ok(rt) = build_termd_tokio_runtime() else {
+        return;
+    };
+    let tid = term_id.to_string();
+    let _ = rt.block_on(async move {
+        let fut = async {
+            let mut client = TermdClient::connect(
+                &endpoint,
+                concat!("orbit-cli/", env!("CARGO_PKG_VERSION")),
+                ClientRole::Interactive,
+            )
+            .await
+            .ok()?;
+            client.terminate_session(&tid).await.ok()
+        };
+        tokio::time::timeout(timeout, fut).await
+    });
 }
 
 pub(crate) fn dispatch(cli: &Cli, action: TermdCommands) -> Result<i32, OrbitError> {

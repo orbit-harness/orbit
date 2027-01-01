@@ -543,3 +543,138 @@ fn bare_notification_blocks_for_claude_but_is_ignored_for_codex_and_pi() {
     assert_eq!(codex_status.last_event, "Notification");
     assert_eq!(codex_status.harness, "codex");
 }
+
+#[test]
+fn unmatched_termd_handle_never_falls_back_to_outer_mux_seat() {
+    let area = TempArea::new("unmatched-termd");
+    let root = area.root();
+    let cwd = root.display().to_string();
+    create_task(root, "hook_unmatched");
+
+    // Bind ONLY a live outer tmux seat with the same harness and cwd (no native_termd seat).
+    bind_seat(
+        root,
+        "hook_unmatched",
+        "executor",
+        "executor/outer-tmux",
+        "pi",
+        TransportKind::TmuxPane,
+        "%99",
+        None,
+    );
+
+    // Hook comes from an unbound/unmatched native termd session -> MUST NOT fall back to rank 1
+    // (same harness + same cwd) and mutate the outer tmux seat.
+    let out = run_hook(
+        &area,
+        &["--harness", "pi", "--event", "turn_start", "--cwd", &cwd],
+        &[
+            ("ORBIT_TERMD_TERM_ID", "term_unmatched_404"),
+            ("ORBIT_TERMD_GENERATION", "1"),
+            ("TMUX_PANE", "%99"),
+        ],
+        None,
+    );
+    assert_ok(&out);
+
+    assert!(
+        read_seat_status(root, "hook_unmatched", "executor")
+            .unwrap()
+            .is_none(),
+        "unmatched termd:// hook must never hijack an outer multiplexer seat"
+    );
+    let drops =
+        fs::read_to_string(area.drops_log()).expect("drop log must record no_matching_seat");
+    assert!(
+        drops.contains("reason=no_matching_seat") && drops.contains("termd://term_unmatched_404"),
+        "expected no_matching_seat drop entry, got:\n{drops}"
+    );
+}
+
+#[test]
+fn generation_pinned_seat_rejects_missing_and_malformed_generation() {
+    let area = TempArea::new("pinned-gen");
+    let root = area.root();
+    let cwd = root.display().to_string();
+    create_task(root, "hook_pinned");
+
+    // Pinned seat (`termd_generation = Some(5)`).
+    bind_seat(
+        root,
+        "hook_pinned",
+        "executor",
+        "executor/pinned",
+        "pi",
+        TransportKind::NativeTermd,
+        "termd://term_pinned",
+        Some(5),
+    );
+
+    // Legacy unpinned seat (`termd_generation = None`).
+    bind_seat(
+        root,
+        "hook_pinned",
+        "reviewer",
+        "reviewer/legacy",
+        "pi",
+        TransportKind::NativeTermd,
+        "termd://term_legacy",
+        None,
+    );
+
+    // Missing ORBIT_TERMD_GENERATION on pinned seat -> dropped as generation_mismatch.
+    let missing = run_hook(
+        &area,
+        &["--harness", "pi", "--event", "turn_start", "--cwd", &cwd],
+        &[("ORBIT_TERMD_TERM_ID", "term_pinned")],
+        None,
+    );
+    assert_ok(&missing);
+    assert!(
+        read_seat_status(root, "hook_pinned", "executor")
+            .unwrap()
+            .is_none(),
+        "missing generation must be rejected for generation-pinned seat"
+    );
+
+    // Malformed ORBIT_TERMD_GENERATION on pinned seat -> dropped as generation_mismatch.
+    let malformed = run_hook(
+        &area,
+        &["--harness", "pi", "--event", "turn_start", "--cwd", &cwd],
+        &[
+            ("ORBIT_TERMD_TERM_ID", "term_pinned"),
+            ("ORBIT_TERMD_GENERATION", "not-a-number"),
+        ],
+        None,
+    );
+    assert_ok(&malformed);
+    assert!(
+        read_seat_status(root, "hook_pinned", "executor")
+            .unwrap()
+            .is_none(),
+        "malformed generation must be rejected for generation-pinned seat"
+    );
+
+    let drops = fs::read_to_string(area.drops_log()).expect("drop log should exist");
+    let mismatch_count = drops
+        .lines()
+        .filter(|l| l.contains("reason=generation_mismatch") && l.contains("termd://term_pinned"))
+        .count();
+    assert_eq!(
+        mismatch_count, 2,
+        "both missing and malformed generations must log generation_mismatch:\n{drops}"
+    );
+
+    // Legacy unpinned seat without generation still succeeds.
+    let legacy = run_hook(
+        &area,
+        &["--harness", "pi", "--event", "turn_start", "--cwd", &cwd],
+        &[("ORBIT_TERMD_TERM_ID", "term_legacy")],
+        None,
+    );
+    assert_ok(&legacy);
+    let legacy_status = read_seat_status(root, "hook_pinned", "reviewer")
+        .unwrap()
+        .expect("legacy unpinned seat should accept hook without generation");
+    assert_eq!(legacy_status.state, SeatRuntimeState::Working);
+}

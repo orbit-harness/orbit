@@ -236,6 +236,10 @@ fn select<'a>(
 ) -> SelectOutcome<'a> {
     let cwd = cwd.canonicalize().ok();
     let target_harness = canonical(harness);
+    // When the hook identifies a native `termd://` session, require an exact handle match
+    // (rank 4) only: never fall back to agent/PID/cwd ranking and hijack an outer mux seat
+    // during startup before bind or after unbind.
+    let native_termd_only = handles.iter().any(|h| h.starts_with("termd://"));
     // Keep ties ambiguous until a strictly stronger identifier resolves them.
     // Prefer Live seats over Exited seats at the same rank so a stale Exited seat on
     // another active task sharing the same pane handle cannot shadow a Live seat.
@@ -281,6 +285,8 @@ fn select<'a>(
             && !should_preserve_pane_pid(s.pid, pid, s.host.as_deref());
         let rank: u8 = if s.handle.as_ref().is_some_and(|h| handles.contains(h)) {
             4
+        } else if native_termd_only {
+            continue;
         } else if agent.is_some() && (s.acp_session_id.as_deref() == agent || known_agent == agent)
         {
             3
@@ -422,26 +428,28 @@ fn report(
             return Ok(());
         }
     };
-    let reported_generation = args.generation.or_else(|| {
-        std::env::var("ORBIT_TERMD_GENERATION")
-            .ok()
-            .and_then(|v| v.trim().parse::<u64>().ok())
-    });
-    if let Some(expected_gen) = seat.termd_generation
-        && let Some(got_gen) = reported_generation
-        && got_gen != expected_gen
-    {
-        log_drop(
-            Some(&root),
-            "generation_mismatch",
-            &args.harness,
-            event,
-            handles,
-            agent,
-            pid,
-            &cwd,
-        );
-        return Ok(());
+    // Generation-pinned seats (`seat.termd_generation = Some(expected_gen)`) fail closed
+    // whenever the reported generation is missing, malformed, or mismatched; legacy unpinned
+    // seats (`None`) keep existing behavior.
+    if let Some(expected_gen) = seat.termd_generation {
+        let reported_generation = args.generation.or_else(|| {
+            std::env::var("ORBIT_TERMD_GENERATION")
+                .ok()
+                .and_then(|v| v.trim().parse::<u64>().ok())
+        });
+        if reported_generation != Some(expected_gen) {
+            log_drop(
+                Some(&root),
+                "generation_mismatch",
+                &args.harness,
+                event,
+                handles,
+                agent,
+                pid,
+                &cwd,
+            );
+            return Ok(());
+        }
     }
     let canonical_harness = canonical(&args.harness);
     let cwd_str = cwd.to_str().filter(|s| !s.trim().is_empty());

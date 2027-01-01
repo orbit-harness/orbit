@@ -520,6 +520,60 @@ fn crash_card(root: &Path, seat: &SessionRecord, s: &Status) -> Result<(), Orbit
     Ok(())
 }
 
+fn parse_termd_osc7501_state(summary: &str) -> Option<State> {
+    let lead = summary
+        .split(|c: char| c.is_whitespace() || c == ':' || c == '(')
+        .next()?
+        .trim()
+        .to_ascii_lowercase();
+    match lead.as_str() {
+        "working" => Some(State::Working),
+        "blocked" => Some(State::Blocked),
+        "idle" | "done" | "error" => Some(State::Idle),
+        _ => None,
+    }
+}
+
+async fn sync_native_termd_osc_status(
+    root: &Path,
+    seat: &SessionRecord,
+    config: &TransportConfig,
+    now: u64,
+) -> Result<Option<String>, OrbitError> {
+    if seat.transport != TransportKind::NativeTermd || !is_local_host(seat.host.as_deref()) {
+        return Ok(None);
+    }
+    let Some(handle) = seat.handle.as_deref() else {
+        return Ok(None);
+    };
+    match transport::native_termd::query_session_summary(handle, config).await {
+        Ok(Some(summary)) => {
+            if summary.liveness == orbit_protocol::TermLiveness::Exited {
+                return Ok(Some("native_termd session exited".into()));
+            }
+            if let Some(expected_gen) = seat.termd_generation
+                && expected_gen != summary.generation
+            {
+                return Ok(Some(format!(
+                    "native_termd generation mismatch (seat={expected_gen}, live={})",
+                    summary.generation
+                )));
+            }
+            if let Some(osc_summary) = summary.osc_7501_summary.as_deref()
+                && let Some(state) = parse_termd_osc7501_state(osc_summary)
+            {
+                let mut status = Status::new(seat, state, Source::Termd, now);
+                status.last_event = "osc7501".into();
+                status.detail = osc_summary.to_string();
+                let _ = upsert_seat_status(root, status)?;
+            }
+            Ok(None)
+        }
+        Ok(None) => Ok(Some("native_termd session not found".into())),
+        Err(_) => Ok(None),
+    }
+}
+
 async fn inspect(
     cfg: &LaneConfig,
     config: &TransportConfig,
@@ -532,7 +586,7 @@ async fn inspect(
     if task.state.is_terminal() {
         return Ok(());
     }
-    let old = current(root, seat);
+    let mut old = current(root, seat);
     let seat_dead = seat.liveness == LivenessState::Exited
         || evaluate_pid_liveness(seat.pid, seat.host.as_deref()) == LivenessState::Exited;
     let status_needs_recovery = old.as_ref().is_some_and(|s| {
@@ -583,8 +637,23 @@ async fn inspect(
     let clean_exit = old
         .as_ref()
         .is_some_and(|s| s.state == State::Idle && s.last_event == "session_end");
+    let termd_crash = if clean_exit {
+        None
+    } else {
+        let c = sync_native_termd_osc_status(root, seat, config, now).await?;
+        if c.is_none() && seat.transport == TransportKind::NativeTermd {
+            old = current(root, seat);
+        }
+        c
+    };
     let crash = if clean_exit {
         None
+    } else if seat.transport == TransportKind::NativeTermd {
+        if seat_dead {
+            Some("agent process exited".into())
+        } else {
+            termd_crash
+        }
     } else {
         crash_reason(seat, old.as_ref(), config).await
     };

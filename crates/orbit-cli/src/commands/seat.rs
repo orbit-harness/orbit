@@ -317,6 +317,8 @@ pub(crate) fn run_bind_command(
     #[cfg(feature = "daemon")]
     let bind_transport_cfg = orbitd::TransportConfig::for_root(Some(&root));
     let mut resolved_termd_generation: Option<u64> = None;
+    #[cfg_attr(not(feature = "termd"), allow(unused_mut))]
+    let mut created_termd_id_for_rollback: Option<String> = None;
     let (resolved_handle, resolved_pid, detected_terminal_cwd) = if parsed_transport
         == TransportKind::NativeTermd
     {
@@ -358,6 +360,7 @@ pub(crate) fn run_bind_command(
                     acp_timeout,
                 )?;
                 resolved_termd_generation = Some(created.generation);
+                created_termd_id_for_rollback = Some(created.term_id.clone());
                 (
                     Some(format!("termd://{}", created.term_id)),
                     created.child_pid.or(pid),
@@ -394,15 +397,28 @@ pub(crate) fn run_bind_command(
             #[cfg(feature = "termd")]
             if let Some(ref h) = eff_handle
                 && let Some(tid) = h.strip_prefix("termd://")
-                && let Ok(Some(summary)) =
-                    crate::commands::termd::get_native_termd_session(&root, tid, lock_timeout)
             {
+                let summary =
+                    crate::commands::termd::get_native_termd_session(&root, tid, lock_timeout)?;
+                if summary.liveness != orbit_protocol::TermLiveness::Live {
+                    return Err(OrbitError::invalid(format!(
+                        "native termd session '{tid}' has already exited; refusing to bind dead session"
+                    )));
+                }
                 resolved_termd_generation = Some(summary.generation);
                 if eff_pid.is_none() {
                     eff_pid = summary.child_pid;
                 }
             }
-            if resolved_termd_generation.is_none() {
+            #[cfg(not(feature = "termd"))]
+            if let Some(ref h) = eff_handle
+                && let Some(tid) = h.strip_prefix("termd://")
+                && std::env::var("ORBIT_TERMD_TERM_ID")
+                    .ok()
+                    .as_deref()
+                    .map(str::trim)
+                    == Some(tid)
+            {
                 resolved_termd_generation = std::env::var("ORBIT_TERMD_GENERATION")
                     .ok()
                     .and_then(|v| v.trim().parse::<u64>().ok());
@@ -613,32 +629,49 @@ pub(crate) fn run_bind_command(
     } else {
         harness
     };
-    let record = orbit_actions::bind_seat_with_generation(
-        &root,
-        BindRoleRequest {
-            task_id: task,
-            role,
-            session_id: session,
-            harness: canonical_harness,
-            transport: parsed_transport,
-            handle: resolved_handle,
-            acp_session_id: resolved_acp_session,
-            cwd: effective_cwd,
-            model: model
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty()),
-            thinking: thinking
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty()),
-            host,
-            pid: resolved_pid,
-            replace,
-            liveness_override: None,
+    let bind_req = BindRoleRequest {
+        task_id: task,
+        role,
+        session_id: session,
+        harness: canonical_harness,
+        transport: parsed_transport,
+        handle: resolved_handle,
+        acp_session_id: resolved_acp_session,
+        cwd: effective_cwd,
+        model: model
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty()),
+        thinking: thinking
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty()),
+        host,
+        pid: resolved_pid,
+        replace,
+        liveness_override: None,
+    }
+    .with_slot(slot.as_deref());
+    let bind_res = bind_req.and_then(|req| {
+        orbit_actions::bind_seat_with_generation(
+            &root,
+            req,
+            resolved_termd_generation,
+            lock_timeout,
+        )
+    });
+    let record = match bind_res {
+        Ok(rec) => rec,
+        Err(err) => {
+            // Roll back any newly spawned native termd session so failed binds (e.g., occupied
+            // seat without `--replace`) never leak an orphan child process.
+            #[cfg(feature = "termd")]
+            if let Some(ref tid) = created_termd_id_for_rollback {
+                crate::commands::termd::terminate_native_termd_session(&root, tid, lock_timeout);
+            }
+            #[cfg(not(feature = "termd"))]
+            let _ = &created_termd_id_for_rollback;
+            return Err(err);
         }
-        .with_slot(slot.as_deref())?,
-        resolved_termd_generation,
-        lock_timeout,
-    )?;
+    };
     if matches!(
         parsed_transport,
         TransportKind::RexBlock | TransportKind::HerdrPane | TransportKind::TmuxPane

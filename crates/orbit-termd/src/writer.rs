@@ -46,6 +46,9 @@ pub enum WriteOutcome {
         bytes_written: usize,
         reason: String,
     },
+    QueueFull {
+        job_id: u64,
+    },
     IoError {
         job_id: u64,
         bytes_written: usize,
@@ -79,6 +82,7 @@ pub struct PtyWriterHandle {
 
 pub struct SubmittedJob {
     pub job_id: u64,
+    pub accepted: bool,
     pub canceled: Arc<AtomicBool>,
     pub outcome_rx: oneshot::Receiver<WriteOutcome>,
 }
@@ -128,6 +132,7 @@ impl PtyWriterHandle {
             });
             return SubmittedJob {
                 job_id,
+                accepted: false,
                 canceled,
                 outcome_rx: rx,
             };
@@ -146,16 +151,61 @@ impl PtyWriterHandle {
                     });
                 }
             }
+            // Keep priority queue strictly bounded without evicting Human/PriorityCtrlC jobs:
+            // if saturated, shed an expendable QueryReply first, otherwise reject explicitly so
+            // SeatActor triggers foreground SIGINT immediately.
+            if guard.high_priority.len() >= MAX_QUEUED_JOBS {
+                if let Some(pos) = guard
+                    .high_priority
+                    .iter()
+                    .rposition(|j| j.kind == WriteJobKind::QueryReply)
+                    && let Some(dropped) = guard.high_priority.remove(pos)
+                {
+                    dropped.canceled.store(true, Ordering::Release);
+                    if let Some(rtx) = dropped.reply_tx {
+                        let _ = rtx.send(WriteOutcome::CanceledBeforeWrite {
+                            job_id: dropped.job_id,
+                        });
+                    }
+                } else {
+                    if let Some(rtx) = job.reply_tx {
+                        let _ = rtx.send(WriteOutcome::QueueFull { job_id });
+                    }
+                    return SubmittedJob {
+                        job_id,
+                        accepted: false,
+                        canceled,
+                        outcome_rx: rx,
+                    };
+                }
+            }
             guard.high_priority.push_front(job);
         } else if kind.is_high_priority() {
-            if guard.high_priority.len() >= MAX_QUEUED_JOBS
-                && let Some(dropped) = guard.high_priority.pop_front()
-            {
-                dropped.canceled.store(true, Ordering::Release);
-                if let Some(rtx) = dropped.reply_tx {
-                    let _ = rtx.send(WriteOutcome::CanceledBeforeWrite {
-                        job_id: dropped.job_id,
-                    });
+            // Never silently evict an older Human or PriorityCtrlC job; reject explicitly on saturation.
+            if guard.high_priority.len() >= MAX_QUEUED_JOBS {
+                if kind == WriteJobKind::Human
+                    && let Some(pos) = guard
+                        .high_priority
+                        .iter()
+                        .rposition(|j| j.kind == WriteJobKind::QueryReply)
+                    && let Some(dropped) = guard.high_priority.remove(pos)
+                {
+                    dropped.canceled.store(true, Ordering::Release);
+                    if let Some(rtx) = dropped.reply_tx {
+                        let _ = rtx.send(WriteOutcome::CanceledBeforeWrite {
+                            job_id: dropped.job_id,
+                        });
+                    }
+                } else {
+                    if let Some(rtx) = job.reply_tx {
+                        let _ = rtx.send(WriteOutcome::QueueFull { job_id });
+                    }
+                    return SubmittedJob {
+                        job_id,
+                        accepted: false,
+                        canceled,
+                        outcome_rx: rx,
+                    };
                 }
             }
             guard.high_priority.push_back(job);
@@ -166,6 +216,7 @@ impl PtyWriterHandle {
                 }
                 return SubmittedJob {
                     job_id,
+                    accepted: false,
                     canceled,
                     outcome_rx: rx,
                 };
@@ -176,6 +227,7 @@ impl PtyWriterHandle {
 
         SubmittedJob {
             job_id,
+            accepted: true,
             canceled,
             outcome_rx: rx,
         }

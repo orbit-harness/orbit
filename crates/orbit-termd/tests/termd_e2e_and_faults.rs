@@ -1448,3 +1448,175 @@ async fn blocked_pty_write_timeout_and_priority_ctrl_c() {
 
     server.shutdown().await;
 }
+
+#[tokio::test]
+async fn outbox_backpressure_reserves_resync_batch_atomically_and_marks_resync_on_full_queue() {
+    let temp = TempArea::new("outbox-backpressure");
+    let log_path = temp.path().join("outbox.log");
+    let (events_tx, _events_rx) = tokio::sync::broadcast::channel(16);
+
+    let mut env = BTreeMap::new();
+    env.insert(CHILD_ENV.to_string(), "survival".to_string());
+    env.insert(LOG_ENV.to_string(), log_path.display().to_string());
+    let params = SessionCreateParams {
+        cwd: temp.path().display().to_string(),
+        argv: vec![
+            std::env::current_exe()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+            "--exact".to_string(),
+            "fake_agent_child_entry".to_string(),
+            "--nocapture".to_string(),
+        ],
+        env,
+        cols: 80,
+        rows: 24,
+        labels: BTreeMap::new(),
+    };
+    let (handle, created) = orbit_termd::spawn_seat(
+        "term_outbox".to_string(),
+        1,
+        params,
+        SeatRuntimeConfig::default(),
+        events_tx,
+    )
+    .unwrap();
+    wait_log_contains(&log_path, "READY:1", Duration::from_secs(5)).await;
+    tokio::time::sleep(Duration::from_millis(80)).await;
+
+    // Attach with a 2-slot bounded outbox and zero initial credit so resync is required.
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<Frame>(2);
+    let slot = orbit_protocol::ClientSlotKey::new(7, 1);
+    let attach = handle
+        .attach(
+            slot,
+            "tight-outbox".to_string(),
+            ClientRole::Observer,
+            SessionAttachParams {
+                term_id: created.term_id.clone(),
+                snapshot: SnapshotMode::VtRender,
+                initial_credit_bytes: 0,
+                size_leader_eligible: false,
+            },
+            tx.clone(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(attach.result.channel_id, 1);
+    assert!(attach.initial_snapshot.is_none());
+
+    // Pre-fill 1 of the 2 outbox slots so only 1 slot remains free (RESYNC + DATA_OUT needs 2).
+    tx.try_send(Frame::focus(1, false).unwrap()).unwrap();
+    handle.credit(slot, 65_536).await;
+    tokio::time::sleep(Duration::from_millis(60)).await;
+
+    // Only our sentinel Focus frame should be in the queue: NO lone RESYNC was emitted!
+    let first = rx.try_recv().expect("sentinel frame");
+    assert_eq!(first.kind, FrameKind::Focus);
+    assert!(
+        rx.try_recv().is_err(),
+        "1-slot-free outbox must NOT emit a lone RESYNC without its snapshot"
+    );
+
+    // Now the 2-slot outbox is empty: a 1-byte Credit retry reserves both slots atomically
+    // and delivers RESYNC immediately followed by DATA_OUT snapshot.
+    handle.credit(slot, 1).await;
+    let resync_frame = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        .await
+        .expect("resync frame timeout")
+        .expect("resync frame");
+    assert_eq!(resync_frame.kind, FrameKind::Resync);
+    let snap_frame = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        .await
+        .expect("snapshot frame timeout")
+        .expect("snapshot frame");
+    assert_eq!(snap_frame.kind, FrameKind::DataOut);
+    assert!(!snap_frame.payload.is_empty());
+
+    let _ = handle.terminate().await;
+}
+
+#[tokio::test]
+async fn writer_high_priority_queue_is_bounded_without_evicting_human_or_ctrl_c() {
+    use std::io::Write;
+    use std::sync::{Arc, Condvar, Mutex};
+
+    struct BlockingWriter {
+        gate: Arc<(Mutex<bool>, Condvar)>,
+        written: Arc<Mutex<Vec<u8>>>,
+    }
+    impl Write for BlockingWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            let (lock, cv) = &*self.gate;
+            let mut open = lock.lock().unwrap();
+            while !*open {
+                open = cv.wait(open).unwrap();
+            }
+            self.written.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let written = Arc::new(Mutex::new(Vec::new()));
+    let handle = orbit_termd::PtyWriterHandle::spawn(
+        "term_bound",
+        Box::new(BlockingWriter {
+            gate: Arc::clone(&gate),
+            written: Arc::clone(&written),
+        }),
+    );
+
+    // Job 0 occupies the writer thread inside `write()`.
+    let first = handle.submit(orbit_termd::WriteJobKind::Human, b"FIRST".to_vec(), None);
+    assert!(first.accepted);
+    tokio::time::sleep(Duration::from_millis(30)).await;
+
+    // Fill the high_priority queue to its cap with Human jobs.
+    let mut queued = Vec::new();
+    for i in 0..256 {
+        let sub = handle.submit(
+            orbit_termd::WriteJobKind::Human,
+            format!("H{i}").into_bytes(),
+            None,
+        );
+        assert!(sub.accepted, "job {i} should fit within cap");
+        queued.push(sub);
+    }
+
+    // Overflow Human and PriorityCtrlC jobs must be rejected explicitly (QueueFull)
+    // WITHOUT silently evicting the earlier Human jobs.
+    let overflow_human = handle.submit(orbit_termd::WriteJobKind::Human, b"OVER".to_vec(), None);
+    assert!(!overflow_human.accepted);
+    assert!(matches!(
+        overflow_human.outcome_rx.await.unwrap(),
+        orbit_termd::WriteOutcome::QueueFull { .. }
+    ));
+
+    let overflow_ctrl_c = handle.submit(orbit_termd::WriteJobKind::PriorityCtrlC, vec![0x03], None);
+    assert!(!overflow_ctrl_c.accepted);
+    assert!(matches!(
+        overflow_ctrl_c.outcome_rx.await.unwrap(),
+        orbit_termd::WriteOutcome::QueueFull { .. }
+    ));
+
+    // Unblock writer and verify the very first queued Human job ("H0") was NOT evicted.
+    {
+        let (lock, cv) = &*gate;
+        *lock.lock().unwrap() = true;
+        cv.notify_all();
+    }
+    assert!(matches!(
+        first.outcome_rx.await.unwrap(),
+        orbit_termd::WriteOutcome::Completed { .. }
+    ));
+    assert!(matches!(
+        queued.remove(0).outcome_rx.await.unwrap(),
+        orbit_termd::WriteOutcome::Completed { .. }
+    ));
+    handle.shutdown();
+}

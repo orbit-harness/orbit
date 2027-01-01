@@ -116,6 +116,13 @@ fn run_fake_agent(mode: &str) -> ! {
             child_log("READY", "1");
             std::process::exit(0);
         }
+        "osc_working_then_idle" => {
+            child_out(b"\x1b[2J\x1b[H\x1b[48;1H> \x1b]7501;state=working:app=fake:id=w1\x1b\\");
+            child_log("READY", "1");
+            std::thread::sleep(Duration::from_millis(450));
+            child_out(b"\x1b]7501;state=idle:app=fake:id=w1\x1b\\");
+            child_log("IDLE", "1");
+        }
         _ => {
             child_log("ERR", &format!("unknown mode {mode}"));
             std::process::exit(2);
@@ -1210,4 +1217,187 @@ async fn orbitd_native_termd_lanes_and_watchdog_e2e() {
     }
 
     server.shutdown().await;
+}
+
+#[tokio::test]
+async fn termd_bind_rollback_fail_closed_and_watchdog_termd_osc_status() {
+    let _serial = SERIAL.lock().await;
+    let area = TempArea::new("audit-fixes");
+    let root = area.root.clone();
+    create_task(&root, "task_audit");
+    write_fake_pi_stub(&area.bin_dir);
+    let sock_str = area.socket_str();
+
+    // 1. Bind an occupied seat via `--new-session`, then attempt a conflicting `--new-session`
+    //    without `--replace` -> must fail AND roll back the newly created PTY (no orphan leak).
+    let first_bind = run_cli(
+        &area,
+        &[
+            "bind",
+            "--task",
+            "task_audit",
+            "--role",
+            "executor",
+            "--session",
+            "executor/first",
+            "--transport",
+            "native_termd",
+            "--harness",
+            "pi",
+            "--new-session",
+            "--format",
+            "json",
+        ],
+    );
+    assert_success(&first_bind);
+
+    let before_ls = success_json(&run_cli(
+        &area,
+        &["termd", "ls", "--socket", &sock_str, "--format", "json"],
+    ));
+    let count_before = before_ls["sessions"].as_array().unwrap().len();
+    assert_eq!(count_before, 1);
+
+    let conflict_bind = run_cli(
+        &area,
+        &[
+            "bind",
+            "--task",
+            "task_audit",
+            "--role",
+            "executor",
+            "--session",
+            "executor/second",
+            "--transport",
+            "native_termd",
+            "--harness",
+            "pi",
+            "--new-session",
+            "--format",
+            "json",
+        ],
+    );
+    assert!(
+        !conflict_bind.status.success(),
+        "binding occupied seat without --replace must fail"
+    );
+
+    let after_ls = success_json(&run_cli(
+        &area,
+        &["termd", "ls", "--socket", &sock_str, "--format", "json"],
+    ));
+    assert_eq!(
+        after_ls["sessions"].as_array().unwrap().len(),
+        count_before,
+        "failed --new-session bind must roll back and terminate the spawned PTY: {after_ls}"
+    );
+
+    // 2. Binding a non-existent local `--handle termd://...` must fail closed even when
+    //    ambient ORBIT_TERMD_GENERATION is set in the environment.
+    let bad_handle = base_cli_command(&area)
+        .args([
+            "bind",
+            "--task",
+            "task_audit",
+            "--role",
+            "reviewer",
+            "--session",
+            "reviewer/r1",
+            "--transport",
+            "native_termd",
+            "--handle",
+            "termd://term_does_not_exist",
+            "--format",
+            "json",
+        ])
+        .env("ORBIT_TERMD_GENERATION", "99")
+        .output()
+        .expect("run orbit bind missing handle");
+    assert!(
+        !bad_handle.status.success(),
+        "binding missing local termd:// handle must fail closed"
+    );
+
+    let _ = run_cli(
+        &area,
+        &["termd", "stop", "--socket", &sock_str, "--format", "json"],
+    );
+
+    // 3. Watchdog persists structured OSC 7501 summaries as `SeatStatusSource::Termd`
+    //    (Working -> Idle) without hooks, allowing early became_idle() retry wakeup.
+    let server = TestServer::start(SeatRuntimeConfig::default()).await;
+    let ep_str = server.endpoint.display_path();
+    let _env_sock = EnvGuard::set(&[
+        ("ORBIT_TERMD_SOCKET", ep_str),
+        ("ORBIT_WATCHDOG_INTERVAL_MS", "20".to_string()),
+        ("ORBIT_DEFER_FIRST_RETRY_MS", "2000".to_string()),
+    ]);
+
+    create_task(&root, "task_osc_wd");
+    let mut creator = TermdClient::connect(&server.endpoint, "wd-creator", ClientRole::Interactive)
+        .await
+        .unwrap();
+    let log_osc = area.base.join("osc_wd.log");
+    let (osc_term, pid) =
+        create_fake_session(&mut creator, &root, &log_osc, "osc_working_then_idle").await;
+    server.track_pid(pid);
+    wait_log_contains(&log_osc, "READY:1", Duration::from_secs(5)).await;
+    tokio::time::sleep(Duration::from_millis(60)).await;
+
+    bind_native_termd_seat(&root, "task_osc_wd", &osc_term, Some(1));
+    let ticket_id = enqueue_notify(&root, "task_osc_wd", "osc watchdog wake");
+
+    let cfg = LaneConfig::new(&root).with_timeout_secs(5.0);
+    let mut runtime = orbitd::DaemonRuntime::new();
+
+    // Tick 1 while child reports OSC 7501 working -> deferred, and watchdog records Termd:Working.
+    let _ = runtime.run_tick_nonblocking(&cfg).await.unwrap();
+    let first_outcomes = runtime.drain_active_lanes().await;
+    assert!(
+        first_outcomes
+            .iter()
+            .any(|o| o.ticket_id == ticket_id && o.status == EffectStatus::Deferred),
+        "expected initial Working deferral: {first_outcomes:?}"
+    );
+
+    // Wait for watchdog to observe Working -> Idle transition via OSC 7501 (with ZERO hooks)
+    // and verify SeatStatusSource::Termd is persisted and drives delivery well before 2s backoff.
+    wait_log_contains(&log_osc, "IDLE:1", Duration::from_secs(3)).await;
+    let deadline = Instant::now() + Duration::from_secs(4);
+    let mut saw_termd_idle = false;
+    let mut delivered = false;
+    while Instant::now() < deadline {
+        let tick = runtime.run_tick_nonblocking(&cfg).await.unwrap();
+        let drained = runtime.drain_active_lanes().await;
+        if tick
+            .lane_outcomes
+            .iter()
+            .chain(drained.iter())
+            .any(|o| o.ticket_id == ticket_id && o.status == EffectStatus::Delivered)
+        {
+            delivered = true;
+        }
+        if let Ok(Some(st)) =
+            orbit_core::v5::seat_status::read_seat_status(&root, "task_osc_wd", "executor")
+            && st.source == orbit_core::v5::seat_status::SeatStatusSource::Termd
+            && st.state == orbit_core::v5::seat_status::SeatRuntimeState::Idle
+        {
+            saw_termd_idle = true;
+        }
+        if saw_termd_idle && delivered {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+    runtime.shutdown().await;
+    server.shutdown().await;
+
+    assert!(
+        saw_termd_idle,
+        "watchdog must persist structured OSC 7501 state as SeatStatusSource::Termd"
+    );
+    assert!(
+        delivered,
+        "Termd:Idle transition must allow wake delivery without hooks"
+    );
 }

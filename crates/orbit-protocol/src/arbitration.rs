@@ -511,6 +511,14 @@ impl SessionArbitrator {
         Ok(true)
     }
 
+    /// Force a client slot into `resync_required = true` (e.g. when its bounded outbound
+    /// transport queue cannot accept a live `DATA_OUT` frame without blocking).
+    pub fn mark_slot_resync_required(&mut self, slot: ClientSlotKey) {
+        if let Some(client) = self.clients.get_mut(&slot) {
+            client.resync_required = true;
+        }
+    }
+
     /// Single-connection compatibility wrapper that immediately clears `resync_required` when
     /// positive credit arrives (for legacy callers that do not use [`Self::try_begin_resync_slot`]).
     pub fn grant_credit(

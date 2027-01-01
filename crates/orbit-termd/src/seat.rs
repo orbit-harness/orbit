@@ -818,27 +818,40 @@ impl SeatActor {
                     && outcome.needs_resync_snapshot
                 {
                     let snap = self.vt.render_ansi_snapshot();
-                    if let Ok(true) = self.arb.try_begin_resync_slot(slot, snap.len()) {
-                        let resync_payload = ResyncPayload {
-                            history_end_line: self.vt.history_end_line(),
-                            cols: self.arb.cols,
-                            rows: self.arb.rows,
-                            modes: vt_modes_to_wire(self.vt.modes()),
-                            generation: self.generation,
-                            snapshot_bytes: snap.len(),
-                        };
-                        if let Some(tx) = self.clients.get(&slot) {
+                    let chunk_count = if snap.is_empty() {
+                        0
+                    } else {
+                        snap.len().div_ceil(MAX_FRAME_PAYLOAD)
+                    };
+                    let frames_needed = 1 + chunk_count;
+                    if let Some(tx) = self.clients.get(&slot) {
+                        // Reserve capacity for the entire RESYNC + snapshot batch BEFORE
+                        // committing `try_begin_resync_slot`, so a full or 1-slot-free outbox
+                        // can NEVER send a lone `RESYNC` without its snapshot.
+                        if let Ok(mut permits) = tx.try_reserve_many(frames_needed)
+                            && let Ok(true) = self.arb.try_begin_resync_slot(slot, snap.len())
+                        {
+                            let resync_payload = ResyncPayload {
+                                history_end_line: self.vt.history_end_line(),
+                                cols: self.arb.cols,
+                                rows: self.arb.rows,
+                                modes: vt_modes_to_wire(self.vt.modes()),
+                                generation: self.generation,
+                                snapshot_bytes: snap.len(),
+                            };
                             if let Ok(resync_frame) =
                                 Frame::resync(slot.channel_id, &resync_payload)
+                                && let Some(permit) = permits.next()
                             {
-                                let _ = tx.try_send(resync_frame);
+                                permit.send(resync_frame);
                             }
                             if !snap.is_empty() {
                                 for chunk in snap.chunks(MAX_FRAME_PAYLOAD) {
                                     if let Ok(data_frame) =
                                         Frame::data_out(slot.channel_id, chunk.to_vec())
+                                        && let Some(permit) = permits.next()
                                     {
-                                        let _ = tx.try_send(data_frame);
+                                        permit.send(data_frame);
                                     }
                                 }
                             }
@@ -938,7 +951,7 @@ impl SeatActor {
         self.vt.feed_bytes(&bytes);
         self.flush_vt_query_responses();
 
-        // 3. Fan-out raw PTY bytes to attached clients honoring per-slot credit.
+        // 3. Fan-out raw PTY bytes to attached clients honoring per-slot credit & outbox capacity.
         for chunk in bytes.chunks(MAX_FRAME_PAYLOAD) {
             let deliveries = self.arb.enqueue_output_slots(chunk);
             for (slot, delivery) in deliveries {
@@ -948,7 +961,13 @@ impl SeatActor {
                     && let Some(tx) = self.clients.get(&slot)
                     && let Ok(frame) = Frame::data_out(slot.channel_id, out_bytes)
                 {
-                    let _ = tx.try_send(frame);
+                    if let Ok(permit) = tx.try_reserve() {
+                        permit.send(frame);
+                    } else {
+                        // Outbox is full: mark resync_required so this slow client never
+                        // silently misses live bytes without receiving an ordered RESYNC.
+                        self.arb.mark_slot_resync_required(slot);
+                    }
                 }
             }
         }
@@ -1096,15 +1115,23 @@ impl SeatActor {
             let child_pid = self.child_pid;
             tokio::spawn(async move {
                 let mut rx = submitted.outcome_rx;
-                tokio::select! {
-                    _ = &mut rx => {}
-                    _ = tokio::time::sleep(fallback_delay) => {
-                        let _ = tokio::task::spawn_blocking(move || {
-                            platform::send_foreground_sigint(master_fd, child_pid);
-                        }).await;
-                    }
+                let completed_cleanly = tokio::select! {
+                    res = &mut rx => matches!(res, Ok(WriteOutcome::Completed { .. })),
+                    _ = tokio::time::sleep(fallback_delay) => false,
+                };
+                if !completed_cleanly {
+                    let _ = tokio::task::spawn_blocking(move || {
+                        platform::send_foreground_sigint(master_fd, child_pid);
+                    })
+                    .await;
                 }
             });
+            return Ok(());
+        }
+        if !submitted.accepted {
+            return Err(ProtocolError::InvalidPayload(
+                "pty writer high-priority queue is full".to_string(),
+            ));
         }
         Ok(())
     }
