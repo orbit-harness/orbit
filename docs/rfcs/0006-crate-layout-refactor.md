@@ -4,21 +4,21 @@
 - **Tracking Issue:** [#37](https://github.com/orbit-harness/orbit/issues/37)
 - **Base Release:** `v0.3.7-rc.1` (`774cb9d`; originally measured at `v0.3.6` `a9784ef`)
 - **Created:** 2026-12-29
-- **Related:** [RFC 0002](0002-orbit-v03-architecture-and-roadmap.md) (v0.3 Architecture) · [RFC 0003](0003-orbit-app-gpui-document-review.md) (`Orbit-ADE` and Multi-Client Architecture, #19) · [RFC 0004](0004-native-transport-protocol.md) (Native Transport Protocol, #20) · [RFC 0005](0005-orbit-v04-optimization-roadmap.md) (v0.4+ Optimization Roadmap, #17) · #36 (CLI usability)
+- **Related:** [RFC 0002](0002-orbit-v03-architecture-and-roadmap.md) (v0.3 Architecture) · [RFC 0003](0003-orbit-app-gpui-document-review.md) (`Orbit-ADE` and Multi-Client Architecture, #19) · [RFC 0004](0004-native-transport-protocol.md) (Native Transport Protocol, #20) · [RFC 0005](0005-orbit-v04-optimization-roadmap.md) (v0.4+ Optimization Roadmap, #17) · [RFC 0008](0008-native-termd-runtime.md) (Native `termd` Runtime & `orbit-vt`, amending PR 6 to 8 workspace crates) · #36 (CLI usability)
 
 ## 1. Summary
 
-This RFC reorganizes Orbit's Rust workspace into clearer crate and module boundaries without changing user-visible behavior. The agreed refactor adds only one crate, `crates/orbit-termd`, and organizes everything else into folders within existing crates. Orbit stays a single repository containing both `orbitd` and `termd`.
+This RFC reorganizes Orbit's Rust workspace into clearer crate and module boundaries without changing user-visible behavior. The agreed refactor originally planned one post-`v0.3.7` crate (`crates/orbit-termd`), and organized everything else into folders within existing crates. Orbit stays a single repository containing both `orbitd` and `termd`.
 
-The main workspace now has 6 crates after Optional PR A removed SQLite / `orbit-index`. Adding `orbit-termd` post-`v0.3.7` (PR 6) brings it to 7. These counts exclude the independent desktop workspace and the planned mobile client.
+The main workspace now has 6 crates after Optional PR A removed SQLite / `orbit-index`. As amended by [RFC 0008](0008-native-termd-runtime.md), adding standalone `crates/orbit-vt` alongside `crates/orbit-termd` post-`v0.3.7` (PR 6) brings the workspace to **8 crates** (previously 7). These counts exclude the independent desktop workspace and the planned mobile client.
 
-Removing SQLite (`orbit-index` / `rusqlite`) **landed** as Optional PR A in [PR #39](https://github.com/orbit-harness/orbit/pull/39). Archiving growing JSONL files (Optional PR B) and creating `orbit-termd` (PR 6) remain **deferred** to post-`v0.3.7` work under [Open Decisions](#11-open-decisions). PR 2 also landed the low-risk fix that stopped silently swallowing oversized-inbox read errors.
+Removing SQLite (`orbit-index` / `rusqlite`) **landed** as Optional PR A in [PR #39](https://github.com/orbit-harness/orbit/pull/39). Archiving growing JSONL files (Optional PR B) and creating `orbit-vt` + `orbit-termd` (PR 6, detailed in [RFC 0008](0008-native-termd-runtime.md)) remain **deferred** to post-`v0.3.7` work under [Open Decisions](#11-open-decisions). PR 2 also landed the low-risk fix that stopped silently swallowing oversized-inbox read errors.
 
 ## 2. Goals and Non-Goals
 
 ### 2.1 Goals
 
-- Make `orbit-protocol` independent of `orbit-core`, and make the future `termd` depend only on `orbit-protocol`, with no knowledge of tasks.
+- Make `orbit-protocol` independent of `orbit-core`, and keep the future `termd` decoupled from task data (depending only on `orbit-protocol` and the zero-Orbit-dep `orbit-vt` crate per [RFC 0008](0008-native-termd-runtime.md)).
 - Move installation, initialization, update, and uninstall code from `orbit-core` to `orbit-cli/src/setup/`. Keep settings reads and writes in `orbit-core`, because `orbit-tui` and `orbitd` also use them.
 - Keep task data and code-enforced limits in `orbit-core`. Keep shared write operations for the CLI, TUI, and future desktop client in `orbit-actions`, which only queues wake requests. Keep scheduling, wake delivery, and recovery in `orbitd`.
 - Keep transports as a folder in `orbitd`. tmux, Herdr, Rex, ACP, Pi RPC, and `native_termd` remain peer adapters behind `WakeTransport`.
@@ -117,7 +117,8 @@ crates/
     lib.rs  lanes.rs  hooks.rs  remote.rs  acp_client.rs
     effect_log.rs      re-export from orbit-core, plus pid.json handling
     transport/         adds terminal_common.rs
-  orbit-termd/         new; depends only on orbit-protocol
+  orbit-vt/            new (amended by RFC 0008); zero Orbit dependencies
+  orbit-termd/         new; depends only on orbit-protocol and orbit-vt
 ui/
   orbit-app/           desktop client, independent Cargo workspace (planned)
 ```
@@ -128,13 +129,14 @@ ui/
 |---|---|---|---|
 | `orbit-core` | Task data storage, validation, locking, settings, and code-enforced limits | Installation flow, UI, async runtime, processes, and PTYs | No other Orbit module |
 | `orbit-actions` | Write operations shared by CLI, TUI, and future desktop: `handoff`, `decide`, `claim`, `release`, `answer_card`, `toggle_mode`, `wake_role`, `bind_seat`, `unbind_seat`; deciding whether to queue a wake | UI, background loops, and directly sending wakes | `orbit-core` |
-| `orbit-protocol` | Messages between clients and `termd`, frame encoding, handshake, version checks, capabilities, and multi-client arbitration | Connections, PTYs, storage, and UI; it is not a process | No other Orbit module |
+| `orbit-protocol` | Messages between clients and `termd`, frame encoding, handshake, version checks, capabilities, pure screen heuristics, and multi-client arbitration | Connections, PTYs, storage, and UI; it is not a process | No other Orbit module |
+| `orbit-vt` (new, RFC 0008) | Pure `VtEngine` trait, owned `ScreenSnapshot` / `Cell` / `StyledSpan` / `TermModes` DTOs, and default `alacritty_terminal` backend | Tasks, sockets, PTYs, UI toolkits, and `orbit-protocol` wire framing | No other Orbit module |
 | `orbitd` | Scheduling, wakes, crash recovery, hooks, remote handshake, and transport adapters | UI, and `termd`'s PTY and screen state | `orbit-core`; planned addition of `orbit-protocol`. Its existing dependency on `orbit-actions` is development-only. |
 | `orbit-cli` | Argument parsing, command dispatch, output, installation, initialization, update, uninstall, and direct `orbit search` | Duplicating write operations | `orbit-core`, `orbit-actions`; optional `orbit-tui` and `orbitd` |
-| `orbit-tui` | Board and Live display, keyboard and mouse input, dialogs, installation wizard, selection menus, and localization | Depending on the `orbitd` crate; directly driving tmux, Herdr, Rex, or ACP to send wakes | `orbit-core`, `orbit-actions`; planned addition of `orbit-protocol` |
+| `orbit-tui` | Board and Agents (`Live`) display, keyboard and mouse input, dialogs, installation wizard, selection menus, and localization | Depending on the `orbitd` crate; directly driving tmux, Herdr, Rex, or ACP to send wakes | `orbit-core`, `orbit-actions`; planned addition of `orbit-protocol` and `orbit-vt` |
 | `orbit-index` (removed) | Disposable SQLite query cache at the `v0.3.6` baseline | Being a source of truth | Removed by Optional PR A in PR #39. `orbit search` now scans `.orbit/` directly. |
-| `orbit-termd` (new) | Terminal sessions, PTYs, and multi-client connections | Tasks, `.orbit/` task data, and wake policy | Only `orbit-protocol` |
-| `ui/orbit-app` (planned) | Desktop client combining the `termd` terminal and Orbit task layers | Depending on the `orbitd` crate or running a second scheduler | `orbit-core`, `orbit-actions`, `orbit-protocol`; independent Cargo workspace per RFC 0003 |
+| `orbit-termd` (new) | Terminal sessions, PTYs, and multi-client connections | Tasks, `.orbit/` task data, and wake policy | Only `orbit-protocol` and `orbit-vt` (amended from `orbit-protocol` only by RFC 0008) |
+| `ui/orbit-app` (planned) | Desktop client combining the `termd` terminal and Orbit task layers | Depending on the `orbitd` crate or running a second scheduler | `orbit-core`, `orbit-actions`, `orbit-protocol` (and optionally `orbit-vt`); independent Cargo workspace per RFC 0003 |
 
 ### 4.3 Compile-Time Dependencies
 
@@ -143,11 +145,12 @@ Arrows point from the user to the dependency. Solid arrows are landed dependenci
 ```mermaid
 flowchart TB
     CLI["orbit-cli (orbit binary)<br/>src/setup/: install, init, update, uninstall"]
-    TUI["orbit-tui<br/>board, Live, wizard, i18n"]
+    TUI["orbit-tui<br/>board, Agents, wizard, i18n"]
     ACT["orbit-actions<br/>shared writes; queues wakes"]
     D["orbitd<br/>scheduling, wakes, transport/"]
     CORE["orbit-core<br/>task data, locks, settings, wake journal"]
     PROTO["orbit-protocol<br/>messages and handshake"]
+    VT["orbit-vt (planned, RFC 0008)<br/>VtEngine trait & backends"]
     TERM["orbit-termd (planned)<br/>no knowledge of tasks"]
     APP["ui/orbit-app (planned)<br/>independent workspace"]
     MOB["orbit-mobile (planned)<br/>remote via orbitd RPC and termd"]
@@ -161,8 +164,10 @@ flowchart TB
     ACT --> CORE
     D --> CORE
     TUI -.->|planned| PROTO
+    TUI -.->|planned| VT
     D -.->|planned| PROTO
     TERM -.->|planned| PROTO
+    TERM -.->|planned| VT
     APP -.->|planned| ACT
     APP -.->|planned| CORE
     APP -.->|planned| PROTO
@@ -218,8 +223,8 @@ In `v0.3.6`, the default transport fallback order in `orbit-core/src/install.rs`
 
 ### 4.5 Dependency Rules and CI Checks
 
-- `orbit-core` and `orbit-protocol` do not depend on any other Orbit module (`orbit-protocol` has zero Orbit dependencies in both `[dependencies]` and `[dev-dependencies]`).
-- `orbit-termd` depends only on `orbit-protocol`, not on `orbit-core`, `orbit-actions`, or `orbitd`.
+- `orbit-core`, `orbit-protocol`, and `orbit-vt` (planned, RFC 0008) do not depend on any other Orbit module (`orbit-protocol` and `orbit-vt` have zero Orbit dependencies in both `[dependencies]` and `[dev-dependencies]`).
+- `orbit-termd` depends only on `orbit-protocol` and `orbit-vt` (amended from `orbit-protocol` only by [RFC 0008](0008-native-termd-runtime.md)), not on `orbit-core`, `orbit-actions`, or `orbitd`.
 - `orbit-tui` and `ui/orbit-app` do not depend on the `orbitd` crate.
 - `orbit-actions` depends only on `orbit-core`.
 - `orbit-cli` may depend on `orbitd`, because the daemon, ACP, watch, and bind commands need it. These dependencies are controlled by features.
@@ -299,8 +304,9 @@ Line numbers refer to `v0.3.6`. Paths without a prefix are under `crates/`. "Ret
 | `orbitd/src/transport/` `tmux.rs`, `herdr/mod.rs`, `rex/mod.rs` | Duplicated readiness and delivery checks | `transport/terminal_common.rs`; each adapter keeps only its own command calls | 5 |
 | `bundle.rs`, `install.rs`, `tmux.rs`, `v5_adapter.rs`, `wizard.rs`, `views/live.rs`, `transport/acp.rs`, `transport/osc.rs` | Hardcoded harness lists | Read `harnesses.json` through the `orbit-core` catalog | 5 |
 | `orbitd/src/transport/osc.rs` (pure OSC 7501 rev 0.4 / 7577 wire parser & record types) and `orbitd/src/transport/mod.rs` (`WatchTarget`, `WatchClientRole`, `SeatModel`) | Protocol-level telemetry parser & pure watch descriptor types needed by future `orbit-termd` and `orbit-tui` (`#25`) | `orbit-protocol` (re-exported by `orbitd` so existing paths stay unchanged; harness TUI screen heuristics stay in `orbitd`) | 5 |
-| `orbitd/src/transport/native_termd.rs` | Placeholder adapter | Implement as a client of `orbit-termd` (deferred post-`v0.3.7`) | 6 |
-| None | `termd` process | `crates/orbit-termd` (deferred post-`v0.3.7`) | 6 |
+| `orbitd/src/transport/native_termd.rs` | Placeholder adapter | Implement as a client of `orbit-termd` (deferred post-`v0.3.7`, see [RFC 0008](0008-native-termd-runtime.md)) | 6 |
+| None | VT engine abstraction (`VtEngine`, `Cell`, `StyledSpan`, `TermModes`) | `crates/orbit-vt` (added by [RFC 0008](0008-native-termd-runtime.md); zero Orbit dependencies) | 6 |
+| None | `termd` process | `crates/orbit-termd` (deferred post-`v0.3.7`, depends only on `orbit-protocol` and `orbit-vt`) | 6 |
 
 ## 7. Duplicate Logic to Merge
 
@@ -346,7 +352,7 @@ At the `v0.3.6` / `v0.3.7-rc.1` baseline, SQLite was used only inside `orbit-ind
 
 ## 9. Pull Request Sequence
 
-The Windows and first-use fixes landed on `main` at `774cb9d` (`v0.3.7-rc.1`). PR 1, Optional PR A, and PRs 2–5 then landed on `main` in [PR #39](https://github.com/orbit-harness/orbit/pull/39). PR 6 (`orbit-termd`, Wave 2 / `#20`) and Optional PR B (JSONL archiving) remain deferred to post-`v0.3.7` work. PR 2 included the low-risk fix that stopped silently swallowing oversized-inbox `read_inbox` errors.
+The Windows and first-use fixes landed on `main` at `774cb9d` (`v0.3.7-rc.1`). PR 1, Optional PR A, and PRs 2–5 then landed on `main` in [PR #39](https://github.com/orbit-harness/orbit/pull/39). PR 6 (`orbit-vt` + `orbit-termd`, Wave 2 / `#20`, detailed in [RFC 0008](0008-native-termd-runtime.md)) and Optional PR B (JSONL archiving) remain deferred to post-`v0.3.7` work. PR 2 included the low-risk fix that stopped silently swallowing oversized-inbox `read_inbox` errors.
 
 | Order | PR | Scope | Depends on | Acceptance checks | Risk |
 |---|---|---|---|---|---|
@@ -358,7 +364,7 @@ The Windows and first-use fixes landed on `main` at `774cb9d` (`v0.3.7-rc.1`). P
 | 6 | #36 | Readable output, interactive task creation and binding, help, and guide | PR 3 | As specified in #36 | Feature change, not a move-only PR. |
 | 7 | 4 | Split `orbit-tui`'s `app.rs` and `v5_adapter.rs` | PR 3; can alternate with #36 | TUI snapshots are unchanged | Medium. Most `AppState` fields are public and remain accessible in submodules. Submodules can access private items of their parent, so private methods do not need wider visibility. |
 | 8 | 5 | Merge duplicated tmux, Herdr, and Rex safety checks; read harness lists from `harnesses.json` | PR 4 | End-to-end tests for all three transports pass; wake delays and rejection reasons are unchanged | Higher. Changes logic, so it is not combined with moving code. |
-| 9 | 6 | Create `orbit-termd` and implement the `native_termd` adapter | PR 1 and a stable protocol | `termd` does not depend on task code; `orbitd` can inject wakes through the adapter | New feature, following RFC 0004. |
+| 9 | 6 | Create `orbit-vt` and `orbit-termd`, sync `scripts/check_crate_deps.py`, and implement the `native_termd` adapter | PR 1 and a stable protocol | `orbit-vt` has zero Orbit deps; `termd` depends only on `orbit-protocol` and `orbit-vt` (no task code); `orbitd` can inject wakes through the adapter | New feature, following RFC 0004 and [RFC 0008](0008-native-termd-runtime.md). |
 
 ## 10. Relationship to Earlier RFCs
 
@@ -485,7 +491,7 @@ New checks:
 1. The PR 1 dependency check passes on the workspace and fails on a forbidden dependency. Feature builds: `cargo check -p orbit-cli --no-default-features` and separate builds enabling each feature.
 2. PR 2 compares prompt files byte for byte with the previous strings and verifies identical journal records before and after consolidation, including corrupt and torn lines.
 3. PRs 3 and 4 verify that existing public Rust paths, CLI help, JSON output, and TUI snapshots are unchanged.
-4. PR 6 verifies that `cargo tree -p orbit-termd` contains no Orbit crate other than `orbit-protocol`, and that `orbitd` can deliver a wake through `native_termd`.
+4. PR 6 verifies that `cargo tree -p orbit-vt` contains no other Orbit crates, `cargo tree -p orbit-termd` contains no Orbit crates other than `orbit-protocol` and `orbit-vt` (per [RFC 0008](0008-native-termd-runtime.md)), and `orbitd` can deliver a wake through `native_termd`.
 5. Optional PR A tests search across closed tasks, slices, and archived events; compares JSON with fixtures from the previous index; loads old settings containing `enable_local_index`; and verifies the deprecation output does not alter JSON on standard output.
 6. If optional PR B is accepted, add the characterization tests before archiving. Negative cases must cover repeated `op_id` values after archiving, stable event IDs, suppression of stale wakes whose origin was archived, preservation of cold-resume limits, crashes after each archive write, reads by a concurrent reader, missing archive segments, and oversized inboxes producing a visible error. Verify that active tasks and running writers are never cleaned up and that exceeding an ACP retention limit does not delete logs without approval.
 
