@@ -879,6 +879,10 @@ impl AppState {
                     KeyCode::Esc => {
                         return Vec::new();
                     }
+                    KeyCode::Char('n') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        self.open_create_task_modal();
+                        return Vec::new();
+                    }
                     KeyCode::Char('1')
                     | KeyCode::Char('s')
                     | KeyCode::Char('S')
@@ -948,6 +952,10 @@ impl AppState {
                 };
                 match key.code {
                     KeyCode::Esc => {
+                        return Vec::new();
+                    }
+                    KeyCode::Char('n') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        self.open_create_task_modal();
                         return Vec::new();
                     }
                     KeyCode::Tab | KeyCode::Down => {

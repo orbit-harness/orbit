@@ -649,6 +649,10 @@ impl AppState {
             {
                 self.submit_live_perm_decision(false)
             }
+            KeyCode::Char('N') if self.active_mode == ViewMode::Live => {
+                self.open_create_task_modal();
+                Vec::new()
+            }
             KeyCode::Char('n') if self.active_mode == ViewMode::Live => {
                 self.open_spawn_agent_modal();
                 Vec::new()

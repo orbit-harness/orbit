@@ -451,7 +451,7 @@ impl AppState {
                     }
                     return Vec::new();
                 }
-                for (idx, (r, target)) in ui.live_nav_rows.iter().enumerate() {
+                for (r, target) in &ui.live_nav_rows {
                     if rect_contains(*r, col, row) {
                         self.term_input.exit_to_navigation();
                         self.focus = FocusPane::Main;
@@ -460,11 +460,14 @@ impl AppState {
                             .live_roles_area
                             .map(|a| sidebar_body_rect(a, ui.bordered).height as usize)
                             .unwrap_or(0);
-                        let total = self.live.build_nav_rows().len();
-                        let start = self.live.effective_nav_scroll(total, vp);
+                        let nav_rows = self.live.build_nav_rows();
+                        let start = self.live.effective_nav_scroll(nav_rows.len(), vp);
                         self.live.nav_scroll = start;
-                        self.live.nav_cursor = start + idx;
                         let target_cloned = target.clone();
+                        if let Some(pos) = nav_rows.iter().position(|nr| nr.target == target_cloned)
+                        {
+                            self.live.nav_cursor = pos;
+                        }
                         let is_seat = matches!(
                             target_cloned,
                             crate::views::live::LiveNavTarget::Seat { .. }

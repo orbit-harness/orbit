@@ -287,6 +287,11 @@ impl AppState {
                     } else {
                         actions.extend(self.sync_native_term_attachment());
                     }
+                    if let Some(created_tid) = self.pending_spawn_after_create.take() {
+                        self.selected_task = Some(created_tid.clone());
+                        self.live.selected_task_id = Some(created_tid);
+                        self.open_spawn_agent_modal();
+                    }
                 }
                 actions
             }
@@ -331,7 +336,10 @@ impl AppState {
                     }
                     self.set_toast(ToastLevel::Info, outcome.message);
                     if let Some(tid) = created_task_id {
-                        self.selected_task = Some(tid);
+                        self.selected_task = Some(tid.clone());
+                        if self.active_mode == ViewMode::Live {
+                            self.pending_spawn_after_create = Some(tid);
+                        }
                     }
                     let mut actions = vec![AppAction::FetchStatus];
                     if was_init {

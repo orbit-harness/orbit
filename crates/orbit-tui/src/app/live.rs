@@ -767,9 +767,10 @@ impl AppState {
         }
         if tasks.is_empty() {
             self.set_toast(
-                ToastLevel::Warn,
-                "No active task found — create a task first (press n in Board tab)",
+                ToastLevel::Info,
+                "No active task yet — create a task first, then spawn & bind an agent",
             );
+            self.open_create_task_modal();
             return;
         }
         let preferred_task = self

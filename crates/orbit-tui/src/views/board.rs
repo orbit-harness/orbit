@@ -105,7 +105,7 @@ fn render_board_view(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
     if let Some(seats_area) = ui.seats_strip
         && let Some(v5) = state.selected_v5_task.as_ref()
     {
-        if ui.board_goal_card.is_some() {
+        if ui.board_body_card.is_some() {
             let inner = render_surface_card(
                 state,
                 frame,
@@ -123,7 +123,7 @@ fn render_board_view(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
     if let Some(slices_area) = ui.slices_strip
         && let Some(v5) = state.selected_v5_task.as_ref()
     {
-        if ui.board_goal_card.is_some() {
+        if ui.board_body_card.is_some() {
             let total = v5.slices.len();
             let done_n = v5
                 .slices
@@ -172,53 +172,21 @@ fn render_goal_and_approvals_card(
     let theme = &state.theme;
     let sym = SymbolSet::for_ascii(state.ascii);
     let pending_cards = crate::v5_adapter::board_pending_cards(v5);
-    let (title, hint, accent) = if pending_cards.is_empty() {
-        (
-            format!("Goal · {}", v5.stage),
-            format!("next: {}", truncate_display(&v5.next, 24, state.ascii)),
-            theme.accent,
-        )
-    } else {
-        (
-            format!(
-                "{} {} ({})",
-                sym.blocked,
-                state.lang.pending_cards_title(),
-                pending_cards.len()
-            ),
-            "a answer".to_string(),
-            theme.warning,
-        )
-    };
-    let inner = render_surface_card(state, frame, area, &title, &hint, accent);
+    if pending_cards.is_empty() {
+        return;
+    }
+    let title = format!(
+        "{} {} ({})",
+        sym.blocked,
+        state.lang.pending_cards_title(),
+        pending_cards.len()
+    );
+    let inner = render_surface_card(state, frame, area, &title, "a answer", theme.warning);
     if inner.width == 0 || inner.height == 0 {
         return;
     }
     let bg = theme.surface_1;
-    let mut lines: Vec<Line<'static>> = Vec::new();
-    let goal_w = inner.width.saturating_sub(2).max(8) as usize;
-    let pending_take = pending_cards.len().min(4);
-    let max_goal_lines = (inner.height as usize).saturating_sub(pending_take).max(1);
-    let goal_raw = if v5.goal.trim().is_empty() {
-        "(no goal set)"
-    } else {
-        v5.goal.trim()
-    };
-    let goal_spans = vec![Span::styled(
-        goal_raw.to_string(),
-        Style::default().fg(theme.fg).bg(bg),
-    )];
-    let wrapped_goal = crate::views::wrap_styled_spans(&goal_spans, goal_w);
-    for (idx, chunk) in wrapped_goal.into_iter().take(max_goal_lines).enumerate() {
-        let mut row = vec![Span::styled(" ", Style::default().bg(bg))];
-        if idx + 1 == max_goal_lines && max_goal_lines == 1 && goal_raw.len() > goal_w {
-            let trimmed = truncate_display(goal_raw, goal_w, state.ascii);
-            row.push(Span::styled(trimmed, Style::default().fg(theme.fg).bg(bg)));
-        } else {
-            row.extend(chunk);
-        }
-        lines.push(Line::from(row));
-    }
+    let mut lines: Vec<Line<'static>> = Vec::with_capacity(pending_cards.len().min(4));
     for c in pending_cards.iter().take(4) {
         let prompt = truncate_display(
             &format!("{}: {}", c.title, c.prompt),

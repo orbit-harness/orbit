@@ -465,16 +465,15 @@ fn agents_sidebar_fold_unfold_and_board_card_spacing_regressions() {
         (120, 34),
     );
 
-    // 1. Board mode: vertical 1-row gaps between cards + 1-col horizontal inset inside coord card.
+    // 1. Board mode: no redundant Goal card when there are no pending approvals;
+    //    vertical 1-row gap between Team Seats & Recent Coordination + 1-col horizontal inset.
     let board_ui = compute_layout(&app, Rect::new(0, 0, 120, 34));
-    let goal_card = board_ui.board_goal_card.expect("goal card");
+    assert!(
+        board_ui.board_goal_card.is_none(),
+        "Board must omit redundant Goal card when there are no pending approvals"
+    );
     let seats_card = board_ui.seats_strip.expect("seats card");
     let body_card = board_ui.board_body_card.expect("body card");
-    assert_eq!(
-        seats_card.y,
-        goal_card.bottom() + 1,
-        "Goal and Team Seats cards must have 1-row vertical spacing"
-    );
     assert_eq!(
         body_card.y,
         seats_card.bottom() + 1,
@@ -486,10 +485,18 @@ fn agents_sidebar_fold_unfold_and_board_card_spacing_regressions() {
         "Board body must have 1-col inner horizontal padding inside card border"
     );
 
-    // 2. Agents mode: default expands ONLY alpha_task; beta_task is collapsed.
+    // 2. Agents mode: default expands ONLY alpha_task; beta_task is collapsed,
+    //    with a visual Spacer row between tasks (matching Board left rail rhythm).
     app.reduce(key(KeyCode::Char('2')));
     assert!(!app.live.collapsed_tasks.contains("alpha_task"));
     assert!(app.live.collapsed_tasks.contains("beta_task"));
+    assert!(
+        app.live
+            .build_nav_rows()
+            .iter()
+            .any(|r| matches!(r.target, LiveNavTarget::Spacer)),
+        "Agents left-bar must include Spacer rows between tasks like Board mode"
+    );
     assert_eq!(app.live.view_mode, LiveViewMode::Single);
     let initial_seat = app.live.selected_seat_key.clone();
 
@@ -570,6 +577,29 @@ fn agents_sidebar_fold_unfold_and_board_card_spacing_regressions() {
         "wheel down on Agents sidebar must move nav_cursor"
     );
     assert_eq!(app.live.nav_cursor, 1);
+
+    // 3. Agents `N` opens New Task directly, `n` -> `Ctrl-N` switches from SpawnAgent to New Task,
+    //    and `?` Help popup is cleanly sorted into numbered sections.
+    app.reduce(key(KeyCode::Char('N')));
+    assert!(matches!(app.modal, Some(ModalState::CreateTask { .. })));
+    app.reduce(key(KeyCode::Esc));
+
+    app.reduce(key(KeyCode::Char('n')));
+    assert!(matches!(app.modal, Some(ModalState::SpawnAgent { .. })));
+    let spawn_text = buf_text(&render_buf(&app, 120, 34));
+    assert!(spawn_text.contains("Ctrl-N new task"), "{spawn_text}");
+    app.reduce(ctrl_key('n'));
+    assert!(matches!(app.modal, Some(ModalState::CreateTask { .. })));
+    app.reduce(key(KeyCode::Esc));
+
+    app.reduce(key(KeyCode::Char('?')));
+    let help_text = buf_text(&render_buf(&app, 120, 34));
+    let s1 = help_text.find("1. Navigation & Shell").expect("sec 1");
+    let s2 = help_text.find("2. Board & Task").expect("sec 2");
+    let s3 = help_text.find("3. Agents").expect("sec 3");
+    let s4 = help_text.find("4. Files & Diff").expect("sec 4");
+    assert!(s1 < s2 && s2 < s3 && s3 < s4, "{help_text}");
+    app.reduce(key(KeyCode::Esc));
 }
 
 #[test]

@@ -325,44 +325,85 @@ pub fn render(state: &AppState, modal: &ModalState, frame: &mut Frame, area: Rec
             }
         }
         ModalState::Help { scroll } => {
-            let popup = centered_rect(74, 22, area);
+            let popup = centered_rect(76, 30, area);
             frame.render_widget(Clear, popup);
-            let help_text = vec![
+            let modal_bg = theme.modal_surface_style().bg.unwrap_or(theme.surface_2);
+            let sec = |title: &'static str| {
                 Line::styled(
-                    "Orbit TUI Cockpit — Keymap Reference",
+                    format!("  {title}"),
                     Style::default()
                         .fg(theme.accent)
+                        .bg(modal_bg)
+                        .add_modifier(Modifier::BOLD),
+                )
+            };
+            let cmd = |keys: &'static str, desc: &'static str| {
+                Line::from(vec![
+                    Span::styled(
+                        format!("    {keys:<18}"),
+                        Style::default()
+                            .fg(theme.fg)
+                            .bg(modal_bg)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(desc, Style::default().fg(theme.muted).bg(modal_bg)),
+                ])
+            };
+            let help_text = vec![
+                Line::styled(
+                    "  Orbit TUI Cockpit — Keymap Reference",
+                    Style::default()
+                        .fg(theme.fg)
+                        .bg(modal_bg)
                         .add_modifier(Modifier::BOLD),
                 ),
                 Line::default(),
-                Line::raw("  1 / 2 / 3 / 4    Switch Board / Live / Files / Diff mode"),
-                Line::raw("  Tab / Shift-Tab  Cycle focus pane / cycle open task tabs"),
-                Line::raw("  j / k / ↑ / ↓    Move cursor or scroll focused pane"),
-                Line::raw("  Enter / Space    Select task / fold or unfold section"),
-                Line::raw("  b                Toggle left rail visibility"),
-                Line::raw("  c / C            Toggle CLOSED tasks / CLAIMS sections"),
-                Line::raw("  s / w            Cycle task docs / toggle line wrap"),
-                Line::raw("  l                Toggle live runs/*.log tail split"),
-                Line::raw(
-                    "  T / m            Cycle theme / toggle mouse capture (Live: Single/Merged)",
+                sec("1. Navigation & Shell"),
+                cmd("1 / 2 / 3 / 4", "Switch Board / Agents / Files / Diff"),
+                cmd("Tab / Shift-Tab", "Switch pane focus / cycle open tasks"),
+                cmd("j / k / ↑ / ↓", "Move cursor or scroll focused pane"),
+                cmd("Enter / Space", "Activate item / fold or unfold section"),
+                cmd("b / [ / ctrl+] b", "Collapse or expand left sidebar"),
+                cmd("T / B / m", "Cycle theme / border style / mouse capture"),
+                cmd("/ / n / N", "In-pane search / next / prev match"),
+                cmd("Ctrl-P / ? / q", "Command palette / Help / Quit"),
+                Line::default(),
+                sec("2. Board & Task Coordination"),
+                cmd("n", "Create new task"),
+                cmd(
+                    "h / D / S / a",
+                    "Handoff / Decide / Set-State / Answer card",
                 ),
-                Line::raw("  Live: m / v / t  Single/Merged · show/hide [THOUGHT] · fold tools"),
-                Line::raw("  Live: f / End / R  Auto-scroll · bottom · Merged role filter"),
-                Line::raw("  Live: a / y / n  Inline [PERM] choose / allow once / cancel"),
-                Line::raw("  h / D / S        Floating Handoff / Decide / Set-State modal"),
-                Line::raw("  a                Answer pending Decision Card (v5)"),
-                Line::raw(
-                    "  M / W / U        Toggle manual/auto-wake · Confirm & Wake · Unbind seat",
+                cmd("M / W / U", "Auto-wake toggle / Wake role / Unbind seat"),
+                cmd("s / w / l / e", "Cycle docs / wrap / logs split / $EDITOR"),
+                cmd(
+                    "c / C / x / p / r",
+                    "Closed / Claims / Release / Pickup / Refresh",
                 ),
-                Line::raw("  x                Confirm release of selected claim"),
-                Line::raw("  p                Copy canonical pickup prompt (OSC 52)"),
-                Line::raw("  e                Open editable doc in $EDITOR (guards protected)"),
-                Line::raw("  r                Force refresh board (Live: reload stream)"),
-                Line::raw("  Ctrl-P           Command Palette"),
-                Line::raw("  f / F            Fuzzy find files / live workspace grep"),
-                Line::raw("  v / g / ]c / [c  Diff: Side-by-Side / scope / next & prev hunk"),
-                Line::raw("  V then h         Visual line-range Quote -> Handoff (Files & Diff)"),
-                Line::raw("  ? / Esc / q / Q  Help / close modal / quit cockpit"),
+                Line::default(),
+                sec("3. Agents (Native Terminal & ACP)"),
+                cmd("n / N", "Spawn & bind agent / Create new task"),
+                cmd("Enter / ctrl+] Esc", "Focus TERMINAL input / exit to NAV"),
+                cmd("← / →", "Fold or unfold sidebar tree / switch pane"),
+                cmd("i / r / u", "Seat details / restart exited / unbind seat"),
+                cmd(
+                    "m / v / t / f / R",
+                    "Single-Merged / thoughts / tools / follow / filter",
+                ),
+                cmd("a / y / n", "Inline [PERM] choose / allow once / cancel"),
+                Line::default(),
+                sec("4. Files & Diff"),
+                cmd("f / F", "Fuzzy find files / Live workspace grep"),
+                cmd(
+                    "d / r / E / C",
+                    "Files: open Diff / raw md / expand-collapse dirs",
+                ),
+                cmd("g / m / H", "Diff: cycle 6 scopes / tree↔branch / History"),
+                cmd(
+                    "v / z / ]c / [c",
+                    "Diff: side-by-side / full context / next-prev hunk",
+                ),
+                cmd("V then h", "Quote visual line range into Handoff"),
             ];
             let help_len = help_text.len();
             let p = Paragraph::new(help_text)
@@ -823,7 +864,7 @@ pub fn render(state: &AppState, modal: &ModalState, frame: &mut Frame, area: Rec
             error,
             ..
         } => {
-            let popup = centered_rect(74, 16, area);
+            let popup = centered_rect(76, 19, area);
             frame.render_widget(Clear, popup);
             let modal_bg = theme.modal_surface_style().bg.unwrap_or(theme.surface_2);
             let sep = if sym.ascii { " | " } else { " · " };
@@ -852,6 +893,7 @@ pub fn render(state: &AppState, modal: &ModalState, frame: &mut Frame, area: Rec
                 "no (add new seat)"
             };
             let mut lines = vec![
+                Line::default(),
                 Line::styled(
                     "  Spawn a native termd agent and bind it directly to the selected task.",
                     Style::default().fg(theme.muted).bg(modal_bg),
@@ -875,6 +917,7 @@ pub fn render(state: &AppState, modal: &ModalState, frame: &mut Frame, area: Rec
                     },
                 ),
             ]));
+            lines.push(Line::default());
 
             // Card-style Role chips row
             let f1 = *active_field == 1;
@@ -908,6 +951,7 @@ pub fn render(state: &AppState, modal: &ModalState, frame: &mut Frame, area: Rec
                 ));
             }
             lines.push(Line::from(role_spans));
+            lines.push(Line::default());
 
             // Slot row
             let f2 = *active_field == 2;
@@ -928,6 +972,7 @@ pub fn render(state: &AppState, modal: &ModalState, frame: &mut Frame, area: Rec
                     },
                 ),
             ]));
+            lines.push(Line::default());
 
             // Card-style Harness chips row
             let f3 = *active_field == 3;
@@ -951,6 +996,7 @@ pub fn render(state: &AppState, modal: &ModalState, frame: &mut Frame, area: Rec
                 harness_spans.push(Span::styled(" ", Style::default().bg(modal_bg)));
             }
             lines.push(Line::from(harness_spans));
+            lines.push(Line::default());
 
             // Replace row
             let f4 = *active_field == 4;
@@ -984,7 +1030,7 @@ pub fn render(state: &AppState, modal: &ModalState, frame: &mut Frame, area: Rec
             } else {
                 lines.push(Line::styled(
                     format!(
-                        "  Tab/Up/Down field{sep}{arrows} cycle (type on Slot){sep}Enter spawn{sep}Esc cancel"
+                        "  Tab/↑/↓ field{sep}{arrows} cycle{sep}Ctrl-N new task{sep}Enter spawn{sep}Esc"
                     ),
                     Style::default().fg(theme.accent).bg(modal_bg),
                 ));
@@ -1012,7 +1058,7 @@ pub fn render(state: &AppState, modal: &ModalState, frame: &mut Frame, area: Rec
             size_leader,
             osc_summary,
         } => {
-            let popup = centered_rect(70, 16, area);
+            let popup = centered_rect(72, 20, area);
             frame.render_widget(Clear, popup);
             let modal_bg = theme.modal_surface_style().bg.unwrap_or(theme.surface_2);
             let role_col = theme.role_color(role);
@@ -1026,16 +1072,19 @@ pub fn render(state: &AppState, modal: &ModalState, frame: &mut Frame, area: Rec
                 ])
             };
             let lines = vec![
+                Line::default(),
                 row("Task", task_id, theme.fg),
                 row("Seat", &format!("[{role}] {seat_id}"), role_col),
                 row("Harness", harness, theme.fg),
                 row("Transport", transport, theme.accent),
                 row("Handle", handle, theme.info),
+                Line::default(),
                 row("Liveness", liveness, theme.state_color(liveness)),
                 row("Dimensions", dimensions, theme.fg),
                 row("Generation", generation, theme.fg),
                 row("Size leader", size_leader, theme.fg),
                 row("PID", pid, theme.fg),
+                Line::default(),
                 row("CWD", cwd, theme.muted),
                 row("OSC 7501", osc_summary, theme.muted),
                 Line::default(),

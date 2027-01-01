@@ -609,7 +609,8 @@ fn compute_board_sublayout(state: &AppState, ui: &mut UiLayout) {
 
     // Card-based Board dashboard (vertical `surface_1` rounded cards on `surface_0` canvas
     // separated by clean 1-row gaps so borders never collide):
-    // 1. Goal & Pending Approvals
+    // 1. Optional Pending Approvals card (ONLY shown when pending decision cards exist;
+    //    `Goal`, `Stage`, and `Next` already live in `state.md` below so no redundant Goal card)
     // 2. Team Seats (clickable to jump straight into Agents terminal)
     // 3. Optional compact Active Slices strip + Recent Coordination & State body
     let padded = if body.width >= 20 {
@@ -623,25 +624,11 @@ fn compute_board_sublayout(state: &AppState, ui: &mut UiLayout) {
         body
     };
 
-    let goal_inner_w = padded.width.saturating_sub(4).max(12) as usize;
-    let goal_text_lines: u16 = if pending_cards_count > 0 {
-        1
+    let has_pending = pending_cards_count > 0;
+    let pending_h: u16 = if has_pending {
+        (2 + pending_cards_count.min(4) as u16).min(7)
     } else {
-        let goal_w = state
-            .selected_v5_task
-            .as_ref()
-            .map(|v5| UnicodeWidthStr::width(v5.goal.trim()))
-            .unwrap_or(0);
-        if goal_w > goal_inner_w && padded.height >= 20 {
-            2
-        } else {
-            1
-        }
-    };
-    let goal_h: u16 = if pending_cards_count > 0 {
-        (3 + pending_cards_count.min(4) as u16).min(8)
-    } else {
-        2 + goal_text_lines
+        0
     };
     let has_roster = state.selected_v5_task.as_ref().is_some_and(|v5| {
         !v5.seats.is_empty()
@@ -660,12 +647,12 @@ fn compute_board_sublayout(state: &AppState, ui: &mut UiLayout) {
 
     let visible_slices = state.visible_board_slices_count();
     let card_gap: u16 = u16::from(padded.height >= 18);
-    let fixed_gaps = card_gap * (1 + u16::from(has_roster));
+    let fixed_gaps = card_gap * (u16::from(has_pending) + u16::from(has_roster));
     let has_slices = state
         .selected_v5_task
         .as_ref()
         .is_some_and(|v5| !v5.slices.is_empty())
-        && padded.height >= goal_h + seats_h + fixed_gaps + 8;
+        && padded.height >= pending_h + seats_h + fixed_gaps + 8;
     let slices_h: u16 = if has_slices {
         2 + visible_slices.clamp(1, 3) as u16
     } else {
@@ -673,26 +660,29 @@ fn compute_board_sublayout(state: &AppState, ui: &mut UiLayout) {
     };
 
     let mut constraints: Vec<Constraint> = Vec::new();
-    let goal_slot = constraints.len();
+    let mut pending_slot = None;
     let mut seats_slot = None;
     let mut slices_slot = None;
 
-    constraints.push(Constraint::Length(goal_h));
+    if has_pending {
+        pending_slot = Some(constraints.len());
+        constraints.push(Constraint::Length(pending_h));
+    }
     if has_roster {
-        if card_gap > 0 {
+        if !constraints.is_empty() && card_gap > 0 {
             constraints.push(Constraint::Length(card_gap));
         }
         seats_slot = Some(constraints.len());
         constraints.push(Constraint::Length(seats_h));
     }
     if has_slices {
-        if card_gap > 0 {
+        if !constraints.is_empty() && card_gap > 0 {
             constraints.push(Constraint::Length(card_gap));
         }
         slices_slot = Some(constraints.len());
         constraints.push(Constraint::Length(slices_h));
     }
-    if card_gap > 0 {
+    if !constraints.is_empty() && card_gap > 0 {
         constraints.push(Constraint::Length(card_gap));
     }
     let coord_slot = constraints.len();
@@ -703,15 +693,15 @@ fn compute_board_sublayout(state: &AppState, ui: &mut UiLayout) {
         .constraints(constraints)
         .split(padded);
 
-    let goal_rect = chunks[goal_slot];
-    ui.board_goal_card = Some(goal_rect);
-    if pending_cards_count > 0 {
-        ui.cards_strip = Some(goal_rect);
-        let btn_w = 14u16.min(goal_rect.width);
+    if let Some(p_idx) = pending_slot {
+        let pending_rect = chunks[p_idx];
+        ui.board_goal_card = Some(pending_rect);
+        ui.cards_strip = Some(pending_rect);
+        let btn_w = 14u16.min(pending_rect.width);
         ui.strip_chips.push((
             Rect::new(
-                goal_rect.right().saturating_sub(btn_w),
-                goal_rect.y,
+                pending_rect.right().saturating_sub(btn_w),
+                pending_rect.y,
                 btn_w,
                 1,
             ),
@@ -856,6 +846,9 @@ fn compute_live_sublayout(state: &AppState, ui: &mut UiLayout) {
                 break;
             }
             let rect = Rect::new(inner.x, ry, inner.width, 1);
+            if matches!(nav.target, crate::views::live::LiveNavTarget::Spacer) {
+                continue;
+            }
             if let crate::views::live::LiveNavTarget::Seat { role, .. } = &nav.target {
                 ui.live_roles_rows.push((rect, role.clone()));
             }
@@ -964,15 +957,15 @@ pub fn modal_preferred_dims(modal: &ModalState) -> (u16, u16) {
         ModalState::CommandPalette { .. } => (64, 16),
         ModalState::FuzzyFiles { .. } => (72, 18),
         ModalState::LiveGrep { .. } => (80, 20),
-        ModalState::Help { .. } => (74, 22),
+        ModalState::Help { .. } => (76, 30),
         ModalState::AnswerCard(_) => (76, 18),
         ModalState::ConfirmWake { roles, .. } => (68, (roles.len() as u16 + 8).clamp(11, 22)),
         ModalState::ConfirmUnbind { .. } => (68, 12),
         ModalState::WorkspaceInit { .. } => (68, 13),
         ModalState::CreateTask { .. } => (74, 15),
         ModalState::DaemonHealthCheck { .. } => (68, 13),
-        ModalState::SpawnAgent { .. } => (74, 16),
-        ModalState::SeatDetail { .. } => (70, 16),
+        ModalState::SpawnAgent { .. } => (76, 19),
+        ModalState::SeatDetail { .. } => (72, 20),
     }
 }
 

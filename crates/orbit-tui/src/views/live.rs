@@ -190,6 +190,7 @@ impl LiveTaskGroup {
 /// Target carried by every clickable/selectable row in the left `Tasks` sidebar tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LiveNavTarget {
+    Spacer,
     Task {
         task_id: String,
     },
@@ -438,7 +439,26 @@ impl LiveState {
     /// Build the visible flattened rows for the left `Task -> Role -> Seat` tree.
     pub fn build_nav_rows(&self) -> Vec<LiveNavRow> {
         let mut rows = Vec::new();
-        for task in &self.tasks {
+        for (task_idx, task) in self.tasks.iter().enumerate() {
+            if task_idx > 0 {
+                // Visual breathing spacer between tasks (matching Board mode left rail rhythm).
+                rows.push(LiveNavRow {
+                    target: LiveNavTarget::Spacer,
+                    label: String::new(),
+                    count_badge: None,
+                    active: false,
+                    waiting_perm: false,
+                    deferred: false,
+                    is_native_termd: false,
+                    transport_tag: None,
+                    role_name: None,
+                    seat_count: 0,
+                    active_count: 0,
+                    expanded: false,
+                    indent: 0,
+                    status_hint: None,
+                });
+            }
             let t_expanded = !self.collapsed_tasks.contains(&task.task_id);
             let t_active_count = task.active_count();
             let t_seat_count: usize = task.roles.iter().map(|rg| rg.seats.len()).sum();
@@ -679,6 +699,7 @@ impl LiveState {
             return;
         };
         match row.target {
+            LiveNavTarget::Spacer => {}
             LiveNavTarget::Task { task_id } => {
                 if row.expanded {
                     self.seen_tasks.insert(task_id.clone());
@@ -726,6 +747,7 @@ impl LiveState {
 
     pub fn activate_nav_target(&mut self, target: &LiveNavTarget) {
         match target {
+            LiveNavTarget::Spacer => {}
             LiveNavTarget::Task { task_id } => {
                 self.toggle_task_fold(task_id);
             }
@@ -748,9 +770,19 @@ impl LiveState {
             self.nav_cursor = 0;
             return;
         }
-        let cur = self.nav_cursor.min(rows.len() - 1);
-        let next = (cur as isize + delta).clamp(0, rows.len() as isize - 1) as usize;
-        self.nav_cursor = next;
+        let step = if delta >= 0 { 1isize } else { -1isize };
+        let mut idx = self.nav_cursor.min(rows.len() - 1) as isize;
+        for _ in 0..rows.len() {
+            let cand = (idx + step).clamp(0, rows.len() as isize - 1);
+            if cand == idx {
+                break;
+            }
+            idx = cand;
+            if !matches!(rows[idx as usize].target, LiveNavTarget::Spacer) {
+                self.nav_cursor = idx as usize;
+                return;
+            }
+        }
     }
 
     pub fn step_role(&mut self, delta: isize) {
@@ -2361,6 +2393,10 @@ pub fn render(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
                 let cursor = state.live.nav_cursor.min(nav_rows.len().saturating_sub(1));
                 let start = state.live.effective_nav_scroll(nav_rows.len(), vp);
                 for (abs_idx, row) in nav_rows.iter().enumerate().skip(start).take(vp) {
+                    if matches!(row.target, LiveNavTarget::Spacer) {
+                        lines.push(Line::styled("", Style::default().bg(theme.surface_1)));
+                        continue;
+                    }
                     let is_cursor = focused && abs_idx == cursor;
                     let is_active_sel = is_nav_row_selected(&state.live, &row.target);
                     let highlighted = if focused { is_cursor } else { is_active_sel };
