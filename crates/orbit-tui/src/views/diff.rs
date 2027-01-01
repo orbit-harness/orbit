@@ -223,6 +223,39 @@ impl DiffState {
             Some("No changes in Unstaged / Staged / Unpushed / Branch / History".to_string());
     }
 
+    /// Search diff scopes in priority order (`Unstaged -> Staged -> Head -> Unpushed -> Branch`)
+    /// for a scope containing `rel_path`. Selects and filters to `rel_path` when found (`true`);
+    /// otherwise falls back to `load_smart` and returns `false`.
+    pub fn load_for_file(&mut self, workspace: PathBuf, rel_path: &str) -> bool {
+        self.workspace_dir = workspace.clone();
+        self.selected_file = None;
+        self.selected_commit = None;
+        for scope in [
+            DiffScope::Unstaged,
+            DiffScope::Staged,
+            DiffScope::Head,
+            DiffScope::Unpushed,
+            DiffScope::Branch,
+        ] {
+            if self.try_load_scope(&workspace, scope).is_ok()
+                && self.changed_files.iter().any(|f| f.path == rel_path)
+            {
+                self.selected_file = Some(rel_path.to_string());
+                self.apply_filter();
+                if let Some(pos) = self
+                    .panel
+                    .iter()
+                    .position(|e| e.file_path.as_deref() == Some(rel_path))
+                {
+                    self.panel_cursor = pos;
+                }
+                return true;
+            }
+        }
+        self.load_smart(workspace);
+        false
+    }
+
     fn sync_auto_layout_fields(&mut self) {
         // terminal width is synchronized by AppState; this keeps direct callers safe.
     }

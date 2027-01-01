@@ -571,3 +571,222 @@ fn agents_sidebar_fold_unfold_and_board_card_spacing_regressions() {
     );
     assert_eq!(app.live.nav_cursor, 1);
 }
+
+#[test]
+fn agents_sidebar_divider_drag_emits_deduped_termd_resize_and_respects_readonly() {
+    use ratatui::crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+
+    let mouse = |kind: MouseEventKind, col: u16, row: u16| {
+        AppEvent::Mouse(MouseEvent {
+            kind,
+            column: col,
+            row,
+            modifiers: KeyModifiers::NONE,
+        })
+    };
+
+    let repo = TempRepo::new("divider-resize");
+    create_v5_task(repo.path(), "drag_task", "05_shell");
+    bind_role(
+        repo.path(),
+        BindRoleRequest {
+            task_id: "drag_task".to_string(),
+            role: "executor".to_string(),
+            session_id: "executor/drag-1".to_string(),
+            harness: Some("pi".to_string()),
+            transport: TransportKind::NativeTermd,
+            handle: Some("termd://term_drag_1".to_string()),
+            acp_session_id: None,
+            cwd: Some(repo.path().to_string_lossy().to_string()),
+            model: None,
+            thinking: None,
+            host: None,
+            pid: Some(std::process::id()),
+            replace: false,
+            liveness_override: None,
+        },
+        2.0,
+    )
+    .unwrap();
+
+    let status = load_status_auto(repo.path()).unwrap();
+    let mut app = AppState::new(
+        repo.path().to_path_buf(),
+        status.clone(),
+        Some("drag_task".to_string()),
+        false,
+        false,
+        (120, 32),
+    );
+    app.reduce(key(KeyCode::Char('2')));
+    let (cols0, rows0) = app.native_terminal_viewport_dims().expect("dims");
+    let _ = app.reduce(AppEvent::Termd(TermdClientEvent::Attached {
+        term_id: "term_drag_1".to_string(),
+        channel_id: 1,
+        generation: 1,
+        history_end_line: 0,
+        modes: WireTermModes::default(),
+        facts: SessionFacts {
+            term_id: "term_drag_1".to_string(),
+            liveness: TermLiveness::Live,
+            ..SessionFacts::default()
+        },
+        size_control: SizeControlPayload {
+            action: SizeControlAction::Grant,
+            cols: cols0,
+            rows: rows0,
+            leader_client_id: Some("tui-1".to_string()),
+        },
+    }));
+
+    // 1. Real drag emits exactly one TermdResize on MouseUp (and none during Drag).
+    let ui = compute_layout(&app, Rect::new(0, 0, 120, 32));
+    let div_x = ui.rail_divider_x.expect("divider x");
+    assert!(
+        app.reduce(mouse(MouseEventKind::Down(MouseButton::Left), div_x, 5))
+            .is_empty()
+    );
+    assert!(app.rail_divider.dragging());
+    assert!(
+        app.reduce(mouse(MouseEventKind::Drag(MouseButton::Left), div_x + 8, 5))
+            .is_empty()
+    );
+    let up_actions = app.reduce(mouse(MouseEventKind::Up(MouseButton::Left), div_x + 8, 5));
+    let (cols1, rows1) = app
+        .native_terminal_viewport_dims()
+        .expect("dims after drag");
+    assert!(cols1 < cols0);
+    assert_eq!(
+        up_actions,
+        vec![AppAction::TermdResize {
+            term_id: "term_drag_1".to_string(),
+            cols: cols1,
+            rows: rows1,
+        }]
+    );
+
+    // 2. No-op click+release on divider emits NO resize (deduped).
+    let ui2 = compute_layout(&app, Rect::new(0, 0, 120, 32));
+    let div_x2 = ui2.rail_divider_x.expect("divider x2");
+    assert!(
+        app.reduce(mouse(MouseEventKind::Down(MouseButton::Left), div_x2, 5))
+            .is_empty()
+    );
+    let noop_actions = app.reduce(mouse(MouseEventKind::Up(MouseButton::Left), div_x2, 5));
+    assert!(
+        noop_actions.is_empty(),
+        "no-op drag must emit no TermdResize: {noop_actions:?}"
+    );
+
+    // 3. Readonly mode never emits TermdResize on divider drag release.
+    let mut ro = AppState::new(
+        repo.path().to_path_buf(),
+        status,
+        Some("drag_task".to_string()),
+        true,
+        false,
+        (120, 32),
+    );
+    ro.reduce(key(KeyCode::Char('2')));
+    let _ = ro.reduce(AppEvent::Termd(TermdClientEvent::Attached {
+        term_id: "term_drag_1".to_string(),
+        channel_id: 2,
+        generation: 1,
+        history_end_line: 0,
+        modes: WireTermModes::default(),
+        facts: SessionFacts {
+            term_id: "term_drag_1".to_string(),
+            liveness: TermLiveness::Live,
+            ..SessionFacts::default()
+        },
+        size_control: SizeControlPayload {
+            action: SizeControlAction::Grant,
+            cols: cols0,
+            rows: rows0,
+            leader_client_id: Some("tui-ro".to_string()),
+        },
+    }));
+    let ro_ui = compute_layout(&ro, Rect::new(0, 0, 120, 32));
+    let ro_div_x = ro_ui.rail_divider_x.expect("ro divider x");
+    ro.reduce(mouse(MouseEventKind::Down(MouseButton::Left), ro_div_x, 5));
+    ro.reduce(mouse(
+        MouseEventKind::Drag(MouseButton::Left),
+        ro_div_x + 6,
+        5,
+    ));
+    let ro_up = ro.reduce(mouse(
+        MouseEventKind::Up(MouseButton::Left),
+        ro_div_x + 6,
+        5,
+    ));
+    assert!(
+        ro_up.is_empty(),
+        "readonly divider drag must never emit TermdResize: {ro_up:?}"
+    );
+}
+
+#[test]
+fn files_d_jump_searches_mixed_diff_scopes_and_reports_clean_file() {
+    use orbit_tui::views::diff::DiffScope;
+    use std::process::Command;
+
+    let git = |dir: &Path, args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+            .expect("git");
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+
+    let repo = TempRepo::new("mixed-diff-jump");
+    git(repo.path(), &["init", "-q", "-b", "main"]);
+    git(repo.path(), &["config", "user.name", "youhengfei"]);
+    git(repo.path(), &["config", "user.email", "test@example.com"]);
+    fs::write(repo.path().join("a.rs"), "fn a() {}\n").unwrap();
+    fs::write(repo.path().join("b.rs"), "fn b() {}\n").unwrap();
+    fs::write(repo.path().join("c.rs"), "fn c() {}\n").unwrap();
+    git(repo.path(), &["add", "a.rs", "b.rs", "c.rs"]);
+    git(repo.path(), &["commit", "-q", "-m", "init"]);
+
+    // Mixed scopes: a.rs is unstaged, b.rs is staged-only, c.rs is completely clean.
+    fs::write(repo.path().join("a.rs"), "fn a() { let x = 1; }\n").unwrap();
+    fs::write(repo.path().join("b.rs"), "fn b() { let y = 2; }\n").unwrap();
+    git(repo.path(), &["add", "b.rs"]);
+
+    create_v5_task(repo.path(), "mixed_task", "05_shell");
+    let status = load_status_auto(repo.path()).unwrap();
+    let mut app = AppState::new(
+        repo.path().to_path_buf(),
+        status,
+        Some("mixed_task".to_string()),
+        false,
+        false,
+        (140, 36),
+    );
+
+    // Opening staged-only b.rs in Files and pressing `d` must land on DiffScope::Staged filtered to b.rs!
+    app.reduce(key(KeyCode::Char('3')));
+    app.files.open_file("b.rs", 0);
+    app.reduce(key(KeyCode::Char('d')));
+    assert_eq!(app.diff.scope, DiffScope::Staged);
+    assert_eq!(app.diff.selected_file.as_deref(), Some("b.rs"));
+
+    // Opening clean c.rs in Files and pressing `d` must report "No diff changes for c.rs"!
+    app.reduce(key(KeyCode::Char('3')));
+    app.files.open_file("c.rs", 0);
+    app.reduce(key(KeyCode::Char('d')));
+    assert!(
+        app.toast
+            .as_ref()
+            .is_some_and(|t| t.text.contains("No diff changes for c.rs")),
+        "expected no-diff toast for clean file, got {:?}",
+        app.toast
+    );
+}

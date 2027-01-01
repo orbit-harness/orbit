@@ -22,9 +22,14 @@ impl AppState {
                 Vec::new()
             }
             MouseEventKind::Up(MouseButton::Left) => {
+                let was_dragging_divider =
+                    self.rail_divider.dragging() || self.logs_divider.dragging();
                 self.rail_divider.end_drag();
                 self.logs_divider.end_drag();
                 self.dragging_scrollbar = None;
+                if was_dragging_divider {
+                    return self.emit_deduped_native_term_resize();
+                }
                 if let Some(actions) = self.try_forward_native_termd_mouse(m, &ui) {
                     return actions;
                 }

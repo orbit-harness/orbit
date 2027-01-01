@@ -405,20 +405,18 @@ impl AppState {
             }
             KeyCode::Char('d') if self.active_mode == ViewMode::Files => {
                 let target_rel = self.files.open_rel_path.clone();
-                self.enter_diff_mode();
-                if let Some(rel) = target_rel
-                    && self.diff.changed_files.iter().any(|f| f.path == rel)
-                {
-                    self.diff.selected_file = Some(rel.clone());
-                    self.diff.apply_filter();
-                    if let Some(pos) = self
-                        .diff
-                        .panel
-                        .iter()
-                        .position(|e| e.file_path.as_deref() == Some(rel.as_str()))
-                    {
-                        self.diff.panel_cursor = pos;
+                self.clear_search();
+                self.active_mode = ViewMode::Diff;
+                self.focus = FocusPane::Main;
+                self.diff.focus_sidebar = false;
+                self.diff.sync_auto_layout(self.terminal_size.0);
+                let ws = self.active_workspace_dir();
+                if let Some(rel) = target_rel {
+                    if !self.diff.load_for_file(ws, &rel) {
+                        self.set_toast(ToastLevel::Info, format!("No diff changes for {rel}"));
                     }
+                } else {
+                    self.diff.load_smart(ws);
                 }
                 Vec::new()
             }
