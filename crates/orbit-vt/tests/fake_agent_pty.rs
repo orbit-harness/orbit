@@ -22,12 +22,14 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// Child-side fake agent process (raw-termios FFI, no extra crate dependencies)
+// Child-side fake agent process (raw-termios FFI on Unix; no-op on Windows)
 // ---------------------------------------------------------------------------
 
+#[cfg(unix)]
 #[repr(C, align(8))]
 struct Termios([u8; 256]);
 
+#[cfg(unix)]
 unsafe extern "C" {
     fn tcgetattr(fd: i32, termios_p: *mut Termios) -> i32;
     fn tcsetattr(fd: i32, optional_actions: i32, termios_p: *const Termios) -> i32;
@@ -36,6 +38,7 @@ unsafe extern "C" {
 
 /// Put the PTY slave (stdin/stdout) into raw mode so escape-sequence replies are
 /// delivered byte-by-byte without echo or canonical line buffering.
+#[cfg(unix)]
 fn enable_raw_mode() {
     const STDIN_FILENO: i32 = 0;
     const TCSANOW: i32 = 0;
@@ -50,6 +53,9 @@ fn enable_raw_mode() {
         }
     }
 }
+
+#[cfg(not(unix))]
+fn enable_raw_mode() {}
 
 fn child_write(bytes: &[u8]) {
     let mut out = std::io::stdout().lock();
