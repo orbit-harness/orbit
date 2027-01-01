@@ -140,6 +140,17 @@ pub(crate) fn clear_deferred(root: &Path, seats: &[SessionRecord], task: &str, t
     }
 }
 
+fn explicit_ack(s: &Status, delivered: u64) -> bool {
+    authoritative(s) && s.last_event == "wake_ack" && s.updated_at_ms >= delivered
+}
+
+fn starts_turn(s: &Status, delivered: u64) -> bool {
+    authoritative(s)
+        && !matches!(s.last_event.as_str(), "compact" | "heartbeat" | "wake_ack")
+        && matches!(s.state, State::Working | State::Blocked)
+        && s.state_since_ms >= delivered
+}
+
 fn acknowledge(s: &mut Status) {
     if let Some(id) = s.pending_ack_ticket_id.take() {
         s.acked_ticket_id = Some(id);
@@ -167,11 +178,9 @@ pub(crate) fn delivered(ctx: &WakeContext, started: u64, event: Option<String>) 
         s.ack_wait_for_idle = authoritative(s)
             && matches!(s.state, State::Working | State::Blocked)
             && s.state_since_ms < started;
-        if !s.ack_wait_for_idle
-            && (ctx.session.transport == TransportKind::Acp
-                || (authoritative(s)
-                    && s.state_since_ms >= started
-                    && matches!(s.state, State::Working | State::Blocked)))
+        if explicit_ack(s, started)
+            || (!s.ack_wait_for_idle
+                && (ctx.session.transport == TransportKind::Acp || starts_turn(s, started)))
         {
             acknowledge(s)
         }
@@ -568,17 +577,16 @@ async fn inspect(
     if s.pending_ack_ticket_id.is_some()
         && let Some(delivered) = s.delivered_at_ms
     {
-        if acted(root, &db, seat, s.delivered_event_id.as_deref(), delivered) {
+        if explicit_ack(&s, delivered)
+            || acted(root, &db, seat, s.delivered_event_id.as_deref(), delivered)
+        {
             acknowledge(&mut next)
         } else if s.ack_wait_for_idle {
             if s.state == State::Idle {
                 next.ack_wait_for_idle = false;
                 next.delivered_at_ms = Some(s.state_since_ms.max(delivered));
             }
-        } else if authoritative(&s)
-            && matches!(s.state, State::Working | State::Blocked)
-            && s.state_since_ms >= delivered
-        {
+        } else if starts_turn(&s, delivered) {
             acknowledge(&mut next)
         } else if !s.unacked
             && now.saturating_sub(delivered) >= seconds("ORBIT_WAKE_ACK_GRACE_SECS", 20)
@@ -786,6 +794,21 @@ mod tests {
                 )
                 .unwrap();
         }
+        fn context(&mut self) -> WakeContext {
+            self.enqueue();
+            WakeContext {
+                root: self.cfg.root.clone(),
+                task_id: "demo".into(),
+                target_role: "executor".into(),
+                ticket: self.db.read_inbox("executor").unwrap().remove(0),
+                session: self.seat.clone(),
+                prompt_text: "wake".into(),
+                acp_permission_policy: Default::default(),
+                restart_limit: 0,
+                prior_cold_resumes: 0,
+                timeout_secs: 2.0,
+            }
+        }
         fn task(&self) -> TaskStateV5 {
             self.db.get_task("demo").unwrap()
         }
@@ -909,6 +932,139 @@ mod tests {
         f.hook(State::Working, "start");
         assert_eq!(f.status().acked_ticket_id.as_deref(), Some("wake_demo"));
         assert!(!f.status().unacked);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cramped_tmux_idle_still_checks_screen() {
+        use crate::transport::TmuxPaneTransport;
+        use std::os::unix::fs::PermissionsExt;
+        let mut f = Fixture::new("executor");
+        let mut ctx = f.context();
+        ctx.session.handle = Some("%42".into());
+        // Backend paths are global-only. Isolate the override from parallel tests.
+        if std::env::var_os("ORBIT_TEST_CRAMPED_TMUX").is_none() {
+            let bin = ctx.root.join("mock-tmux");
+            fs::write(
+                &bin,
+                r#"#!/bin/sh
+cd "$(dirname "$0")" || exit 1
+case "$1" in
+ display-message) echo '0|0|codex|1|/tmp|s|0|30|6' ;;
+ capture-pane) echo "$*" >> captures; cat screen ;;
+ *) exit 1 ;;
+esac
+"#,
+            )
+            .unwrap();
+            fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "watchdog::tests::cramped_tmux_idle_still_checks_screen",
+                    "--nocapture",
+                ])
+                .env("ORBIT_TEST_CRAMPED_TMUX", "1")
+                .env("ORBIT_TMUX_BIN", bin)
+                .env("ORBIT_TMUX_STABILITY_MS", "10")
+                .env("ORBIT_TMUX_MIN_WIDTH", "40")
+                .env("ORBIT_TMUX_MIN_HEIGHT", "8")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        let stub_root = std::path::PathBuf::from(std::env::var_os("ORBIT_TMUX_BIN").unwrap());
+        let root = stub_root.parent().unwrap();
+        let first = TmuxPaneTransport.check_readiness(&ctx).await;
+        assert_eq!(first.state, ReadinessState::Deferred, "{first:?}");
+        assert_eq!(first.payload.unwrap()["pane_too_small"], true);
+        assert!(!root.join("captures").exists());
+        f.hook(State::Idle, "stop");
+        for (screen, flag) in [
+            ("> ", None),
+            ("> half typed", Some("draft_non_empty")),
+            ("1. Allow once\nEnter to select", Some("modal_prompt")),
+        ] {
+            fs::write(root.join("screen"), screen).unwrap();
+            fs::write(root.join("captures"), "").unwrap();
+            let r = TmuxPaneTransport.check_readiness(&ctx).await;
+            assert!(
+                fs::read_to_string(root.join("captures"))
+                    .unwrap()
+                    .contains("capture-pane -p -e -J")
+            );
+            if let Some(key) = flag {
+                assert_eq!(r.state, ReadinessState::Deferred, "{r:?}");
+                assert_eq!(r.payload.unwrap()[key], true);
+            } else {
+                assert_eq!(r.state, ReadinessState::Ready, "{r:?}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn queued_wake_needs_explicit_ack_even_during_delivery() {
+        for phase in ["before_receipt", "after_receipt", "inspect"] {
+            let mut f = Fixture::new("executor");
+            let ctx = f.context();
+            let start = now_epoch_ms() - 10;
+            let mut s = Status::new(&f.seat, State::Working, Source::Hook, start - 5);
+            s.last_event = "wake_ack".into(); // stale relative to this send
+            upsert_seat_status(&ctx.root, s).unwrap();
+            if phase == "before_receipt" {
+                f.hook(State::Working, "wake_ack");
+            }
+            delivered(&ctx, start, None);
+            if phase != "before_receipt" {
+                f.inspect().await;
+                assert!(f.status().ack_wait_for_idle);
+                let before = f.status();
+                f.hook(State::Working, "heartbeat");
+                f.inspect().await;
+                let after = f.status();
+                assert!(after.updated_at_ms > before.updated_at_ms);
+                assert_eq!(after.state_since_ms, before.state_since_ms);
+                assert!(after.ack_wait_for_idle && after.pending_ack_ticket_id.is_some());
+                if phase == "inspect" {
+                    update_wake_status(&ctx.root, &ctx.session, now_epoch_ms(), |s, _| {
+                        s.last_event = "wake_ack".into();
+                        true
+                    })
+                    .unwrap();
+                    f.inspect().await;
+                } else {
+                    f.hook(State::Working, "wake_ack");
+                }
+            }
+            let result = f.status();
+            assert!(
+                !result.ack_wait_for_idle
+                    && !result.unacked
+                    && result.pending_ack_ticket_id.is_none(),
+                "{phase} {result:?}"
+            );
+            assert_eq!(result.acked_ticket_id.as_deref(), Some("wake_demo"));
+        }
+    }
+
+    #[tokio::test]
+    async fn timer_heartbeat_cannot_ack_even_when_working_begins_after_send() {
+        for during_send in [true, false] {
+            let mut f = Fixture::new("executor");
+            let ctx = f.context();
+            let start = now_epoch_ms();
+            if during_send {
+                f.hook(State::Working, "heartbeat");
+            }
+            delivered(&ctx, start, None);
+            f.hook(State::Working, "heartbeat");
+            f.inspect().await;
+            assert_eq!(
+                f.status().pending_ack_ticket_id.as_deref(),
+                Some("wake_demo")
+            );
+        }
     }
 
     #[tokio::test]

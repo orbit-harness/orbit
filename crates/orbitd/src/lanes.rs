@@ -864,6 +864,18 @@ async fn process_single_ticket(
         && let Ok(events) = ro.get_events(&ticket.task_id, &EventQuery::default())
         && let Some(idx) = events.iter().position(|e| e.id == origin_ev_id)
     {
+        let target_key = requested_seat.and_then(|seat| {
+            sessions
+                .iter()
+                .find(|s| s.task_id == ticket.task_id && s.session_id == seat)
+                .map(|s| s.seat_key())
+                .or_else(|| {
+                    task.seats
+                        .iter()
+                        .find(|(_, b)| b.session_id == seat)
+                        .map(|(key, _)| key.clone())
+                })
+        });
         let role_acted_after = events[idx + 1..].iter().any(|e| {
             e.kind == EventKind::Handoff
                 && match requested_seat {
@@ -871,7 +883,11 @@ async fn process_single_ticket(
                         e.actor == seat
                             || infer_seat_token(&e.actor)
                                 .map(|s| s.as_key())
-                                .is_some_and(|k| k == seat)
+                                .is_some_and(|k| {
+                                    k == seat
+                                        || (!e.actor.contains('/')
+                                            && target_key.as_deref() == Some(&k))
+                                })
                     }
                     None => infer_role_token(&e.actor).as_deref() == Some(role),
                 }

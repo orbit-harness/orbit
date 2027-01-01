@@ -344,12 +344,22 @@ pub fn upsert_seat_status(root: &Path, mut report: SeatRuntimeStatus) -> Result<
         report.ack_wait_for_idle = old.ack_wait_for_idle;
         report.deferred = old.deferred;
     }
-    if report.ack_wait_for_idle {
+    let is_wake_ack = report.source == SeatStatusSource::Hook && report.last_event == "wake_ack";
+    let is_heartbeat = report.source == SeatStatusSource::Hook && report.last_event == "heartbeat";
+    if is_wake_ack && report.updated_at_ms >= report.delivered_at_ms.unwrap_or(0) {
+        report.ack_wait_for_idle = false;
+        if let Some(ticket) = report.pending_ack_ticket_id.take() {
+            report.acked_ticket_id = Some(ticket);
+            report.unacked = false;
+        }
+    } else if report.ack_wait_for_idle {
         if report.state == SeatRuntimeState::Idle {
             report.ack_wait_for_idle = false;
             report.delivered_at_ms = Some(report.updated_at_ms);
         }
     } else if !is_compact
+        && !is_heartbeat
+        && !is_wake_ack
         && matches!(
             report.state,
             SeatRuntimeState::Working | SeatRuntimeState::Blocked

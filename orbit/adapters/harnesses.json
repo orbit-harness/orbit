@@ -8,7 +8,7 @@
       "hook_adapter": {
         "kind": "managed-extension-file",
         "path": ".pi/agent/extensions/orbit-seat-status.ts",
-        "events": ["session_start", "agent_start", "turn_start", "tool_execution_start", "agent_end", "session_compact", "session_compact_failed", "session_before_compact", "session_shutdown"]
+        "events": ["session_start", "agent_start", "message_start", "turn_start", "tool_execution_start", "agent_end", "session_compact", "session_compact_failed", "session_before_compact", "session_shutdown"]
       },
       "router_default": {
         "path": "AGENTS.md",

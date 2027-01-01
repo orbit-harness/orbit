@@ -53,7 +53,7 @@ fn normalize<'a>(args: &'a HookReport, data: &'a Value) -> Option<(SeatRuntimeSt
         "session_compact" if state == Some("working") => (Working, event),
         "session_compact" => (Idle, "compact"),
         "session_compact_failed" => (Working, "compact_failed"),
-        "turn_start" | "tool_execution_start" => (Working, event),
+        "wake_ack" | "heartbeat" | "turn_start" | "tool_execution_start" => (Working, event),
         "SessionEnd" | "session_shutdown" | "exited" => (Idle, "session_end"),
         "Stop" | "StopFailure" | "Interrupt" | "agent_end" => (Idle, "stop"),
         "PreInvocation" | "UserPromptSubmit" | "PreToolUse" | "PostToolUse" | "agent_start"
@@ -411,7 +411,7 @@ fn report(
     };
     if matches!(
         event,
-        "PreToolUse" | "PostToolUse" | "turn_start" | "tool_execution_start"
+        "PreToolUse" | "PostToolUse" | "heartbeat" | "turn_start" | "tool_execution_start"
     ) && state == SeatRuntimeState::Working
         && !runtime_updated
     {
@@ -796,6 +796,7 @@ mod tests {
             "PostToolUse",
             "turn_start",
             "tool_execution_start",
+            "heartbeat",
         ] {
             report(Some(&root), &a, &json!({"event":name}), &h).unwrap();
             assert_eq!(snapshot(), first);
@@ -816,6 +817,8 @@ mod tests {
         assert_eq!(snapshot().last_event, "compact");
         send("turn_start");
         assert_eq!(snapshot().last_event, "turn_start");
+        send("wake_ack");
+        assert_eq!(snapshot().last_event, "wake_ack");
 
         // Follow-up hook without --pid must NOT overwrite agent PID 4242 with shell PID 1000.
         a.pid = None;

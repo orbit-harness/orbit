@@ -4,6 +4,7 @@ import { spawn } from "node:child_process";
 
 const ORBIT_BIN = __ORBIT_BIN_JSON__;
 const HEARTBEAT_INTERVAL_MS = 12_000;
+const HEARTBEAT_TIMER_MS = 180_000;
 const REPORT_TIMEOUT_MS = 1500;
 const IDLE_DEBOUNCE_MS = 250;
 const RETRY_GRACE_MS = 2500;
@@ -21,7 +22,34 @@ function detectPaneHandle() {
   if (pane) return "herdr://" + (session ? session + "/" : "") + pane;
 }
 
+// Serialize writes so a slow heartbeat cannot restore Working after agent_end.
+const reportQueue: Array<Record<string, unknown>> = [];
+let reportInFlight = false;
+
 function orbitReport(payload: Record<string, unknown>): void {
+  if (reportQueue.length >= 32) {
+    if (payload.hook_event_name === "heartbeat") return;
+    const redundant = reportQueue.findIndex(p => p.hook_event_name === "heartbeat");
+    reportQueue.splice(Math.max(0, redundant), 1);
+  }
+  reportQueue.push(payload);
+  drainReportQueue();
+}
+
+function drainReportQueue(): void {
+  if (reportInFlight) return;
+  const payload = reportQueue.shift();
+  if (!payload) return;
+  reportInFlight = true;
+  let done = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const finish = () => {
+    if (done) return;
+    done = true;
+    clearTimeout(timer);
+    reportInFlight = false;
+    drainReportQueue();
+  };
   try {
     const body = { cwd: process.cwd(), ...payload };
     const handle = detectPaneHandle();
@@ -31,35 +59,32 @@ function orbitReport(payload: Record<string, unknown>): void {
         ...(handle ? ["--handle", handle] : [])],
       { stdio: ["pipe", "ignore", "ignore"], windowsHide: true },
     );
-    const timer = setTimeout(() => {
+    timer = setTimeout(() => {
       try {
         child.kill("SIGKILL");
       } catch {
         // ignore
       }
     }, REPORT_TIMEOUT_MS);
-    if (typeof (timer as any).unref === "function") (timer as any).unref();
-    child.on("error", () => {
-      try {
-        clearTimeout(timer);
-      } catch {
-        // ignore
-      }
-    });
-    child.on("close", () => {
-      try {
-        clearTimeout(timer);
-      } catch {
-        // ignore
-      }
-    });
+    timer.unref?.();
+    child.once("error", finish);
+    child.once("close", finish);
     if (child.stdin) {
       child.stdin.on("error", () => {});
       child.stdin.end(JSON.stringify(body));
     }
   } catch {
-    // Never fail the Pi session.
+    finish(); // Never fail the Pi session.
   }
+}
+
+function extractUserMessageText(message: any): string {
+  if (typeof message?.content === "string") return message.content;
+  if (!Array.isArray(message?.content)) return "";
+  return message.content
+    .filter((block: any) => block?.type === "text" && typeof block.text === "string")
+    .map((block: any) => block.text)
+    .join("");
 }
 
 function retryableErrorMessage(event: any): string | undefined {
@@ -102,7 +127,22 @@ export default function orbitSeatStatusExtension(pi: any): void {
     let pendingIdle: ReturnType<typeof setTimeout> | null = null;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
 
+    let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+    const stopHeartbeatTimer = () => {
+      if (heartbeatTimer) clearInterval(heartbeatTimer);
+      heartbeatTimer = null;
+    };
+    const startHeartbeatTimer = () => {
+      heartbeatTimer = setInterval(() => {
+        if (!agentActive) return stopHeartbeatTimer();
+        lastHeartbeatAt = Date.now();
+        orbitReport(withSession({ hook_event_name: "heartbeat" }));
+      }, HEARTBEAT_TIMER_MS);
+      heartbeatTimer.unref?.();
+    };
+
     const clearTimers = () => {
+      stopHeartbeatTimer();
       if (pendingIdle) {
         clearTimeout(pendingIdle);
         pendingIdle = null;
@@ -131,7 +171,10 @@ export default function orbitSeatStatusExtension(pi: any): void {
       clearTimers();
       // A `/reload` mid-turn replaces the extension without emitting another agent_start.
       agentActive = ctx?.isIdle?.() === false;
-      if (agentActive) lastHeartbeatAt = Date.now();
+      if (agentActive) {
+        lastHeartbeatAt = Date.now();
+        startHeartbeatTimer();
+      }
       orbitReport(
         withSession({
           hook_event_name: agentActive ? "agent_start" : "SessionStart",
@@ -144,8 +187,17 @@ export default function orbitSeatStatusExtension(pi: any): void {
       refreshSessionId(ctx);
       clearTimers();
       agentActive = true;
+      startHeartbeatTimer();
       lastHeartbeatAt = Date.now();
       orbitReport(withSession({ hook_event_name: "agent_start" }));
+    });
+
+    pi.on("message_start", async (event: any, ctx: any) => {
+      if (!shouldReportSession(ctx) || event?.message?.role !== "user") return;
+      if (!/^\s*\[Orbit (?:wake|notify)\b/.test(extractUserMessageText(event.message))) return;
+      refreshSessionId(ctx);
+      lastHeartbeatAt = Date.now();
+      orbitReport(withSession({ hook_event_name: "wake_ack" }));
     });
 
     const heartbeat = (event: string) => {
@@ -204,6 +256,7 @@ export default function orbitSeatStatusExtension(pi: any): void {
     pi.on("session_shutdown", async (event: any, ctx: any) => {
       if (!shouldReportSession(ctx)) return;
       clearTimers();
+      agentActive = false;
       // Only a clean `quit` counts as a session exit; reloads keep the seat live.
       if (event?.reason !== "quit") return;
       orbitReport(withSession({ hook_event_name: "session_shutdown" }));

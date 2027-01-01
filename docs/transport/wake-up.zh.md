@@ -277,6 +277,8 @@ Orbit 按任务和席位合并待发送的唤醒。投递时记录 `pending_ack_
 
 若投递时原回合仍在运行（`queued_turn`），`ack_wait_for_idle` 保持为真。当前回合的心跳不能确认唤醒。首次进入 `idle` 后才开始计时，新的 `working` 或 `blocked` 状态转换可确认唤醒。空闲、停止和压缩事件本身不会确认唤醒。
 
+Pi 开始处理通过 `steer` 或 `followUp` 排队的 `[Orbit wake …]` 或 `[Orbit notify …]` 用户消息时，`message_start` 立即发送 `wake_ack`，无需等待空闲。仅在回合运行期间，Pi 每 180 秒发送一次 `heartbeat` 保持状态有效。心跳不会确认唤醒。所有上报串行执行，确保结束事件排在先前的心跳之后。
+
 超过 `ORBIT_WAKE_ACK_GRACE_SECS`（默认 20 秒）后，未确认的唤醒显示 `[unacked wake]`。Orbit 不重复发送，仍空闲的负责人可进入 `stalled`。
 
 ### 8.3 崩溃检测与裸 Shell 保护
@@ -298,7 +300,7 @@ Pi 上报交互和无头主会话，过滤子代理。Codex 的 `SessionEnd` 表
 - `tmux_pane` 在输入框启发式检查之前先检查窗格尺寸：若
   `width < ORBIT_TMUX_MIN_WIDTH`（默认 `40`）或 `height < ORBIT_TMUX_MIN_HEIGHT`（默认 `8`），
   唤醒以 `pane_too_small` 原因延后（放大窗格或依赖 Agent Hook）；已确认的 `Hook: Idle`
-  不会被该检查错误覆盖。
+  仅跳过尺寸限制，仍检查未发送的草稿、确认弹窗和屏幕稳定性。
 - 软延后原因优先级固定为 **`busy > draft`**：Agent 仍在运行/流式输出时原因记为 `busy`；
   只有输入框中存在未发送的用户草稿且 Agent 空闲时才记为 `draft`。
 
