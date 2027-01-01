@@ -277,6 +277,8 @@ pub struct AlacrittyVtEngine {
     sync_deadline: Option<Instant>,
     sync_buf: Vec<u8>,
     bsu_pending: Vec<u8>,
+    in_csi_seq: bool,
+    pending_bare_esc: bool,
 }
 
 impl AlacrittyVtEngine {
@@ -291,7 +293,11 @@ impl AlacrittyVtEngine {
         let internal_scrollback_limit = if scrollback_limit == 0 {
             0
         } else {
-            scrollback_limit.max(MIN_INTERNAL_SCROLLBACK)
+            // Keep internal scrollback larger than viewport height + 2 so even a full-screen
+            // `ESC[2J` (`clear_viewport`) never saturates the `display_offset` scroll probe.
+            scrollback_limit
+                .max(size.rows.saturating_add(4))
+                .max(MIN_INTERNAL_SCROLLBACK)
         };
         let sink = SharedEventSink::new(eff_cols, eff_rows);
         let config = Config {
@@ -312,6 +318,8 @@ impl AlacrittyVtEngine {
             sync_deadline: None,
             sync_buf: Vec::new(),
             bsu_pending: Vec::new(),
+            in_csi_seq: false,
+            pending_bare_esc: false,
         }
     }
 
@@ -320,8 +328,9 @@ impl AlacrittyVtEngine {
         self.sync_deadline
     }
 
-    /// Feed non-synchronized bytes in newline-bounded chunks smaller than half the internal
-    /// scrollback window so `display_offset` never saturates while tracking evicted history lines.
+    /// Feed non-synchronized bytes while isolating alt-screen / viewport-clear / scroll-up
+    /// escape sequences (`CSI ... h|l|J|S`, `ESC c`) and chunking newline bursts smaller than
+    /// half the internal scrollback window so `history_end_line` is chunk-boundary independent.
     fn feed_unsynced_chunked(&mut self, bytes: &[u8]) {
         if bytes.is_empty() {
             return;
@@ -331,14 +340,50 @@ impl AlacrittyVtEngine {
         } else {
             usize::MAX
         };
-        if max_newlines_per_chunk == usize::MAX {
-            self.advance_slice_and_account(bytes);
-            return;
+
+        let mut idx = 0usize;
+
+        if self.pending_bare_esc {
+            self.pending_bare_esc = false;
+            match bytes[0] {
+                b'[' => {
+                    self.advance_slice_and_account(&bytes[..1]);
+                    self.in_csi_seq = true;
+                    idx = 1;
+                }
+                b'c' => {
+                    self.advance_slice_and_account(&bytes[..1]);
+                    idx = 1;
+                }
+                _ => {}
+            }
         }
 
-        let mut start = 0usize;
+        if self.in_csi_seq && idx < bytes.len() {
+            if let Some(rel_fin) = bytes[idx..]
+                .iter()
+                .position(|&b| (0x40..=0x7e).contains(&b) || b == 0x1b)
+            {
+                let fin = idx + rel_fin;
+                if bytes[fin] == 0x1b {
+                    self.advance_slice_and_account(&bytes[idx..fin]);
+                    self.in_csi_seq = false;
+                    idx = fin;
+                } else {
+                    self.advance_slice_and_account(&bytes[idx..=fin]);
+                    self.in_csi_seq = false;
+                    idx = fin + 1;
+                }
+            } else {
+                self.advance_slice_and_account(&bytes[idx..]);
+                return;
+            }
+        }
+
+        let mut start = idx;
         let mut newlines = 0usize;
-        for (idx, &b) in bytes.iter().enumerate() {
+        while idx < bytes.len() {
+            let b = bytes[idx];
             if b == b'\n' {
                 newlines += 1;
                 if newlines >= max_newlines_per_chunk {
@@ -346,7 +391,68 @@ impl AlacrittyVtEngine {
                     start = idx + 1;
                     newlines = 0;
                 }
+                idx += 1;
+                continue;
             }
+            if b == 0x1b {
+                if idx + 1 >= bytes.len() {
+                    self.advance_slice_and_account(&bytes[start..idx]);
+                    self.advance_slice_and_account(&bytes[idx..]);
+                    self.pending_bare_esc = true;
+                    return;
+                }
+                match bytes[idx + 1] {
+                    b'[' => {
+                        let scan_start = idx + 2;
+                        let mut fin_opt = None;
+                        for (off, &cb) in bytes[scan_start..].iter().enumerate() {
+                            if (0x40..=0x7e).contains(&cb) || cb == 0x1b {
+                                fin_opt = Some((scan_start + off, cb));
+                                break;
+                            }
+                        }
+                        match fin_opt {
+                            None => {
+                                // Incomplete CSI at chunk boundary: isolate prefix before ESC and
+                                // track completion on the next chunk so alt-screen transitions
+                                // cannot straddle primary lines.
+                                self.advance_slice_and_account(&bytes[start..idx]);
+                                self.advance_slice_and_account(&bytes[idx..]);
+                                self.in_csi_seq = true;
+                                return;
+                            }
+                            Some((fin, 0x1b)) => {
+                                // Aborted CSI followed by another ESC.
+                                idx = fin;
+                                continue;
+                            }
+                            Some((fin, final_b)) => {
+                                if matches!(final_b, b'h' | b'l' | b'J' | b'S') {
+                                    self.advance_slice_and_account(&bytes[start..idx]);
+                                    self.advance_slice_and_account(&bytes[idx..=fin]);
+                                    start = fin + 1;
+                                    newlines = 0;
+                                }
+                                idx = fin + 1;
+                                continue;
+                            }
+                        }
+                    }
+                    b'c' => {
+                        self.advance_slice_and_account(&bytes[start..idx]);
+                        self.advance_slice_and_account(&bytes[idx..=idx + 1]);
+                        start = idx + 2;
+                        newlines = 0;
+                        idx += 2;
+                        continue;
+                    }
+                    _ => {
+                        idx += 2;
+                        continue;
+                    }
+                }
+            }
+            idx += 1;
         }
         if start < bytes.len() {
             self.advance_slice_and_account(&bytes[start..]);
@@ -360,11 +466,23 @@ impl AlacrittyVtEngine {
             return;
         }
         let in_alt = self.term.mode().contains(TermMode::ALT_SCREEN);
-        let before_hist = self.term.grid().history_size();
-        let probe_offset = !in_alt && self.internal_scrollback_limit >= 4 && before_hist > 0;
-        if probe_offset {
-            self.term.scroll_display(Scroll::Delta(1));
+        if !in_alt && self.term.grid().display_offset() != 0 {
+            self.term.scroll_display(Scroll::Bottom);
         }
+        let before_hist = self.term.grid().history_size();
+        // Mode toggles (`CSI ... h|l`) never scroll history; skipping the `display_offset`
+        // probe prevents leaving `display_offset == 1` parked on the inactive primary grid
+        // when `ESC[?1049h` swaps into the alternate screen.
+        let is_mode_toggle =
+            slice.starts_with(b"\x1b[") && matches!(slice.last(), Some(b'h' | b'l'));
+        let probe_offset =
+            !in_alt && !is_mode_toggle && self.internal_scrollback_limit >= 4 && before_hist > 0;
+        let base_offset = if probe_offset {
+            self.term.scroll_display(Scroll::Delta(1));
+            self.term.grid().display_offset()
+        } else {
+            0
+        };
 
         self.processor.advance(&mut self.term, slice);
 
@@ -372,13 +490,15 @@ impl AlacrittyVtEngine {
         let after_hist = self.term.grid().history_size();
         if probe_offset {
             let after_offset = self.term.grid().display_offset();
-            self.term.scroll_display(Scroll::Bottom);
+            if !after_alt {
+                self.term.scroll_display(Scroll::Bottom);
+            }
             if !after_alt && after_hist >= before_hist {
                 let scrolled =
                     if after_hist > before_hist && after_hist < self.internal_scrollback_limit {
                         after_hist - before_hist
                     } else {
-                        after_offset.saturating_sub(1)
+                        after_offset.saturating_sub(base_offset)
                     };
                 self.history_end_line = self.history_end_line.saturating_add(scrolled as u64);
             }
@@ -503,6 +623,8 @@ impl VtEngine for AlacrittyVtEngine {
         self.sync_deadline = None;
         self.sync_buf.clear();
         self.bsu_pending.clear();
+        self.in_csi_seq = false;
+        self.pending_bare_esc = false;
     }
 
     fn snapshot_cells(&self, scroll_offset: usize) -> ScreenSnapshot {
@@ -945,5 +1067,52 @@ mod tests {
         let pre_page = pre.read_history_spans(0, 1);
         assert_eq!(pre_page.earliest_available_line, 37);
         assert_eq!(pre_page.rows[0].spans[0].text, "sync-27");
+    }
+
+    #[test]
+    fn alt_screen_crossing_and_clear_viewport_are_chunk_boundary_independent() {
+        // Repro: primary scroll lines + alt-screen entry in one feed_bytes call.
+        let mut vt = AlacrittyVtEngine::with_scrollback(40, 4, 100);
+        for i in 0..10 {
+            vt.feed_bytes(format!("p-{i:02}\r\n").as_bytes());
+        }
+        assert_eq!(vt.history_end_line(), 7);
+        vt.feed_bytes(b"x1\r\nx2\r\nx3\r\nx4\r\n\x1b[?1049hALT-BODY");
+        assert!(vt.modes().alt_screen);
+        assert_eq!(vt.history_end_line(), 11);
+
+        // Leaving alt screen + ED2 clear_viewport + trailing lines in one call.
+        vt.feed_bytes(b"\x1b[?1049l\x1b[2Jafter1\r\nafter2\r\n");
+        assert!(!vt.modes().alt_screen);
+        let expected_end = vt.history_end_line();
+        assert!(expected_end > 11);
+
+        // Whole-stream vs 1-byte-at-a-time streaming must yield identical history_end_line.
+        let mut stream = Vec::new();
+        for i in 0..10 {
+            stream.extend_from_slice(format!("p-{i:02}\r\n").as_bytes());
+        }
+        stream.extend_from_slice(
+            b"x1\r\nx2\r\nx3\r\nx4\r\n\x1b[?1049hALT-BODY\r\n\x1b[?1049l\x1b[2Jafter1\r\nafter2\r\n",
+        );
+
+        let mut single = AlacrittyVtEngine::with_scrollback(40, 4, 10);
+        single.feed_bytes(&stream);
+
+        let mut byte_by_byte = AlacrittyVtEngine::with_scrollback(40, 4, 10);
+        for &b in &stream {
+            byte_by_byte.feed_bytes(&[b]);
+        }
+
+        assert_eq!(single.history_end_line(), expected_end);
+        assert_eq!(byte_by_byte.history_end_line(), single.history_end_line());
+        assert_eq!(
+            byte_by_byte.plain_text_viewport(),
+            single.plain_text_viewport()
+        );
+        assert_eq!(
+            byte_by_byte.read_history_spans(0, 10),
+            single.read_history_spans(0, 10)
+        );
     }
 }
