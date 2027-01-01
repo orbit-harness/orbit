@@ -3,14 +3,14 @@
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::cell::{Cell as AlacCell, Flags};
 use alacritty_terminal::term::{Config, MIN_COLUMNS, MIN_SCREEN_LINES, Term, TermDamage, TermMode};
-use alacritty_terminal::vte::ansi::{Color as AnsiColor, NamedColor, Processor, Rgb};
+use alacritty_terminal::vte::ansi::{Color as AnsiColor, NamedColor, Processor, Rgb, Timeout};
 
 use crate::{
     Cell, CellAttrs, Color, HistoryPage, HistoryRow, ScreenSnapshot, TermModes, VtEngine,
@@ -23,6 +23,44 @@ pub const DEFAULT_SCROLLBACK_LIMIT: usize = 10_000;
 /// Minimum internal `alacritty_terminal` scrollback limit when non-zero history is enabled,
 /// ensuring safe `display_offset` delta measurement without saturation.
 const MIN_INTERNAL_SCROLLBACK: usize = 4;
+
+/// DEC 2026 begin/end synchronized update escape sequences and safety limits (matching `vte`).
+const BSU_CSI: &[u8] = b"\x1b[?2026h";
+const ESU_CSI: &[u8] = b"\x1b[?2026l";
+const SYNC_UPDATE_TIMEOUT: Duration = Duration::from_millis(150);
+const SYNC_BUFFER_SIZE: usize = 0x20_0000;
+
+/// Disables `vte`'s internal opaque sync buffer so `AlacrittyVtEngine` can flush DEC 2026
+/// bursts through the same chunked scrollback-accounting path as normal output.
+#[derive(Default)]
+struct NoopSyncTimeout;
+
+impl Timeout for NoopSyncTimeout {
+    fn set_timeout(&mut self, _duration: Duration) {}
+
+    fn clear_timeout(&mut self) {}
+
+    fn pending_timeout(&self) -> bool {
+        false
+    }
+}
+
+fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return None;
+    }
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+fn trailing_prefix_len(buf: &[u8], needle: &[u8]) -> usize {
+    let max_k = buf.len().min(needle.len().saturating_sub(1));
+    for k in (1..=max_k).rev() {
+        if buf.ends_with(&needle[..k]) {
+            return k;
+        }
+    }
+    0
+}
 
 #[derive(Debug, Clone, Copy)]
 struct TermSize {
@@ -229,13 +267,16 @@ impl EventListener for SharedEventSink {
 /// Pure-Rust `VtEngine` implementation powered by `alacritty_terminal 0.26`.
 pub struct AlacrittyVtEngine {
     term: Term<SharedEventSink>,
-    processor: Processor,
+    processor: Processor<NoopSyncTimeout>,
     sink: SharedEventSink,
     cols: u16,
     rows: u16,
     scrollback_limit: usize,
     internal_scrollback_limit: usize,
     history_end_line: u64,
+    sync_deadline: Option<Instant>,
+    sync_buf: Vec<u8>,
+    bsu_pending: Vec<u8>,
 }
 
 impl AlacrittyVtEngine {
@@ -268,12 +309,48 @@ impl AlacrittyVtEngine {
             scrollback_limit,
             internal_scrollback_limit,
             history_end_line: 0,
+            sync_deadline: None,
+            sync_buf: Vec::new(),
+            bsu_pending: Vec::new(),
         }
     }
 
     /// Expose the active DEC 2026 synchronized update deadline, if one is pending.
     pub fn sync_deadline(&self) -> Option<Instant> {
-        self.processor.sync_timeout().sync_timeout()
+        self.sync_deadline
+    }
+
+    /// Feed non-synchronized bytes in newline-bounded chunks smaller than half the internal
+    /// scrollback window so `display_offset` never saturates while tracking evicted history lines.
+    fn feed_unsynced_chunked(&mut self, bytes: &[u8]) {
+        if bytes.is_empty() {
+            return;
+        }
+        let max_newlines_per_chunk = if self.internal_scrollback_limit >= 4 {
+            (self.internal_scrollback_limit / 2).max(1)
+        } else {
+            usize::MAX
+        };
+        if max_newlines_per_chunk == usize::MAX {
+            self.advance_slice_and_account(bytes);
+            return;
+        }
+
+        let mut start = 0usize;
+        let mut newlines = 0usize;
+        for (idx, &b) in bytes.iter().enumerate() {
+            if b == b'\n' {
+                newlines += 1;
+                if newlines >= max_newlines_per_chunk {
+                    self.advance_slice_and_account(&bytes[start..=idx]);
+                    start = idx + 1;
+                    newlines = 0;
+                }
+            }
+        }
+        if start < bytes.len() {
+            self.advance_slice_and_account(&bytes[start..]);
+        }
     }
 
     /// Advance one bounded slice while accurately accounting for lines scrolled into history,
@@ -333,32 +410,60 @@ impl VtEngine for AlacrittyVtEngine {
         if bytes.is_empty() {
             return;
         }
-        // Split large newline bursts into chunks smaller than half the internal scrollback
-        // window so `display_offset` never saturates while tracking evicted history lines.
-        let max_newlines_per_chunk = if self.internal_scrollback_limit >= 4 {
-            (self.internal_scrollback_limit / 2).max(1)
-        } else {
-            usize::MAX
-        };
-        if max_newlines_per_chunk == usize::MAX {
-            self.advance_slice_and_account(bytes);
-            return;
-        }
 
-        let mut start = 0usize;
-        let mut newlines = 0usize;
-        for (idx, &b) in bytes.iter().enumerate() {
-            if b == b'\n' {
-                newlines += 1;
-                if newlines >= max_newlines_per_chunk {
-                    self.advance_slice_and_account(&bytes[start..=idx]);
-                    start = idx + 1;
-                    newlines = 0;
-                }
+        let mut owned: Vec<u8>;
+        let mut remaining: &[u8] = if self.sync_deadline.is_none() && !self.bsu_pending.is_empty() {
+            owned = std::mem::take(&mut self.bsu_pending);
+            owned.extend_from_slice(bytes);
+            &owned
+        } else {
+            bytes
+        };
+
+        // Keep an owned buffer alive whenever an ESU flush splits remaining trailing bytes.
+        let mut trailing_owned: Vec<u8>;
+
+        loop {
+            if remaining.is_empty() {
+                break;
             }
-        }
-        if start < bytes.len() {
-            self.advance_slice_and_account(&bytes[start..]);
+            if self.sync_deadline.is_none() {
+                if let Some(pos) = find_subslice(remaining, BSU_CSI) {
+                    self.feed_unsynced_chunked(&remaining[..pos]);
+                    self.sync_deadline = Some(Instant::now() + SYNC_UPDATE_TIMEOUT);
+                    remaining = &remaining[pos + BSU_CSI.len()..];
+                    continue;
+                }
+                let prefix_len = trailing_prefix_len(remaining, BSU_CSI);
+                let split = remaining.len() - prefix_len;
+                self.feed_unsynced_chunked(&remaining[..split]);
+                if prefix_len > 0 {
+                    self.bsu_pending.extend_from_slice(&remaining[split..]);
+                }
+                break;
+            } else {
+                if self.sync_buf.len().saturating_add(remaining.len()) >= SYNC_BUFFER_SIZE {
+                    self.stop_sync();
+                    continue;
+                }
+                let prev_len = self.sync_buf.len();
+                self.sync_buf.extend_from_slice(remaining);
+                let scan_from = prev_len.saturating_sub(BSU_CSI.len().saturating_sub(1));
+                let window = &self.sync_buf[scan_from..];
+                if let Some(rel_esu) = find_subslice(window, ESU_CSI) {
+                    let esu_pos = scan_from + rel_esu;
+                    let buf = std::mem::take(&mut self.sync_buf);
+                    self.sync_deadline = None;
+                    self.feed_unsynced_chunked(&buf[..esu_pos]);
+                    trailing_owned = buf[esu_pos + ESU_CSI.len()..].to_vec();
+                    remaining = &trailing_owned;
+                    continue;
+                }
+                if find_subslice(window, BSU_CSI).is_some() {
+                    self.sync_deadline = Some(Instant::now() + SYNC_UPDATE_TIMEOUT);
+                }
+                break;
+            }
         }
     }
 
@@ -395,6 +500,9 @@ impl VtEngine for AlacrittyVtEngine {
         self.term = Term::new(config, &size, self.sink.clone());
         self.processor = Processor::new();
         self.history_end_line = 0;
+        self.sync_deadline = None;
+        self.sync_buf.clear();
+        self.bsu_pending.clear();
     }
 
     fn snapshot_cells(&self, scroll_offset: usize) -> ScreenSnapshot {
@@ -556,7 +664,7 @@ impl VtEngine for AlacrittyVtEngine {
             mouse_motion: m.contains(TermMode::MOUSE_MOTION),
             sgr_mouse: m.contains(TermMode::SGR_MOUSE),
             kitty_keyboard_flags: kitty_flags,
-            synchronized_output: self.processor.sync_timeout().sync_timeout().is_some(),
+            synchronized_output: self.sync_deadline.is_some(),
             show_cursor: m.contains(TermMode::SHOW_CURSOR),
         }
     }
@@ -619,34 +727,12 @@ impl VtEngine for AlacrittyVtEngine {
     }
 
     fn stop_sync(&mut self) {
-        let in_alt = self.term.mode().contains(TermMode::ALT_SCREEN);
-        let before_hist = self.term.grid().history_size();
-        let probe_offset = !in_alt && self.internal_scrollback_limit >= 4 && before_hist > 0;
-        if probe_offset {
-            self.term.scroll_display(Scroll::Delta(1));
+        if self.sync_deadline.is_none() && self.sync_buf.is_empty() {
+            return;
         }
-
-        self.processor.stop_sync(&mut self.term);
-
-        let after_alt = self.term.mode().contains(TermMode::ALT_SCREEN);
-        let after_hist = self.term.grid().history_size();
-        if probe_offset {
-            let after_offset = self.term.grid().display_offset();
-            self.term.scroll_display(Scroll::Bottom);
-            if !after_alt && after_hist >= before_hist {
-                let scrolled =
-                    if after_hist > before_hist && after_hist < self.internal_scrollback_limit {
-                        after_hist - before_hist
-                    } else {
-                        after_offset.saturating_sub(1)
-                    };
-                self.history_end_line = self.history_end_line.saturating_add(scrolled as u64);
-            }
-        } else if !in_alt && !after_alt && after_hist > before_hist {
-            self.history_end_line = self
-                .history_end_line
-                .saturating_add((after_hist - before_hist) as u64);
-        }
+        self.sync_deadline = None;
+        let buf = std::mem::take(&mut self.sync_buf);
+        self.feed_unsynced_chunked(&buf);
     }
 }
 
@@ -820,5 +906,44 @@ mod tests {
         vt.stop_sync();
         assert!(!vt.modes().synchronized_output);
         assert_eq!(vt.plain_text_viewport()[0], "buffered_frame");
+    }
+
+    #[test]
+    fn dec_2026_sync_burst_scrollback_accounting_with_eviction_and_split_markers() {
+        // 40-line sync burst flushed via stop_sync() with scrollback_limit = 10.
+        let mut vt = AlacrittyVtEngine::with_scrollback(40, 4, 10);
+        vt.feed_bytes(b"\x1b[?20");
+        vt.feed_bytes(b"26h");
+        assert!(vt.modes().synchronized_output);
+        let mut burst = String::new();
+        for i in 0..40 {
+            let _ = write!(burst, "sync-{i:02}\r\n");
+        }
+        vt.feed_bytes(burst.as_bytes());
+        vt.stop_sync();
+        assert!(!vt.modes().synchronized_output);
+        assert_eq!(vt.history_end_line(), 37);
+        assert_eq!(vt.scrollback_len(), 10);
+        let page = vt.read_history_spans(0, 3);
+        assert!(page.truncated);
+        assert_eq!(page.earliest_available_line, 27);
+        assert_eq!(page.rows[0].spans[0].text, "sync-27");
+
+        // Natural ESU split across feed_bytes() boundaries with pre-existing history.
+        let mut pre = AlacrittyVtEngine::with_scrollback(40, 4, 10);
+        for i in 0..10 {
+            pre.feed_bytes(format!("pre-{i:02}\r\n").as_bytes());
+        }
+        assert_eq!(pre.history_end_line(), 7);
+        pre.feed_bytes(b"\x1b[?2026h");
+        pre.feed_bytes(burst.as_bytes());
+        pre.feed_bytes(b"\x1b[?20");
+        pre.feed_bytes(b"26l");
+        assert!(!pre.modes().synchronized_output);
+        assert_eq!(pre.history_end_line(), 47);
+        assert_eq!(pre.scrollback_len(), 10);
+        let pre_page = pre.read_history_spans(0, 1);
+        assert_eq!(pre_page.earliest_available_line, 37);
+        assert_eq!(pre_page.rows[0].spans[0].text, "sync-27");
     }
 }
