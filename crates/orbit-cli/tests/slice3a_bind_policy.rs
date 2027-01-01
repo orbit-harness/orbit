@@ -1166,3 +1166,131 @@ fn scenario_06_versioned_wire_handshake_negotiation_and_fail_closed() {
         Some(true)
     );
 }
+
+#[test]
+fn seats_text_prints_handle_and_current_filters_by_exact_pane_handle() {
+    let area = TempArea::new("orbit-seats-current");
+    let root = area.root();
+    success_json(&orbit_root(&area, &["init"]));
+    success_json(&orbit_root(
+        &area,
+        &[
+            "init-task",
+            "--task",
+            "pane_task",
+            "--goal",
+            "verify handle output and --current filtering",
+            "--by",
+            "planner/91ec",
+            "--mode",
+            "cowork",
+        ],
+    ));
+
+    let planner_handle = "rex://block:01a2cf61-71ac-7b4e-b456-e29be69391ec";
+    let executor_handle = "rex://block:01a2cf61-77c4-7883-99fa-597786898bde";
+    let pid = std::process::id().to_string();
+
+    success_json(&orbit_root(
+        &area,
+        &[
+            "bind",
+            "--task",
+            "pane_task",
+            "--role",
+            "planner",
+            "--session",
+            "planner/01a2cf61",
+            "--transport",
+            "rex_block",
+            "--handle",
+            planner_handle,
+            "--pid",
+            &pid,
+        ],
+    ));
+    success_json(&orbit_root(
+        &area,
+        &[
+            "bind",
+            "--task",
+            "pane_task",
+            "--role",
+            "executor",
+            "--session",
+            "executor/8bde",
+            "--transport",
+            "rex_block",
+            "--handle",
+            executor_handle,
+            "--pid",
+            &pid,
+        ],
+    ));
+
+    // `orbit seats --format text` must expose full handle= so agents never guess from session_id.
+    let all_text = orbit_root(&area, &["seats", "--format", "text"]);
+    assert!(
+        all_text.status.success(),
+        "seats text failed: {}",
+        String::from_utf8_lossy(&all_text.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&all_text.stdout);
+    assert!(
+        stdout.contains(&format!("handle={planner_handle}")),
+        "expected planner handle in text output, got:\n{stdout}"
+    );
+    assert!(
+        stdout.contains(&format!("handle={executor_handle}")),
+        "expected executor handle in text output, got:\n{stdout}"
+    );
+
+    // `orbit seats --current` from the executor pane must match ONLY executor (even though planner
+    // shares the same UUIDv7 timestamp prefix `01a2cf61` in both session_id and handle).
+    let run_seats = |args: &[&str], envs: &[(&str, &str)]| {
+        let mut cmd = Command::new(orbit_bin());
+        cmd.arg("--root").arg(root).args(args);
+        cmd.env("ORBIT_TRUST_FILE", &area.trust_file);
+        cmd.env("ORBIT_CACHE_DIR", &area.cache);
+        cmd.env("ORBIT_COORD_SCRIPT", area.base.join("missing-coord.py"));
+        cmd.env("PYTHONDONTWRITEBYTECODE", "1");
+        cmd.env_remove("ORBIT_TARGET_ROOT");
+        cmd.env_remove("ORBIT_REPO_DIR");
+        cmd.env_remove("REX_BLOCK");
+        cmd.env_remove("HERDR_PANE_ID");
+        cmd.env_remove("HERDR_SESSION");
+        cmd.env_remove("TMUX_PANE");
+        for (k, v) in envs {
+            cmd.env(k, v);
+        }
+        cmd.output().expect("run orbit seats")
+    };
+
+    let current_exec = run_seats(
+        &["seats", "--current", "--format", "json"],
+        &[("REX_BLOCK", "block:01a2cf61-77c4-7883-99fa-597786898bde")],
+    );
+    assert!(current_exec.status.success());
+    let rows: Value = serde_json::from_slice(&current_exec.stdout).expect("parse json");
+    let arr = rows.as_array().expect("json array");
+    assert_eq!(arr.len(), 1, "must match only executor pane, got: {rows}");
+    assert_eq!(arr[0]["role"], "executor");
+    assert_eq!(arr[0]["handle"], executor_handle);
+
+    // Unbound sibling pane with the same UUIDv7 timestamp prefix must return empty / no-match.
+    let unbound_sibling = run_seats(
+        &["seats", "--current", "--format", "text"],
+        &[("REX_BLOCK", "block:01a2cf61-9999-7000-8888-111122223333")],
+    );
+    assert!(unbound_sibling.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&unbound_sibling.stdout).trim(),
+        "(no bound seat for current pane)"
+    );
+
+    // No multiplexer env at all -> empty JSON array.
+    let no_env = run_seats(&["seats", "--current", "--format", "json"], &[]);
+    assert!(no_env.status.success());
+    let empty_rows: Value = serde_json::from_slice(&no_env.stdout).expect("parse json");
+    assert_eq!(empty_rows, serde_json::json!([]));
+}

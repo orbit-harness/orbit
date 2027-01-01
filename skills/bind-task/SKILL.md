@@ -10,8 +10,8 @@ Run only when invoked. Bare `/bind-task` is **recommended**. Batch choices into 
 
 ## Pre-flight (1 turn)
 
-1. Run **one** command: `orbit status --format text && orbit seats --format text && orbit role list --format text && echo "HERDR=${HERDR_PANE_ID:-} REX=${REX_BLOCK:-} TMUX=${TMUX_PANE:-}"` (fallback: `coord.py status --format text`), reading `~/.config/orbit/settings.json` in parallel.
-2. **Check current session binding first:** Match **only** by `$HERDR_PANE_ID`, `$REX_BLOCK`, `$TMUX_PANE`, or Session ID (no PID trees). If **already bound** (`<old_task>/<old_seat>`), ask `Unbind & rebind (Recommended)` / `Retire` / `Keep` (or `/bind-task retire|unbind`); retire via `orbit seat retire --task <old_task> --seat <old_seat>` (confirm `--next`/`--release-claims` if guarded) and stop.
+1. Run **one** command: `orbit status --format text && orbit seats --current --format text && orbit seats --format text && orbit role list --format text` (fallback: `coord.py status --format text`), reading `~/.config/orbit/settings.json` in parallel.
+2. **Check current session binding first:** Use `orbit seats --current` (`$HERDR_PANE_ID`/`$REX_BLOCK`/`$TMUX_PANE` exact `handle=`; no prefix/PID match). If **already bound** (`<old_task>/<old_seat>`), ask `Unbind & rebind (Recommended)` / `Retire` / `Keep` (or `/bind-task retire|unbind`); retire via `orbit seat retire --task <old_task> --seat <old_seat>` (confirm `--next`/`--release-claims` if guarded) and stop.
 
 ## Guided flow (skip answered steps)
 
@@ -26,7 +26,7 @@ Batch unanswered choices (one picker call / one numbered message):
 ## Execute & load
 
 1. If rebinding, run `orbit unbind --task <old_task> --role <old_role> [--slot <old_slot>] --session <old_session>` first.
-2. Auto-detect harness/`cwd` (honor task `Workspace:`) and auto-generate `--session` (never ask user); never probe `--help`/multiplexer CLI:
+2. Auto-detect harness/`cwd` (`Workspace:`) and `--session <seat>/<short_id>` from UUID suffix (not UUIDv7 prefix; never ask/probe `--help`/multiplexer CLI):
    ```bash
    orbit bind --task <task_id> --role <role> [--slot <name>] --session <seat>/<short_id> --harness <harness> --transport acp --latest [--replace]
    ```
