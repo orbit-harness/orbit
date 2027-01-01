@@ -529,7 +529,26 @@ impl AppState {
         roles
     }
 
-    /// Open the Agent-Only `[n] Spawn & Bind Agent` modal (`Task -> Role -> Harness`).
+    /// Check whether the default seat for `(task_id, role)` is already occupied and suggest
+    /// the next free multi-seat slot (`"2"`, `"3"`, ...) when occupied (empty when unbound).
+    pub fn suggest_spawn_slot(&self, task_id: &str, role: &str) -> (bool, String) {
+        let sessions = load_task_sessions(&self.root, task_id);
+        let occupied_keys: HashSet<String> = sessions.iter().map(SessionRecord::seat_key).collect();
+        let default_occupied = occupied_keys.contains(role);
+        if !default_occupied || role == "solo" {
+            return (default_occupied, String::new());
+        }
+        for idx in 2..=99 {
+            let candidate = idx.to_string();
+            let seat_key = format!("{role}:{candidate}");
+            if !occupied_keys.contains(&seat_key) {
+                return (true, candidate);
+            }
+        }
+        (true, "next".to_string())
+    }
+
+    /// Open the Agent-Only `[n] Spawn & Bind Agent` modal (`Task -> Role -> Slot -> Harness -> Replace`).
     pub fn open_spawn_agent_modal(&mut self) {
         if self.readonly {
             self.set_toast(
@@ -580,6 +599,10 @@ impl AppState {
             .or_else(|| roles.iter().position(|r| !bound_roles.contains(r)))
             .or_else(|| roles.iter().position(|r| r == "executor"))
             .unwrap_or(0);
+        let (role_occupied, slot) = roles
+            .get(role_idx)
+            .map(|r| self.suggest_spawn_slot(&chosen_task, r))
+            .unwrap_or((false, String::new()));
 
         let mut harnesses = orbit_core::v5::acp_catalog::interactive_harness_ids();
         if harnesses.is_empty() {
@@ -596,6 +619,9 @@ impl AppState {
             task_idx,
             roles,
             role_idx,
+            slot,
+            slot_edited: false,
+            role_occupied,
             harnesses,
             harness_idx: 0,
             replace: false,

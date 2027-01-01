@@ -387,11 +387,13 @@ pub(crate) fn dispatch(cli: &Cli, action: TermdCommands) -> Result<i32, OrbitErr
                                 let task = s
                                     .labels
                                     .get("orbit_task_id")
+                                    .or_else(|| s.labels.get("task_id"))
                                     .map(String::as_str)
                                     .unwrap_or("-");
                                 let seat = s
                                     .labels
                                     .get("orbit_seat_key")
+                                    .or_else(|| s.labels.get("role"))
                                     .map(String::as_str)
                                     .unwrap_or("-");
                                 println!(

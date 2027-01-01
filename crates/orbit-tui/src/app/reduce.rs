@@ -241,6 +241,7 @@ impl AppState {
                         self.focus = FocusPane::Main;
                         self.live.focus = LiveFocus::Transcript;
                         let target_handle = format!("termd://{term_id}");
+                        let base_role = role.split(':').next().unwrap_or(&role);
                         let seat_key =
                             self.live
                                 .tasks
@@ -252,14 +253,19 @@ impl AppState {
                                         .flat_map(|rg| rg.seats.iter())
                                         .find(|s| {
                                             s.handle.as_deref() == Some(target_handle.as_str())
-                                                || s.role == role
+                                        })
+                                        .or_else(|| {
+                                            t.roles
+                                                .iter()
+                                                .flat_map(|rg| rg.seats.iter())
+                                                .find(|s| s.role == base_role)
                                         })
                                         .map(crate::views::live::LiveRoleEntry::seat_key)
                                 });
                         if let Some(sk) = seat_key {
-                            self.live.select_seat(&tid, &role, &sk);
+                            self.live.select_seat(&tid, base_role, &sk);
                         } else {
-                            self.live.select_role(&role);
+                            self.live.select_role(base_role);
                         }
                         self.sync_live_viewport_scroll();
                         actions.extend(self.sync_native_term_attachment());
@@ -304,8 +310,17 @@ impl AppState {
                         .label
                         .strip_prefix("create_task:")
                         .map(str::to_string);
-                    if let Some(rest) = outcome.label.strip_prefix("spawn_agent:") {
-                        let mut parts = rest.splitn(3, ':');
+                    if let Some(rest) = outcome
+                        .label
+                        .strip_prefix("spawn_agent|")
+                        .or_else(|| outcome.label.strip_prefix("spawn_agent:"))
+                    {
+                        let sep = if outcome.label.starts_with("spawn_agent|") {
+                            '|'
+                        } else {
+                            ':'
+                        };
+                        let mut parts = rest.splitn(3, sep);
                         if let (Some(t), Some(r), Some(tid)) =
                             (parts.next(), parts.next(), parts.next())
                         {

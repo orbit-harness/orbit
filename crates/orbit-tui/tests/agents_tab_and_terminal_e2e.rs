@@ -781,13 +781,14 @@ fn agents_tab_mouse_matrix_spawn_modal_and_inline_readonly_guards() {
         assert_eq!(*active_field, 0);
         assert!(!replace);
     }
-    // Cycle task -> role -> harness -> replace, then Enter emits SpawnNativeAgent.
+    // Cycle task -> role -> slot (skip) -> harness -> replace, then Enter emits SpawnNativeAgent.
     press(&mut app, KeyCode::Right);
     press(&mut app, KeyCode::Tab);
     press(&mut app, KeyCode::Right);
-    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Tab); // Slot field (2)
+    press(&mut app, KeyCode::Tab); // Harness field (3)
     press(&mut app, KeyCode::Right);
-    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Tab); // Replace field (4)
     press(&mut app, KeyCode::Right);
     let expected = match app.modal.as_ref().unwrap() {
         ModalState::SpawnAgent {
@@ -801,7 +802,7 @@ fn agents_tab_mouse_matrix_spawn_modal_and_inline_readonly_guards() {
             active_field,
             ..
         } => {
-            assert_eq!(*active_field, 3);
+            assert_eq!(*active_field, 4);
             assert!(*replace, "replace toggle should flip on Right");
             (
                 tasks[*task_idx].clone(),
@@ -1622,4 +1623,125 @@ fn contextual_termd_status_chip_visibility_click_and_palette_actions() {
     }));
     let items_off = app.palette_items("termd");
     assert!(items_off.iter().any(|i| i.id == "act:termd_start"));
+}
+
+#[test]
+fn spawn_second_executor_auto_suggests_slot_and_selects_new_termd_seat() {
+    let repo = TempRepo::new("spawn-second-executor");
+    create_task(repo.path(), "task_multi");
+
+    // Existing default `executor` is already bound via rex_block.
+    bind_role_with_generation(
+        repo.path(),
+        BindRoleRequest {
+            task_id: "task_multi".to_string(),
+            role: "executor".to_string(),
+            session_id: "executor/rex1".to_string(),
+            harness: Some("pi".to_string()),
+            transport: TransportKind::RexBlock,
+            handle: Some("rex://block:existing".to_string()),
+            acp_session_id: None,
+            cwd: Some(repo.path().display().to_string()),
+            model: None,
+            thinking: None,
+            host: None,
+            pid: Some(std::process::id()),
+            replace: true,
+            liveness_override: None,
+        },
+        None,
+        5.0,
+    )
+    .unwrap();
+
+    let mut app = app_state(repo.path(), "task_multi", false, false, (120, 36));
+    press(&mut app, KeyCode::Char('2'));
+    press(&mut app, KeyCode::Char('n'));
+
+    // Cycle Role until `executor` is selected -> occupied default seat auto-suggests Slot "2"!
+    press(&mut app, KeyCode::Tab); // focus Role (field 1)
+    for _ in 0..8 {
+        if let Some(ModalState::SpawnAgent {
+            roles, role_idx, ..
+        }) = app.modal.as_ref()
+            && roles.get(*role_idx).map(String::as_str) == Some("executor")
+        {
+            break;
+        }
+        press(&mut app, KeyCode::Right);
+    }
+    match app.modal.as_ref().unwrap() {
+        ModalState::SpawnAgent {
+            roles,
+            role_idx,
+            slot,
+            role_occupied,
+            replace,
+            ..
+        } => {
+            assert_eq!(roles[*role_idx], "executor");
+            assert!(*role_occupied);
+            assert!(!*replace);
+            assert_eq!(slot, "2", "occupied executor must auto-suggest free slot 2");
+        }
+        other => panic!("expected SpawnAgent modal, got {other:?}"),
+    }
+
+    // Enter emits SpawnNativeAgent for `executor:2` and keeps modal open until MutationDone settles.
+    let actions = press(&mut app, KeyCode::Enter);
+    assert!(matches!(
+        actions.as_slice(),
+        [AppAction::SpawnNativeAgent(act)]
+            if act.task_id == "task_multi" && act.role == "executor:2" && !act.replace
+    ));
+    assert!(
+        matches!(app.modal, Some(ModalState::SpawnAgent { .. })),
+        "modal stays open so bind/spawn errors surface inline"
+    );
+
+    // Simulate successful bind of `executor:2` on `termd://term_exec2` and MutationDone + RefreshDone.
+    bind_role_with_generation(
+        repo.path(),
+        BindRoleRequest {
+            task_id: "task_multi".to_string(),
+            role: "executor:2".to_string(),
+            session_id: "executor:2/abc123".to_string(),
+            harness: Some("pi".to_string()),
+            transport: TransportKind::NativeTermd,
+            handle: Some("termd://term_exec2".to_string()),
+            acp_session_id: None,
+            cwd: Some(repo.path().display().to_string()),
+            model: None,
+            thinking: None,
+            host: None,
+            pid: Some(std::process::id()),
+            replace: false,
+            liveness_override: None,
+        },
+        Some(1),
+        5.0,
+    )
+    .unwrap();
+
+    let mut_actions = app.reduce(AppEvent::MutationDone(orbit_tui::app::MutationOutcome {
+        ok: true,
+        exit_code: 0,
+        label: "spawn_agent|task_multi|executor:2|term_exec2".to_string(),
+        message: "Spawned executor:2 (pi) on termd://term_exec2".to_string(),
+    }));
+    assert!(app.modal.is_none());
+    assert!(mut_actions.contains(&AppAction::FetchStatus));
+
+    let fresh = read_global_status(repo.path(), true, false).unwrap();
+    let ref_actions = app.reduce(AppEvent::RefreshDone(Ok(fresh)));
+    // Must select the NEW `termd://term_exec2` seat (NOT the existing rex_block `executor/rex1`!).
+    assert_eq!(
+        app.selected_native_term_id().as_deref(),
+        Some("term_exec2"),
+        "must focus newly spawned executor:2 native seat rather than existing rex executor"
+    );
+    assert!(ref_actions.iter().any(|a| matches!(
+        a,
+        AppAction::TermdAttach { term_id, .. } if term_id == "term_exec2"
+    )));
 }

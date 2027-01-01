@@ -818,19 +818,37 @@ pub fn render(state: &AppState, modal: &ModalState, frame: &mut Frame, area: Rec
             task_idx,
             roles,
             role_idx,
+            slot,
+            role_occupied,
             harnesses,
             harness_idx,
             replace,
             active_field,
             error,
+            ..
         } => {
-            let popup = centered_rect(70, 14, area);
+            let popup = centered_rect(74, 16, area);
             frame.render_widget(Clear, popup);
             let modal_bg = theme.modal_surface_style().bg.unwrap_or(theme.surface_bg);
             let sep = if sym.ascii { " | " } else { " · " };
             let arrows = if sym.ascii { "< / >" } else { "← / →" };
             let task_val = tasks.get(*task_idx).map(String::as_str).unwrap_or("(none)");
             let role_val = roles.get(*role_idx).map(String::as_str).unwrap_or("(none)");
+            let seat_preview = if slot.is_empty() {
+                role_val.to_string()
+            } else {
+                format!("{role_val}:{slot}")
+            };
+            let role_display = if *role_occupied && !*replace {
+                format!("{role_val} (occupied)")
+            } else {
+                role_val.to_string()
+            };
+            let slot_display = if slot.is_empty() {
+                "(default)".to_string()
+            } else {
+                slot.clone()
+            };
             let harness_val = harnesses
                 .get(*harness_idx)
                 .map(String::as_str)
@@ -838,13 +856,14 @@ pub fn render(state: &AppState, modal: &ModalState, frame: &mut Frame, area: Rec
             let replace_val = if *replace {
                 "yes (replace existing seat)"
             } else {
-                "no (fail if occupied)"
+                "no (add new seat)"
             };
-            let fields = [
-                ("Task", task_val),
-                ("Role", role_val),
-                ("Harness", harness_val),
-                ("Replace", replace_val),
+            let fields: [(&str, String); 5] = [
+                ("Task", task_val.to_string()),
+                ("Role", role_display),
+                ("Slot", format!("{slot_display} -> {seat_preview}")),
+                ("Harness", harness_val.to_string()),
+                ("Replace", replace_val.to_string()),
             ];
             let mut lines = vec![
                 Line::styled(
@@ -882,7 +901,7 @@ pub fn render(state: &AppState, modal: &ModalState, frame: &mut Frame, area: Rec
             } else {
                 lines.push(Line::styled(
                     format!(
-                        "  Tab/Up/Down field{sep}{arrows} cycle{sep}Enter spawn{sep}Esc cancel"
+                        "  Tab/Up/Down field{sep}{arrows} cycle (type on Slot){sep}Enter spawn{sep}Esc cancel"
                     ),
                     Style::default().fg(theme.accent).bg(modal_bg),
                 ));

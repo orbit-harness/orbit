@@ -921,80 +921,319 @@ impl AppState {
                 mut task_idx,
                 mut roles,
                 mut role_idx,
+                mut slot,
+                mut slot_edited,
+                mut role_occupied,
                 harnesses,
                 mut harness_idx,
                 mut replace,
                 mut active_field,
                 mut error,
             } => {
+                let refresh_slot = |app: &AppState,
+                                    t_idx: usize,
+                                    r_list: &[String],
+                                    r_idx: usize,
+                                    rep: bool,
+                                    edited: bool,
+                                    slot_ref: &mut String,
+                                    occ_ref: &mut bool| {
+                    if let (Some(t), Some(r)) = (tasks.get(t_idx), r_list.get(r_idx)) {
+                        let (occ, suggested) = app.suggest_spawn_slot(t, r);
+                        *occ_ref = occ;
+                        if !edited {
+                            *slot_ref = if rep { String::new() } else { suggested };
+                        }
+                    }
+                };
                 match key.code {
                     KeyCode::Esc => {
                         return Vec::new();
                     }
-                    KeyCode::Tab | KeyCode::Down | KeyCode::Char('j') => {
-                        active_field = (active_field + 1) % 4;
+                    KeyCode::Tab | KeyCode::Down => {
+                        active_field = (active_field + 1) % 5;
                     }
-                    KeyCode::BackTab | KeyCode::Up | KeyCode::Char('k') => {
-                        active_field = (active_field + 3) % 4;
+                    KeyCode::Char('j') if active_field != 2 => {
+                        active_field = (active_field + 1) % 5;
                     }
-                    KeyCode::Right | KeyCode::Char('l') | KeyCode::Char(' ') => {
+                    KeyCode::BackTab | KeyCode::Up => {
+                        active_field = (active_field + 4) % 5;
+                    }
+                    KeyCode::Char('k') if active_field != 2 => {
+                        active_field = (active_field + 4) % 5;
+                    }
+                    KeyCode::Backspace if active_field == 2 => {
+                        slot.pop();
+                        slot_edited = true;
+                        error = None;
+                    }
+                    KeyCode::Char(c)
+                        if active_field == 2
+                            && !key.modifiers.contains(KeyModifiers::CONTROL)
+                            && (c.is_ascii_alphanumeric() || c == '_' || c == '-') =>
+                    {
+                        if slot.len() < 24 {
+                            slot.push(c.to_ascii_lowercase());
+                            slot_edited = true;
+                            error = None;
+                        }
+                    }
+                    KeyCode::Right | KeyCode::Char(' ') => {
                         error = None;
                         match active_field {
                             0 if !tasks.is_empty() => {
                                 task_idx = (task_idx + 1) % tasks.len();
                                 roles = self.spawn_roles_for_task(&tasks[task_idx]);
                                 role_idx = role_idx.min(roles.len().saturating_sub(1));
+                                slot_edited = false;
+                                refresh_slot(
+                                    self,
+                                    task_idx,
+                                    &roles,
+                                    role_idx,
+                                    replace,
+                                    slot_edited,
+                                    &mut slot,
+                                    &mut role_occupied,
+                                );
                             }
                             1 if !roles.is_empty() => {
                                 role_idx = (role_idx + 1) % roles.len();
+                                slot_edited = false;
+                                refresh_slot(
+                                    self,
+                                    task_idx,
+                                    &roles,
+                                    role_idx,
+                                    replace,
+                                    slot_edited,
+                                    &mut slot,
+                                    &mut role_occupied,
+                                );
                             }
-                            2 if !harnesses.is_empty() => {
+                            3 if !harnesses.is_empty() => {
                                 harness_idx = (harness_idx + 1) % harnesses.len();
                             }
-                            3 => {
+                            4 => {
                                 replace = !replace;
+                                refresh_slot(
+                                    self,
+                                    task_idx,
+                                    &roles,
+                                    role_idx,
+                                    replace,
+                                    slot_edited,
+                                    &mut slot,
+                                    &mut role_occupied,
+                                );
                             }
                             _ => {}
                         }
                     }
-                    KeyCode::Left | KeyCode::Char('h') => {
+                    KeyCode::Char('l') if active_field != 2 => {
+                        error = None;
+                        match active_field {
+                            0 if !tasks.is_empty() => {
+                                task_idx = (task_idx + 1) % tasks.len();
+                                roles = self.spawn_roles_for_task(&tasks[task_idx]);
+                                role_idx = role_idx.min(roles.len().saturating_sub(1));
+                                slot_edited = false;
+                                refresh_slot(
+                                    self,
+                                    task_idx,
+                                    &roles,
+                                    role_idx,
+                                    replace,
+                                    slot_edited,
+                                    &mut slot,
+                                    &mut role_occupied,
+                                );
+                            }
+                            1 if !roles.is_empty() => {
+                                role_idx = (role_idx + 1) % roles.len();
+                                slot_edited = false;
+                                refresh_slot(
+                                    self,
+                                    task_idx,
+                                    &roles,
+                                    role_idx,
+                                    replace,
+                                    slot_edited,
+                                    &mut slot,
+                                    &mut role_occupied,
+                                );
+                            }
+                            3 if !harnesses.is_empty() => {
+                                harness_idx = (harness_idx + 1) % harnesses.len();
+                            }
+                            4 => {
+                                replace = !replace;
+                                refresh_slot(
+                                    self,
+                                    task_idx,
+                                    &roles,
+                                    role_idx,
+                                    replace,
+                                    slot_edited,
+                                    &mut slot,
+                                    &mut role_occupied,
+                                );
+                            }
+                            _ => {}
+                        }
+                    }
+                    KeyCode::Left => {
                         error = None;
                         match active_field {
                             0 if !tasks.is_empty() => {
                                 task_idx = (task_idx + tasks.len() - 1) % tasks.len();
                                 roles = self.spawn_roles_for_task(&tasks[task_idx]);
                                 role_idx = role_idx.min(roles.len().saturating_sub(1));
+                                slot_edited = false;
+                                refresh_slot(
+                                    self,
+                                    task_idx,
+                                    &roles,
+                                    role_idx,
+                                    replace,
+                                    slot_edited,
+                                    &mut slot,
+                                    &mut role_occupied,
+                                );
                             }
                             1 if !roles.is_empty() => {
                                 role_idx = (role_idx + roles.len() - 1) % roles.len();
+                                slot_edited = false;
+                                refresh_slot(
+                                    self,
+                                    task_idx,
+                                    &roles,
+                                    role_idx,
+                                    replace,
+                                    slot_edited,
+                                    &mut slot,
+                                    &mut role_occupied,
+                                );
                             }
-                            2 if !harnesses.is_empty() => {
+                            3 if !harnesses.is_empty() => {
                                 harness_idx = (harness_idx + harnesses.len() - 1) % harnesses.len();
                             }
-                            3 => {
+                            4 => {
                                 replace = !replace;
+                                refresh_slot(
+                                    self,
+                                    task_idx,
+                                    &roles,
+                                    role_idx,
+                                    replace,
+                                    slot_edited,
+                                    &mut slot,
+                                    &mut role_occupied,
+                                );
+                            }
+                            _ => {}
+                        }
+                    }
+                    KeyCode::Char('h') if active_field != 2 => {
+                        error = None;
+                        match active_field {
+                            0 if !tasks.is_empty() => {
+                                task_idx = (task_idx + tasks.len() - 1) % tasks.len();
+                                roles = self.spawn_roles_for_task(&tasks[task_idx]);
+                                role_idx = role_idx.min(roles.len().saturating_sub(1));
+                                slot_edited = false;
+                                refresh_slot(
+                                    self,
+                                    task_idx,
+                                    &roles,
+                                    role_idx,
+                                    replace,
+                                    slot_edited,
+                                    &mut slot,
+                                    &mut role_occupied,
+                                );
+                            }
+                            1 if !roles.is_empty() => {
+                                role_idx = (role_idx + roles.len() - 1) % roles.len();
+                                slot_edited = false;
+                                refresh_slot(
+                                    self,
+                                    task_idx,
+                                    &roles,
+                                    role_idx,
+                                    replace,
+                                    slot_edited,
+                                    &mut slot,
+                                    &mut role_occupied,
+                                );
+                            }
+                            3 if !harnesses.is_empty() => {
+                                harness_idx = (harness_idx + harnesses.len() - 1) % harnesses.len();
+                            }
+                            4 => {
+                                replace = !replace;
+                                refresh_slot(
+                                    self,
+                                    task_idx,
+                                    &roles,
+                                    role_idx,
+                                    replace,
+                                    slot_edited,
+                                    &mut slot,
+                                    &mut role_occupied,
+                                );
                             }
                             _ => {}
                         }
                     }
                     KeyCode::Enter => {
-                        if let (Some(task_id), Some(role), Some(harness)) = (
+                        let trimmed_slot = slot.trim().to_ascii_lowercase();
+                        if !trimmed_slot.is_empty()
+                            && !orbit_core::v5::roles::is_valid_slot_name(&trimmed_slot)
+                        {
+                            error = Some(
+                                "Slot must start with a-z/0-9 and use only a-z, 0-9, _, -"
+                                    .to_string(),
+                            );
+                        } else if let (Some(task_id), Some(base_role), Some(harness)) = (
                             tasks.get(task_idx).cloned(),
                             roles.get(role_idx).cloned(),
                             harnesses.get(harness_idx).cloned(),
                         ) {
+                            let seat_role = if trimmed_slot.is_empty() {
+                                base_role
+                            } else {
+                                format!("{base_role}:{trimmed_slot}")
+                            };
                             self.set_toast(
                                 ToastLevel::Info,
-                                format!("Spawning {harness} for {task_id}/{role}..."),
+                                format!("Spawning {harness} for {task_id}/{seat_role}..."),
                             );
+                            // Keep modal open until MutationDone succeeds (closes modal) or fails
+                            // (surfaces exact bind/spawn error inline in the modal).
+                            self.modal = Some(ModalState::SpawnAgent {
+                                tasks,
+                                task_idx,
+                                roles,
+                                role_idx,
+                                slot: trimmed_slot,
+                                slot_edited,
+                                role_occupied,
+                                harnesses,
+                                harness_idx,
+                                replace,
+                                active_field,
+                                error: Some(format!("Spawning {harness} for {seat_role}...")),
+                            });
                             return vec![AppAction::SpawnNativeAgent(SpawnAgentAction {
                                 task_id,
-                                role,
+                                role: seat_role,
                                 harness,
                                 replace,
                             })];
+                        } else {
+                            error = Some("Select a task, role, and harness".to_string());
                         }
-                        error = Some("Select a task, role, and harness".to_string());
                     }
                     _ => {}
                 }
@@ -1003,6 +1242,9 @@ impl AppState {
                     task_idx,
                     roles,
                     role_idx,
+                    slot,
+                    slot_edited,
+                    role_occupied,
                     harnesses,
                     harness_idx,
                     replace,

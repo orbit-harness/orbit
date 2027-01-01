@@ -507,6 +507,8 @@ async fn execute_spawn_native_agent(
     env.insert("ORBIT_SEAT_KEY".to_string(), req.role.clone());
     env.insert("ORBIT_SESSION_ID".to_string(), session_id.clone());
     let mut labels = BTreeMap::new();
+    labels.insert("orbit_task_id".to_string(), req.task_id.clone());
+    labels.insert("orbit_seat_key".to_string(), req.role.clone());
     labels.insert("task_id".to_string(), req.task_id.clone());
     labels.insert("role".to_string(), req.role.clone());
     labels.insert("harness".to_string(), req.harness.clone());
@@ -564,7 +566,7 @@ async fn execute_spawn_native_agent(
         Ok(Ok(_)) => MutationOutcome {
             ok: true,
             exit_code: 0,
-            label: format!("spawn_agent:{}:{}:{term_id}", req.task_id, req.role),
+            label: format!("spawn_agent|{}|{}|{term_id}", req.task_id, req.role),
             message: format!(
                 "Spawned {} ({}) on termd://{term_id}",
                 req.role, req.harness

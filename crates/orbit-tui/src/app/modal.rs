@@ -245,10 +245,13 @@ pub enum ModalState {
         task_idx: usize,
         roles: Vec<String>,
         role_idx: usize,
+        slot: String,
+        slot_edited: bool,
+        role_occupied: bool,
         harnesses: Vec<String>,
         harness_idx: usize,
         replace: bool,
-        /// `0` = Task, `1` = Role, `2` = Harness.
+        /// `0` = Task, `1` = Role, `2` = Slot, `3` = Harness, `4` = Replace.
         active_field: usize,
         error: Option<String>,
     },
