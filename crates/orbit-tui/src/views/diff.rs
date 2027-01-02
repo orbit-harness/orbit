@@ -492,44 +492,18 @@ impl DiffState {
                     }
                 }
             }
-            let mut remaining_bytes = UNTRACKED_TOTAL_MAX_BYTES;
-            let mut remaining_rows = UNTRACKED_MAX_ROWS;
-            let mut omitted_untracked = 0usize;
-            for path in &untracked {
-                status_map.insert(path.clone(), '?');
-                if remaining_bytes == 0 || remaining_rows == 0 {
-                    self.diff_truncated = true;
-                    omitted_untracked += 1;
-                    num_map.insert(path.clone(), (0, 0));
-                    continue;
-                }
-                let file_budget = remaining_bytes.min(UNTRACKED_FILE_MAX_BYTES);
-                let (added, bytes_used, truncated) = append_untracked_rows_bounded(
-                    &mut rows,
-                    workspace,
-                    path,
-                    file_budget,
-                    remaining_rows,
-                );
-                remaining_bytes = remaining_bytes.saturating_sub(bytes_used);
-                remaining_rows = remaining_rows.saturating_sub(added);
-                if truncated {
-                    self.diff_truncated = true;
-                }
-                num_map.insert(path.clone(), (added, 0));
-            }
-            if omitted_untracked > 0 {
-                let msg = format!(
-                    "@@ {omitted_untracked} additional untracked file(s) omitted to stay within budget — select a file in sidebar to view @@"
-                );
-                rows.push(DiffRow {
-                    kind: DiffRowKind::HunkHeader,
-                    file_path: String::new(),
-                    old_line: None,
-                    new_line: None,
-                    old_text: msg.clone(),
-                    new_text: msg,
-                });
+            let untracked_truncated = append_untracked_batch_bounded(
+                &mut rows,
+                workspace,
+                &untracked,
+                &mut status_map,
+                &mut num_map,
+                UNTRACKED_FILE_MAX_BYTES,
+                UNTRACKED_TOTAL_MAX_BYTES,
+                UNTRACKED_MAX_ROWS,
+            );
+            if untracked_truncated {
+                self.diff_truncated = true;
             }
         }
 
@@ -930,7 +904,7 @@ fn run_command_bounded(
     };
     let (stdout_bytes, truncated) = rx_out
         .recv_timeout(pipe_wait)
-        .unwrap_or_else(|_| (Vec::new(), stdout_truncated_flag.load(Ordering::Acquire)));
+        .map_err(|_| format!("{label} output pipe timed out or disconnected"))?;
 
     if ok_exit || truncated {
         let mut text = String::from_utf8_lossy(&stdout_bytes).to_string();
@@ -1073,17 +1047,71 @@ fn stats_from_rows(rows: &[DiffRow]) -> Vec<DiffFileStat> {
     stats.into_values().collect()
 }
 
+#[allow(clippy::too_many_arguments)]
+fn append_untracked_batch_bounded(
+    rows: &mut Vec<DiffRow>,
+    workspace: &Path,
+    untracked: &[String],
+    status_map: &mut BTreeMap<String, char>,
+    num_map: &mut BTreeMap<String, (usize, usize)>,
+    per_file_bytes: usize,
+    total_bytes: usize,
+    max_total_rows: usize,
+) -> bool {
+    let mut remaining_bytes = total_bytes;
+    // Always reserve 1 row for the omission summary banner so total emitted rows never exceed `max_total_rows`.
+    let mut remaining_rows = max_total_rows.saturating_sub(1);
+    let mut omitted_untracked = 0usize;
+    let mut any_truncated = false;
+    for path in untracked {
+        status_map.insert(path.clone(), '?');
+        if remaining_bytes == 0 || remaining_rows < 2 {
+            any_truncated = true;
+            omitted_untracked += 1;
+            num_map.insert(path.clone(), (0, 0));
+            continue;
+        }
+        let file_budget = remaining_bytes.min(per_file_bytes);
+        let (added, rows_emitted, bytes_used, truncated) =
+            append_untracked_rows_bounded(rows, workspace, path, file_budget, remaining_rows);
+        remaining_bytes = remaining_bytes.saturating_sub(bytes_used);
+        remaining_rows = remaining_rows.saturating_sub(rows_emitted);
+        if truncated {
+            any_truncated = true;
+        }
+        num_map.insert(path.clone(), (added, 0));
+    }
+    if omitted_untracked > 0 && max_total_rows > 0 {
+        let msg = format!(
+            "@@ {omitted_untracked} additional untracked file(s) omitted to stay within budget — select a file in sidebar to view @@"
+        );
+        rows.push(DiffRow {
+            kind: DiffRowKind::HunkHeader,
+            file_path: String::new(),
+            old_line: None,
+            new_line: None,
+            old_text: msg.clone(),
+            new_text: msg,
+        });
+    }
+    any_truncated
+}
+
 fn append_untracked_rows_bounded(
     rows: &mut Vec<DiffRow>,
     workspace: &Path,
     path: &str,
     max_bytes: usize,
     max_rows: usize,
-) -> (usize, usize, bool) {
+) -> (usize, usize, usize, bool) {
+    if max_rows < 2 {
+        return (0, 0, 0, true);
+    }
     let abs = workspace.join(path);
     let Ok(file) = fs::File::open(&abs) else {
-        return (0, 0, false);
+        return (0, 0, 0, false);
     };
+    let start_len = rows.len();
     let (buf, bytes_truncated) = read_bounded(file, max_bytes);
     let bytes_read = buf.len();
     rows.push(DiffRow {
@@ -1106,16 +1134,24 @@ fn append_untracked_rows_bounded(
             old_text: format!("@@ Binary untracked file ({size_note} bytes) — skipped @@"),
             new_text: format!("@@ Binary untracked file ({size_note} bytes) — skipped @@"),
         });
-        return (0, bytes_read, false);
+        return (0, rows.len() - start_len, bytes_read, false);
     }
     let mut text = String::from_utf8_lossy(&buf).to_string();
     if bytes_truncated && let Some(last_nl) = text.rfind('\n') {
         text.truncate(last_nl);
     }
     let all_lines: Vec<&str> = text.lines().collect();
-    let rows_truncated = all_lines.len() > max_rows;
-    let take_lines = all_lines.len().min(max_rows);
+    let header_rows = 2usize; // FileHeader + HunkHeader
+    let avail_after_headers = max_rows.saturating_sub(header_rows);
+    let rows_truncated = all_lines.len() > avail_after_headers;
     let truncated = bytes_truncated || rows_truncated;
+    let emit_trunc_notice = truncated && avail_after_headers >= 1;
+    let line_cap = if emit_trunc_notice {
+        avail_after_headers.saturating_sub(1)
+    } else {
+        avail_after_headers
+    };
+    let take_lines = all_lines.len().min(line_cap);
     rows.push(DiffRow {
         kind: DiffRowKind::HunkHeader,
         file_path: path.to_string(),
@@ -1134,7 +1170,7 @@ fn append_untracked_rows_bounded(
             new_text: (*line).to_string(),
         });
     }
-    if truncated {
+    if emit_trunc_notice {
         rows.push(DiffRow {
             kind: DiffRowKind::HunkHeader,
             file_path: path.to_string(),
@@ -1144,7 +1180,7 @@ fn append_untracked_rows_bounded(
             new_text: "@@ Untracked file truncated to keep TUI responsive — open file directly for full content @@".to_string(),
         });
     }
-    (take_lines, bytes_read, truncated)
+    (take_lines, rows.len() - start_len, bytes_read, truncated)
 }
 
 /// Parse unified `git diff` output into aligned rows (pairing adjacent removals/additions
@@ -2224,7 +2260,7 @@ mod tests {
     }
 
     #[test]
-    fn untracked_bounded_caps_large_text_and_skips_binary() {
+    fn untracked_bounded_caps_large_text_skips_binary_and_bounds_empty_file_headers() {
         let td = std::env::temp_dir().join(format!("orbit-diff-untracked-{}", std::process::id()));
         let _ = fs::remove_dir_all(&td);
         fs::create_dir_all(&td).expect("mkdir");
@@ -2232,10 +2268,16 @@ mod tests {
         fs::write(td.join("bin.dat"), b"abc\0def\x01").expect("write bin.dat");
 
         let mut rows = Vec::new();
-        let (added, bytes_read, truncated) =
-            append_untracked_rows_bounded(&mut rows, &td, "big.txt", 128, 5);
+        let (added, rows_emitted, bytes_read, truncated) =
+            append_untracked_rows_bounded(&mut rows, &td, "big.txt", 128, 8);
         assert!(truncated);
         assert_eq!(bytes_read, 128);
+        assert_eq!(rows_emitted, rows.len());
+        assert!(
+            rows.len() <= 8,
+            "rows must never exceed budget: {}",
+            rows.len()
+        );
         assert!(added <= 5);
         assert!(
             rows.iter()
@@ -2243,9 +2285,10 @@ mod tests {
         );
 
         let mut bin_rows = Vec::new();
-        let (bin_added, _, bin_trunc) =
+        let (bin_added, bin_emitted, _, bin_trunc) =
             append_untracked_rows_bounded(&mut bin_rows, &td, "bin.dat", 128, 10);
         assert_eq!(bin_added, 0);
+        assert_eq!(bin_emitted, 2);
         assert!(!bin_trunc);
         assert!(
             bin_rows
@@ -2253,12 +2296,46 @@ mod tests {
                 .any(|r| r.old_text.contains("Binary untracked file"))
         );
 
+        // Aggregate cap MUST count headers of empty untracked files and reserve the omission banner.
+        let mut empty_names = Vec::new();
+        for i in 0..25 {
+            let name = format!("empty_{i:02}.txt");
+            fs::write(td.join(&name), "").expect("write empty file");
+            empty_names.push(name);
+        }
+        let mut batch_rows = Vec::new();
+        let mut status_map = BTreeMap::new();
+        let mut num_map = BTreeMap::new();
+        let batch_trunc = append_untracked_batch_bounded(
+            &mut batch_rows,
+            &td,
+            &empty_names,
+            &mut status_map,
+            &mut num_map,
+            1024,
+            1024 * 1024,
+            11,
+        );
+        assert!(batch_trunc);
+        assert!(
+            batch_rows.len() <= 11,
+            "aggregate rows across empty files must stay <= budget (11), got {}",
+            batch_rows.len()
+        );
+        assert!(
+            batch_rows
+                .iter()
+                .any(|r| r.old_text.contains("additional untracked file(s) omitted")),
+            "expected omission notice row"
+        );
+        assert_eq!(status_map.len(), 25);
+
         let _ = fs::remove_dir_all(&td);
     }
 
     #[cfg(unix)]
     #[test]
-    fn run_command_bounded_returns_promptly_even_when_grandchild_inherits_pipe() {
+    fn run_command_bounded_errors_on_grandchild_held_pipe_instead_of_empty_ok() {
         let mut cmd = Command::new("sh");
         cmd.args(["-c", "(sleep 5) & sleep 5"]);
         let start = Instant::now();
@@ -2268,6 +2345,22 @@ mod tests {
         assert!(
             elapsed < Duration::from_secs(2),
             "timeout must not block waiting on inherited grandchild pipe: elapsed={elapsed:?}"
+        );
+
+        // Even when the direct child exits 0, a grandchild holding stdout open past the pipe wait
+        // MUST return Err instead of silently returning Ok(("", false)).
+        let mut cmd2 = Command::new("sh");
+        cmd2.args(["-c", "printf patch; sleep 2 & exit 0"]);
+        let start2 = Instant::now();
+        let res2 = run_command_bounded(cmd2, "sh-leaked-pipe", Duration::from_millis(150), 1024);
+        let elapsed2 = start2.elapsed();
+        assert!(
+            res2.is_err(),
+            "leaked grandchild pipe after exit 0 must error instead of silent empty Ok, got {res2:?}"
+        );
+        assert!(
+            elapsed2 < Duration::from_secs(2),
+            "leaked pipe error must return promptly, elapsed={elapsed2:?}"
         );
     }
 }

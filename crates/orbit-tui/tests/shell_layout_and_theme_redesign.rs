@@ -1338,4 +1338,52 @@ fn board_seat_click_two_tasks_matches_exact_task_and_clears_missing_seat() {
         AppAction::TermdAttach { term_id, .. } if term_id == "term_exec2"
     )));
     assert_eq!(app.pending_auto_passthrough.as_deref(), Some("term_exec2"));
+
+    // 5. Seat-key collision guard: if slot 1 (`seat_key == "executor"`) has `session_id == "executor:2"`,
+    // clicking slot 2 (`seat_key == "executor:2"`) on Board MUST still attach/arm slot 2 (`term_exec2`),
+    // never slot 1 (`term_exec1_colliding`).
+    bind_role(
+        repo.path(),
+        BindRoleRequest {
+            task_id: "task_b".to_string(),
+            role: "executor".to_string(),
+            session_id: "executor:2".to_string(),
+            harness: Some("pi".to_string()),
+            transport: TransportKind::NativeTermd,
+            handle: Some("termd://term_exec1_colliding".to_string()),
+            acp_session_id: None,
+            cwd: Some(repo.path().to_string_lossy().to_string()),
+            model: None,
+            thinking: None,
+            host: None,
+            pid: Some(std::process::id()),
+            replace: true,
+            liveness_override: None,
+        },
+        5.0,
+    )
+    .expect("bind colliding executor slot 1");
+    let refreshed2 = load_status_auto(repo.path()).unwrap();
+    let _ = app.reduce(AppEvent::RefreshDone(Ok(refreshed2)));
+    let _ = app.reduce(key(KeyCode::Char('1')));
+    app.select_task("task_b".to_string());
+    let ui_collide = compute_layout(&app, Rect::new(0, 0, 110, 34));
+    let (exec2_collide_rect, _) = ui_collide
+        .board_seat_rows
+        .iter()
+        .find(|(_, r)| r == "executor:2")
+        .expect("executor:2 row on Board")
+        .clone();
+    let collide_actions = app.reduce(AppEvent::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: exec2_collide_rect.x + 1,
+        row: exec2_collide_rect.y,
+        modifiers: KeyModifiers::NONE,
+    }));
+    assert_eq!(app.selected_native_term_id().as_deref(), Some("term_exec2"));
+    assert!(collide_actions.iter().any(|a| matches!(
+        a,
+        AppAction::TermdAttach { term_id, .. } if term_id == "term_exec2"
+    )));
+    assert_eq!(app.pending_auto_passthrough.as_deref(), Some("term_exec2"));
 }

@@ -12,12 +12,13 @@ impl AppState {
 
     pub fn enter_live_mode_for_role(&mut self, role: &str) -> Vec<AppAction> {
         let board_task_id = self.selected_task.clone();
-        // Resolve exact v5 SessionRecord from Board's selected task BEFORE switching tabs so
-        // same-role multi-slot seats (e.g. `executor` vs `executor:2`) never cross-route.
+        // Board seat rows always pass canonical `SessionRecord.seat_key()` (e.g. `executor` or
+        // `executor:2`). Match strictly on `seat_key()` — NEVER `session_id` — so a slot-1 seat
+        // with `session_id == "executor:2"` can never hijack a click on slot 2 (`executor:2`).
         let exact_session = self
             .selected_task_sessions
             .iter()
-            .find(|s| s.seat_key() == role || s.session_id == role)
+            .find(|s| s.seat_key() == role)
             .cloned();
         if let Some(ref tid) = board_task_id {
             self.live.selected_task_id = Some(tid.clone());
@@ -25,8 +26,8 @@ impl AppState {
         }
         self.enter_live_mode();
         // Enforce exact match within the Board's currently selected task (and exact session_id +
-        // handle whenever a v5 SessionRecord exists) so clicking a seat on Task B or slot 1 can
-        // never match or arm passthrough for Task A or slot 2.
+        // handle whenever a v5 SessionRecord exists) so clicking a seat on Task B or slot 2 can
+        // never match or arm passthrough for Task A or slot 1.
         let matched = board_task_id.as_deref().and_then(|tid| {
             self.live
                 .tasks
@@ -60,13 +61,14 @@ impl AppState {
             self.live.focus = LiveFocus::Transcript;
             self.sync_live_viewport_scroll();
             let mut actions = self.sync_native_term_attachment();
+            // Never arm native terminal passthrough on fuzzy/non-exact fallback matches.
             if self.board_click_enters_terminal
                 && !self.inline
                 && !self.readonly
-                && let Some(expected_tid) = exact_session
-                    .as_ref()
-                    .and_then(|s| s.handle.as_deref())
-                    .or(entry.handle.as_deref())
+                && let Some(ref rec) = exact_session
+                && let Some(expected_tid) = rec
+                    .handle
+                    .as_deref()
                     .and_then(crate::termd_client::parse_termd_handle)
                 && let Some(term_id) = self.selected_native_term_id()
                 && term_id == expected_tid
