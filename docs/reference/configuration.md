@@ -1,6 +1,6 @@
 # Configuration Files
 
-Orbit separates **user-global preferences** (`~/.config/orbit/`), **per-repository state & overrides** (`<repo>/.orbit/`), and **disposable local caches** (`~/.cache/orbit/`). All files are plain JSON or Markdown.
+Orbit separates **user-global preferences** (`~/.config/orbit/`), **per-repository state & overrides** (`<repo>/.orbit/`), and **disposable local caches** (`~/.cache/orbit/`). Settings files support **JSONC** (`//` and `/* */` comments plus trailing commas) while remaining 100% compatible with plain JSON. Run `orbit config template` (or `--write` to `~/.config/orbit/share/settings.example.jsonc`) for a richly commented, module-categorized reference template.
 
 ---
 
@@ -12,7 +12,7 @@ When Orbit resolves a setting (theme, language, ACP harnesses/profiles, or `Live
 2. **Environment variables** (`ORBIT_TRANSPORT`, `ORBIT_HERDR_BIN`, `ORBIT_REX_BIN`, `ORBIT_TMUX_BIN`, `ORBIT_TERMD_SOCKET`, `ORBIT_THEME`, `ORBIT_LANG`, `ORBIT_ASCII`, `ORBIT_LIVE_SHOW_THOUGHTS`, `ORBIT_LIVE_HISTORY_LINES`, `ORBIT_CONFIG_DIR`, `ORBIT_HOME`, `ORBIT_TARGET_ROOT`)
 3. **Repository override** (`<repo>/.orbit/settings.json`, `<repo>/.orbit/acp-registry.json`)
 4. **Global settings** (`~/.config/orbit/settings.json`, `~/.config/orbit/acp-registry.json`)
-5. **Built-in defaults** (`transport.default: "auto"`, `transport.fallback_order: ["native_termd", "herdr_pane", "rex_block", "tmux_pane", "acp", "external_card"]`, `language: "en"`, `tui.theme: "obsidian"`, `tui.terminal_prefix: "ctrl+]"`, `live_history_lines: 500`, `live_show_thoughts: true`)
+5. **Built-in defaults** (`transport.default: "auto"`, `transport.fallback_order: ["native_termd", "herdr_pane", "rex_block", "tmux_pane", "acp", "external_card"]`, `language: "en"`, `tui.theme: "obsidian"`, `tui.borders: "auto"`, `tui.terminal_prefix: "ctrl+]"`, `tui.narrow_auto_collapse_cols: 90`, `tui.board_click_enters_terminal: false`, `live_history_lines: 500`, `live_show_thoughts: true`)
 
 ---
 
@@ -26,7 +26,7 @@ Override the directory location with `ORBIT_CONFIG_DIR` (or `ORBIT_HOME` to relo
 | **`repos.json`** | `orbit init` | Index of repositories initialized with Orbit on this machine |
 | **`acp-registry.json`** *(optional)* | User-authored | Custom ACP v1 harness entries or command overrides merged over Orbit's built-in 14-harness catalog |
 | **`tmux-popup.conf`** *(optional)* | `orbit install --global --tui-popup` | Optional `tmux` keybinding snippet for launching `orbit tui --popup` |
-| **`share/`** | `orbit install --global` / `orbit update` | Extracted templates, `WORKFLOW.md`, `harnesses.json`, and `skills/manifest.json` |
+| **`share/`** | `orbit install --global` / `orbit update` | Extracted templates, `WORKFLOW.md`, `harnesses.json`, `skills/manifest.json`, and commented `settings.example.jsonc` |
 
 ### Example `~/.config/orbit/settings.json`
 
@@ -75,7 +75,7 @@ Override the directory location with `ORBIT_CONFIG_DIR` (or `ORBIT_HOME` to relo
 - **`acp_harnesses`**: Default harness allowlist probed by `orbit acp doctor` (configure with `orbit acp use antigravity pi`).
 - **`acp_profiles`**: Per-harness default `model` and `thinking` applied automatically on ACP wakes (configure with `orbit acp config --harness ... --model ... --thinking ...`).
 - **`transport`**: Wake transport configuration (`default`, `fallback_order`, and per-backend `backends.<name>.{enabled, bin, socket}`). Configure at install time (`orbit install --global --transport <backend>`) or anytime via `orbit transport use <backend>`, `orbit transport config --fallback ... --bin ...`, and inspect selection reasoning with `orbit transport doctor`. **`native_termd`** is Orbit's built-in zero-dependency native PTY transport (embedded directly inside `orbit tui` Tab `2` `Agents`); external multiplexer seats (`herdr_pane`, `rex_block`, `tmux_pane`) support live same-session watching via `orbit watch`; Headless ACP seats (`acp`) run over stdio JSON-RPC and are monitored in `orbit tui` `Agents`.
-- **`tui.theme` / `tui.terminal_prefix`**: Nested under `"tui": { ... }`; sets the default theme preset (`obsidian`, `slate`, `light`, or `terminal` transparent; legacy aliases `dark`/`gray` accepted) and the escape prefix key for embedded `Agents` terminals (default `"ctrl+]"`).
+- **`tui`**: Nested under `"tui": { ... }` (`theme`, `borders`/`border_mode`, `terminal_prefix`, `narrow_auto_collapse_cols` default `90`, `board_click_enters_terminal` default `false`, `live_history_lines`, `live_show_thoughts`, and `keybindings`). Under `tui.keybindings`, override high-frequency keys (`terminal_prefix`, `toggle_sidebar`, `spawn_seat`, `new_task`, `focus_terminal`, `exit_terminal`, `cycle_theme`, `open_diff`, `open_help`, `toggle_logs`, `command_palette`, `tab_1..4`); invalid or conflicting bindings fall back to defaults with a startup warning toast and update bottom-bar hints and `?` Help dynamically.
 - **`live_history_lines` / `live_show_thoughts`**: Memory cap (range `50..=10000`, default `500`) and `[THOUGHT]` visibility for `orbit tui` Tab `2` (`Agents` ACP stream) and `orbit acp logs`.
 - **`enable_global_router`**: Installs a ~28-word conditional global router that activates **only** when `ORBIT.md` exists in the current workspace.
 - **`enable_agent_hooks`**: Default `true` (`false` via `orbit install --global --no-hooks`, preserved across `orbit update` and `--refresh`). Installs non-destructive seat-status hook/extension adapters for the selected `harnesses` (`antigravity`, `pi`, `codex`, `claude-code`, `opencode`) without touching existing user/Herdr/Orca hooks or `~/.codex/config.toml`; removed cleanly by `orbit uninstall` and inspected read-only by `orbit doctor`.

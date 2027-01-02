@@ -11,6 +11,7 @@ pub mod graphics;
 pub mod highlight;
 pub mod i18n;
 pub mod input_router;
+pub mod keymap;
 pub mod layout;
 pub mod markdown;
 pub mod popup;

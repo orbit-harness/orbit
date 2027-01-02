@@ -910,3 +910,263 @@ fn new_task_in_agents_waits_for_fresh_snapshot_and_clears_on_tab_leave() {
     let _ = app.reduce(AppEvent::RefreshDone(Ok(status_ab)));
     assert!(app.modal.is_none());
 }
+
+fn bind_native_termd_seat(root: &Path, task_id: &str, role: &str, handle: &str, harness: &str) {
+    bind_role(
+        root,
+        BindRoleRequest {
+            task_id: task_id.to_string(),
+            role: role.to_string(),
+            session_id: format!("{role}/seat1"),
+            harness: Some(harness.to_string()),
+            transport: TransportKind::NativeTermd,
+            handle: Some(handle.to_string()),
+            acp_session_id: None,
+            cwd: Some(root.to_string_lossy().to_string()),
+            model: None,
+            thinking: None,
+            host: None,
+            pid: Some(std::process::id()),
+            replace: true,
+            liveness_override: None,
+        },
+        5.0,
+    )
+    .expect("bind native_termd seat");
+}
+
+#[test]
+fn shared_sidebar_visibility_and_narrow_auto_collapse_across_all_four_tabs() {
+    let repo = TempRepo::new("shared-sidebar");
+    create_v5_task(repo.path(), "task_side", "01_init");
+    bind_native_termd_seat(
+        repo.path(),
+        "task_side",
+        "planner",
+        "termd://term_side",
+        "agy",
+    );
+
+    let status = load_status_auto(repo.path()).unwrap();
+    let mut app = AppState::new(
+        repo.path().to_path_buf(),
+        status,
+        Some("task_side".to_string()),
+        false,
+        false,
+        (120, 34),
+    );
+    assert!(app.rail_visible && app.live.sidebar_visible && app.diff.sidebar_visible);
+
+    // Attach native termd in Agents mode.
+    let _ = app.reduce(key(KeyCode::Char('2')));
+    let (cols_wide, rows_wide) = app.native_terminal_viewport_dims().expect("wide dims");
+    let _ = app.reduce(AppEvent::Termd(TermdClientEvent::Attached {
+        term_id: "term_side".to_string(),
+        channel_id: 1,
+        generation: 1,
+        history_end_line: 0,
+        modes: WireTermModes::default(),
+        facts: SessionFacts::default(),
+        size_control: SizeControlPayload {
+            action: SizeControlAction::Grant,
+            leader_client_id: Some("tui".to_string()),
+            cols: cols_wide,
+            rows: rows_wide,
+        },
+    }));
+
+    // 1. Narrow terminal resize (< 90 default) auto-collapses across ALL 4 tabs and emits TermdResize.
+    let narrow_actions = app.reduce(AppEvent::Resize(84, 34));
+    assert!(!app.rail_visible);
+    assert!(!app.live.sidebar_visible);
+    assert!(!app.diff.sidebar_visible);
+    let (cols_narrow, rows_narrow) = app.native_terminal_viewport_dims().expect("narrow dims");
+    assert_ne!(cols_narrow, cols_wide);
+    assert!(
+        narrow_actions.contains(&AppAction::TermdResize {
+            term_id: "term_side".to_string(),
+            cols: cols_narrow,
+            rows: rows_narrow,
+        }),
+        "auto-collapse resize in Agents must propagate TermdResize: {narrow_actions:?}"
+    );
+
+    // Resizing back above 90 re-expands across all 4 tabs and emits TermdResize.
+    let wide_actions = app.reduce(AppEvent::Resize(120, 34));
+    assert!(app.rail_visible && app.live.sidebar_visible && app.diff.sidebar_visible);
+    assert!(wide_actions.contains(&AppAction::TermdResize {
+        term_id: "term_side".to_string(),
+        cols: cols_wide,
+        rows: rows_wide,
+    }));
+
+    // 2. Manual toggle (`b`) in Agents hides sidebar across Board, Files, and Diff too!
+    let hide_actions = app.reduce(key(KeyCode::Char('b')));
+    assert!(!app.rail_visible && !app.live.sidebar_visible && !app.diff.sidebar_visible);
+    assert!(
+        hide_actions
+            .iter()
+            .any(|a| matches!(a, AppAction::TermdResize { term_id, .. } if term_id == "term_side"))
+    );
+    for tab in ['1', '3', '4', '2'] {
+        let _ = app.reduce(key(KeyCode::Char(tab)));
+        let ui = compute_layout(&app, Rect::new(0, 0, 110, 34));
+        assert!(
+            ui.shell.sidebar.is_none(),
+            "sidebar must stay hidden after switching to tab '{tab}'"
+        );
+    }
+
+    // Re-opening sidebar in Diff (`b`) keeps it open in Agents/Board/Files.
+    let _ = app.reduce(key(KeyCode::Char('4')));
+    let _ = app.reduce(key(KeyCode::Char('b')));
+    assert!(app.rail_visible && app.live.sidebar_visible && app.diff.sidebar_visible);
+    for tab in ['1', '2', '3', '4'] {
+        let _ = app.reduce(key(KeyCode::Char(tab)));
+        let ui = compute_layout(&app, Rect::new(0, 0, 110, 34));
+        assert!(
+            ui.shell.sidebar.is_some(),
+            "sidebar must stay visible after re-opening on tab '{tab}'"
+        );
+    }
+}
+
+#[test]
+fn custom_keybindings_jsonc_floating_toast_and_board_click_enters_terminal() {
+    use ratatui::crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+
+    let repo = TempRepo::new("jsonc-keymap");
+    create_v5_task(repo.path(), "task_kb", "01_init");
+    bind_native_termd_seat(repo.path(), "task_kb", "planner", "termd://term_kb", "agy");
+
+    // JSONC repo settings with comments, trailing commas, custom keybindings, 1 invalid override,
+    // custom narrow_auto_collapse_cols, and board_click_enters_terminal=true.
+    fs::write(
+        repo.path().join(".orbit/settings.json"),
+        r#"{
+          // Repo JSONC settings for TUI keymap test
+          "schema_version": 1,
+          "tui": {
+            "theme": "slate",
+            "narrow_auto_collapse_cols": 100,
+            "board_click_enters_terminal": true,
+            "keybindings": {
+              "terminal_prefix": "ctrl+g",
+              "toggle_sidebar": "g",
+              "open_help": "F1",
+              "cycle_theme": "K",
+              "focus_terminal": "F3",
+              "exit_terminal": "q",
+              "open_diff": "bogus+invalid",
+            },
+          },
+        }"#,
+    )
+    .unwrap();
+
+    let status = load_status_auto(repo.path()).unwrap();
+    // 95 cols < configured 100 -> sidebar starts collapsed across all tabs.
+    let mut app = AppState::new(
+        repo.path().to_path_buf(),
+        status,
+        Some("task_kb".to_string()),
+        false,
+        false,
+        (95, 30),
+    );
+    assert_eq!(app.narrow_auto_collapse_cols, 100);
+    assert!(app.board_click_enters_terminal);
+    assert!(!app.rail_visible && !app.live.sidebar_visible && !app.diff.sidebar_visible);
+    assert!(
+        app.toast
+            .as_ref()
+            .is_some_and(|t| t.text.contains("open_diff")),
+        "invalid keybinding must surface startup warning toast: {:?}",
+        app.toast
+    );
+
+    // Floating bottom-right toast renders on row `status_bar.y - 1` (row 28 of 30) while keeping
+    // the status bar hints (`F1 help`) visible on row 29.
+    let screen = buf_text(&render_buf(&app, 95, 30));
+    let lines: Vec<&str> = screen.lines().collect();
+    assert!(
+        lines[28].contains("Keybindings:"),
+        "expected floating toast pill above status bar, got row 28={:?}",
+        lines[28]
+    );
+    assert!(
+        lines[29].contains("F1 help"),
+        "status bar must render custom open_help keybinding dynamically, got row 29={:?}",
+        lines[29]
+    );
+
+    // Custom `g` toggles sidebar; custom `K` cycles theme; custom `F1` opens dynamic Help modal.
+    let _ = app.reduce(key(KeyCode::Char('g')));
+    assert!(app.rail_visible && app.live.sidebar_visible && app.diff.sidebar_visible);
+    let before_theme = app.theme.kind;
+    let _ = app.reduce(key(KeyCode::Char('K')));
+    assert_eq!(app.theme.kind, before_theme.next());
+    let _ = app.reduce(key(KeyCode::F(1)));
+    assert!(matches!(app.modal, Some(ModalState::Help { .. })));
+    let help_screen = buf_text(&render_buf(&app, 95, 30));
+    assert!(
+        help_screen.contains("ctrl+g q"),
+        "Help must show custom exit chord: {help_screen}"
+    );
+    assert!(
+        help_screen.contains("F1"),
+        "Help must show custom open_help key: {help_screen}"
+    );
+    let _ = app.reduce(key(KeyCode::Esc));
+
+    // Clicking the native_termd seat row in Board enters Agents, emits TermdAttach, and arms
+    // auto-passthrough because `board_click_enters_terminal = true`.
+    let ui = compute_layout(&app, Rect::new(0, 0, 95, 30));
+    let (seat_rect, _) = ui
+        .board_seat_rows
+        .first()
+        .expect("Board role seat row hit rect")
+        .clone();
+    let click_actions = app.reduce(AppEvent::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: seat_rect.x + 1,
+        row: seat_rect.y,
+        modifiers: KeyModifiers::NONE,
+    }));
+    assert_eq!(app.active_mode, orbit_tui::app::ViewMode::Live);
+    assert!(click_actions.iter().any(|a| matches!(
+        a,
+        AppAction::TermdAttach { term_id, .. } if term_id == "term_kb"
+    )));
+    assert_eq!(app.pending_auto_passthrough.as_deref(), Some("term_kb"));
+
+    // Once Attached arrives, TUI enters TERMINAL passthrough automatically; `ctrl+g` then `q` exits!
+    let _ = app.reduce(AppEvent::Termd(TermdClientEvent::Attached {
+        term_id: "term_kb".to_string(),
+        channel_id: 1,
+        generation: 1,
+        history_end_line: 0,
+        modes: WireTermModes::default(),
+        facts: SessionFacts::default(),
+        size_control: SizeControlPayload {
+            action: SizeControlAction::Grant,
+            leader_client_id: Some("tui".to_string()),
+            cols: 68,
+            rows: 24,
+        },
+    }));
+    assert_eq!(app.term_input.mode, TerminalInputMode::Passthrough);
+
+    // Custom prefix `ctrl+g` then custom exit `q` exits back to NAV.
+    let _ = app.reduce(AppEvent::Key(KeyEvent::new(
+        KeyCode::Char('g'),
+        KeyModifiers::CONTROL,
+    )));
+    let _ = app.reduce(key(KeyCode::Char('q')));
+    assert_eq!(app.term_input.mode, TerminalInputMode::Navigation);
+
+    // Custom focus_terminal `F3` re-enters TERMINAL passthrough.
+    let _ = app.reduce(key(KeyCode::F(3)));
+    assert_eq!(app.term_input.mode, TerminalInputMode::Passthrough);
+}

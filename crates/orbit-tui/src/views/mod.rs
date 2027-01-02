@@ -83,7 +83,57 @@ pub fn render(state: &AppState, frame: &mut Frame) {
 
     if let Some(ref modal) = state.modal {
         modals::render(state, modal, frame, area);
+    } else if state.toast.is_some() && area.width >= 44 && area.height >= 8 {
+        render_floating_toast(state, frame, area, ui.status_bar);
     }
+}
+
+/// Render a lightweight bottom-right floating toast pill just above the status bar so
+/// transient feedback stands out without displacing status bar shortcut hints.
+fn render_floating_toast(state: &AppState, frame: &mut Frame, area: Rect, status_bar: Rect) {
+    let Some(ref toast) = state.toast else {
+        return;
+    };
+    let theme = &state.theme;
+    let sym = SymbolSet::for_ascii(state.ascii);
+    let accent = match toast.level {
+        ToastLevel::Info => theme.info,
+        ToastLevel::Warn => theme.warning,
+        ToastLevel::Error => theme.error,
+    };
+    let max_pill_w = area.width.saturating_sub(4).clamp(16, 68);
+    let max_text_w = max_pill_w.saturating_sub(4) as usize;
+    let text = truncate_display(&toast.text, max_text_w, state.ascii);
+    let pill_w = (UnicodeWidthStr::width(text.as_str()) as u16)
+        .saturating_add(4)
+        .min(max_pill_w);
+    let x = area.right().saturating_sub(pill_w.saturating_add(1));
+    let y = status_bar.y.saturating_sub(1);
+    let pill_rect = Rect::new(x, y, pill_w, 1);
+    let bg = theme.modal_surface_style().bg.unwrap_or(theme.surface_2);
+    frame.render_widget(ratatui::widgets::Clear, pill_rect);
+    let line = Line::from(vec![
+        Span::styled(
+            sym.focus_bar,
+            Style::default()
+                .fg(accent)
+                .bg(bg)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(" ", Style::default().bg(bg)),
+        Span::styled(
+            text,
+            Style::default()
+                .fg(accent)
+                .bg(bg)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(" ", Style::default().bg(bg)),
+    ]);
+    frame.render_widget(
+        Paragraph::new(line).style(Style::default().bg(bg)),
+        pill_rect,
+    );
 }
 
 /// Highlight case-insensitive occurrences of `query` inside a rendered line using
@@ -582,7 +632,11 @@ fn render_status_bar(state: &AppState, frame: &mut Frame, area: Rect) {
         ));
     }
 
-    if let Some(ref toast) = state.toast {
+    // When the floating bottom-right toast pill is rendered (`modal.is_none()` and viewport
+    // wide/tall enough), omit duplicate inline text so status-bar chips & hints stay clean.
+    let show_inline_toast = state.toast.is_some()
+        && (state.modal.is_some() || area.width < 44 || state.terminal_size.1 < 8);
+    if show_inline_toast && let Some(ref toast) = state.toast {
         let color = match toast.level {
             ToastLevel::Info => theme.info,
             ToastLevel::Warn => theme.warning,
@@ -601,53 +655,65 @@ fn render_status_bar(state: &AppState, frame: &mut Frame, area: Rect) {
         ));
     }
 
-    // Right zone: 3–4 high-frequency shortcuts for current Tab + current mode.
+    // Right zone: 3–4 high-frequency shortcuts for current Tab + current mode (driven by `state.keymap`).
+    let km = &state.keymap;
     let mouse_chip = if state.mouse_capture {
         "m mouse:on"
     } else {
         "m mouse:off"
     };
-    let theme_chip = format!("T {}", theme.kind.as_str());
+    let theme_chip = format!("{} {}", km.cycle_theme.label, theme.kind.as_str());
+    let help_lbl = km.open_help.label.as_str();
     let (full_hints, compact_hints) = match state.active_mode {
         ViewMode::Live => {
             if state.selected_native_term_id().is_some() {
-                let pfx = state.term_input.prefix.label.as_str();
+                let pfx = km.terminal_prefix.label.as_str();
+                let exit_k = km.exit_terminal.label.as_str();
+                let bar_k = km.toggle_sidebar.label.as_str();
+                let focus_k = km.focus_terminal.label.as_str();
+                let spawn_k = km.spawn_seat.label.as_str();
                 match state.term_input.mode {
                     crate::input_router::TerminalInputMode::Passthrough => (
-                        format!("{pfx} Esc nav{sep}{pfx} b bar{sep}{pfx} [ copy "),
-                        format!("{pfx} Esc nav "),
+                        format!("{pfx} {exit_k} nav{sep}{pfx} {bar_k} bar{sep}{pfx} [ copy "),
+                        format!("{pfx} {exit_k} nav "),
                     ),
                     crate::input_router::TerminalInputMode::CopyScrollback => (
                         format!("j/k scroll{sep}y copy{sep}q/Esc live "),
                         "q/Esc live ".to_string(),
                     ),
                     crate::input_router::TerminalInputMode::Navigation => (
-                        format!("Enter focus{sep}n spawn{sep}i info{sep}? help "),
-                        format!("n spawn{sep}? help "),
+                        format!(
+                            "{focus_k} focus{sep}{spawn_k} spawn{sep}i info{sep}{help_lbl} help "
+                        ),
+                        format!("{spawn_k} spawn{sep}{help_lbl} help "),
                     ),
                 }
             } else {
+                let spawn_k = km.spawn_seat.label.as_str();
                 (
-                    format!("n spawn{sep}m view{sep}f follow{sep}? help "),
-                    format!("n spawn{sep}? help "),
+                    format!("{spawn_k} spawn{sep}m view{sep}f follow{sep}{help_lbl} help "),
+                    format!("{spawn_k} spawn{sep}{help_lbl} help "),
                 )
             }
         }
-        ViewMode::Files => (
-            format!("f find{sep}d diff{sep}/ search{sep}? help "),
-            format!("f find{sep}? help "),
-        ),
+        ViewMode::Files => {
+            let diff_k = km.open_diff.label.as_str();
+            (
+                format!("f find{sep}{diff_k} diff{sep}/ search{sep}{help_lbl} help "),
+                format!("f find{sep}{help_lbl} help "),
+            )
+        }
         ViewMode::Diff => (
-            format!("g scope{sep}m tree/br{sep}v split{sep}H hist{sep}? help "),
-            format!("g scope{sep}? help "),
+            format!("g scope{sep}m tree/br{sep}v split{sep}H hist{sep}{help_lbl} help "),
+            format!("g scope{sep}{help_lbl} help "),
         ),
         ViewMode::Board => (
-            format!("q quit{sep}{mouse_chip}{sep}{theme_chip}{sep}? help "),
-            format!("q quit{sep}? help "),
+            format!("q quit{sep}{mouse_chip}{sep}{theme_chip}{sep}{help_lbl} help "),
+            format!("q quit{sep}{help_lbl} help "),
         ),
     };
-    let short_hints = format!("q quit{sep}? help ");
-    let tiny_hints = "? help ".to_string();
+    let short_hints = format!("q quit{sep}{help_lbl} help ");
+    let tiny_hints = format!("{help_lbl} help ");
 
     let left_w: usize = left_spans
         .iter()
@@ -655,7 +721,7 @@ fn render_status_bar(state: &AppState, frame: &mut Frame, area: Rect) {
         .sum();
     let total_w = area.width as usize;
 
-    let right_text = if state.toast.is_some() {
+    let right_text = if show_inline_toast {
         if left_w + UnicodeWidthStr::width(short_hints.as_str()) + 2 <= total_w {
             short_hints
         } else if left_w + UnicodeWidthStr::width(tiny_hints.as_str()) < total_w {

@@ -597,7 +597,7 @@ fn global_settings_path() -> Option<PathBuf> {
 
 fn read_theme_from_settings(path: &Path) -> Option<ThemeKind> {
     let raw = fs::read_to_string(path).ok()?;
-    let val: Value = serde_json::from_str(&raw).ok()?;
+    let val: Value = orbit_core::settings::parse_jsonc_str(&raw).ok()?;
     let theme_str = val
         .get("tui")
         .and_then(|t| t.get("theme"))
@@ -608,10 +608,10 @@ fn read_theme_from_settings(path: &Path) -> Option<ThemeKind> {
 
 fn read_borders_from_settings(path: &Path) -> Option<BorderMode> {
     let raw = fs::read_to_string(path).ok()?;
-    let val: Value = serde_json::from_str(&raw).ok()?;
+    let val: Value = orbit_core::settings::parse_jsonc_str(&raw).ok()?;
     let mode_str = val
         .get("tui")
-        .and_then(|t| t.get("borders"))
+        .and_then(|t| t.get("borders").or_else(|| t.get("border_mode")))
         .and_then(Value::as_str)?;
     BorderMode::parse(mode_str)
 }

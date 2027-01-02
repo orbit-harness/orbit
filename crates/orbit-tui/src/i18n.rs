@@ -146,8 +146,8 @@ impl UiLang {
 
     pub fn live_no_sessions(self) -> &'static str {
         match self {
-            Self::En => "No active ACP sessions",
-            Self::Zh => "暂无活跃 ACP 会话",
+            Self::En => "No agent seats",
+            Self::Zh => "暂无智能体席位",
         }
     }
 }

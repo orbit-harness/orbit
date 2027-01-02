@@ -95,7 +95,8 @@ Use these first. The tables below list every subcommand.
 | `orbit mode` | Configure `auto-wake` (default; `always-on` accepted as alias) vs `manual`, `--acp-permissions supervised\|workspace_auto`, `--max-hops` (default `50`), `--reset-hops` (`--by` optional, defaults to `human`) |
 | `orbit wake` | Explicitly enqueue a wake for a bound role (`--force` bypasses soft draft/busy deferrals while keeping policy & seat checks) |
 | `orbit daemon start\|status\|stop\|tick` | Manage the optional background `orbitd` wake daemon (`start --background`) |
-| `orbit termd serve\|ls\|stop` | Manage Orbit's built-in native PTY server (`orbit-termd`) backing `native_termd` seats and `orbit tui` `Agents` |
+| `orbit termd serve\|status\|ls\|stop` | Manage Orbit's built-in native PTY server (`orbit-termd`) backing `native_termd` seats and `orbit tui` `Agents` |
+| `orbit config template [--write]` | Print (or write to `~/.config/orbit/share/settings.example.jsonc`) the commented, module-categorized global JSONC config template |
 | `orbit run` | Run a wrapped persistent session (binds seat on start, auto-unbinds on exit) |
 
 ---

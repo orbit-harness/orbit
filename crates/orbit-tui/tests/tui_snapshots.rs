@@ -238,7 +238,7 @@ fn scenario_01_responsive_breakpoints_and_ascii_fallback() {
         "single_stage",
     );
 
-    for (width, height, expected_rail) in [(140, 40, 27), (100, 30, 27), (80, 24, 26)] {
+    for (width, height, expected_rail) in [(140, 40, 27), (100, 30, 27), (90, 24, 27)] {
         let state = fx.app(Some("needs_ok"), false, false, width, height);
         assert_eq!(state.rail_width(), expected_rail);
         let ui = orbit_tui::layout::compute_layout(
@@ -254,6 +254,12 @@ fn scenario_01_responsive_breakpoints_and_ascii_fallback() {
         assert!(screen.contains("NEEDS YOU"), "missing attention rail group");
         assert!(screen.contains("ACTIVE"), "missing active rail group");
     }
+
+    // Below the default 90-col auto-collapse threshold, sidebar auto-hides across all tabs.
+    let narrow_80 = fx.app(Some("needs_ok"), false, false, 80, 24);
+    assert!(!narrow_80.rail_visible);
+    assert!(!narrow_80.live.sidebar_visible);
+    assert!(!narrow_80.diff.sidebar_visible);
 
     let mut narrow = fx.app(Some("needs_ok"), false, false, 60, 20);
     assert!(!narrow.rail_visible);

@@ -95,7 +95,8 @@
 | `orbit mode` | 设置 `auto-wake`（默认；兼容别名 `always-on`）或 `manual`、`--acp-permissions`、`--max-hops`（默认 `50`）、`--reset-hops`（`--by` 可省略，默认 `human`） |
 | `orbit wake` | 为已绑定角色显式入队唤醒（`--force` 可绕过草稿/忙碌软延迟，仍保留策略与席位检查） |
 | `orbit daemon start\|status\|stop\|tick` | 管理后台唤醒守护进程 `orbitd` |
-| `orbit termd serve\|ls\|stop` | 管理内置原生 PTY 服务端 `orbit-termd`（驱动 `native_termd` 席位与 `orbit tui`「智能体」内嵌终端） |
+| `orbit termd serve\|status\|ls\|stop` | 管理内置原生 PTY 服务端 `orbit-termd`（驱动 `native_termd` 席位与 `orbit tui`「智能体」内嵌终端） |
+| `orbit config template [--write]` | 打印（或写入 `~/.config/orbit/share/settings.example.jsonc`）按模块分组、带注释的全局 JSONC 配置模板 |
 | `orbit run` | 托管运行会话（启动自动绑定、退出自动解绑） |
 
 ---

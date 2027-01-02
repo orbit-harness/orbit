@@ -824,7 +824,8 @@ fn scenario_04_unbind_modal_removes_seat_from_sessions_and_state() {
     assert!(after_first.contains("planner/p1"));
     assert!(after_first.contains("pi_rpc"));
     assert_eq!(state.displayed_roster_roles(), vec!["planner"]);
-    let body_without_toast: String = after_first.lines().take(49).collect::<Vec<_>>().join("\n");
+    // Exclude both the bottom status bar (row 49) and the floating toast pill above it (row 48).
+    let body_without_toast: String = after_first.lines().take(48).collect::<Vec<_>>().join("\n");
     assert!(!body_without_toast.contains("executor/e1"));
 
     // Unbind the remaining planner seat with 'y'.

@@ -10,7 +10,7 @@ impl AppState {
         self.sync_live_viewport_scroll();
     }
 
-    pub fn enter_live_mode_for_role(&mut self, role: &str) {
+    pub fn enter_live_mode_for_role(&mut self, role: &str) -> Vec<AppAction> {
         self.enter_live_mode();
         let matched = self
             .live
@@ -39,52 +39,62 @@ impl AppState {
         }
         self.live.focus = LiveFocus::Transcript;
         self.sync_live_viewport_scroll();
+        let mut actions = self.sync_native_term_attachment();
+        if self.board_click_enters_terminal
+            && !self.inline
+            && !self.readonly
+            && let Some(term_id) = self.selected_native_term_id()
+        {
+            if self.is_native_term_ready(&term_id) {
+                self.term_input
+                    .enter_passthrough(self.inline, self.readonly);
+                actions.push(AppAction::TermdFocus {
+                    term_id,
+                    focused: true,
+                });
+            } else {
+                self.pending_auto_passthrough = Some(term_id);
+            }
+        }
+        actions
     }
 
-    /// Toggle the left sidebar across any of the 4 modes (`b`, `[` in Navigation, or `ctrl+] b`).
+    /// Synchronize sidebar visibility across all 4 tabs (`Board`, `Agents`, `Files`, `Diff`)
+    /// so switching tabs never causes layout jumps.
+    pub fn set_sidebar_visible(&mut self, visible: bool) {
+        self.rail_visible = visible;
+        self.live.sidebar_visible = visible;
+        self.diff.sidebar_visible = visible;
+        if !visible {
+            if self.focus == FocusPane::Rail {
+                self.focus = FocusPane::Main;
+            }
+            self.live.focus = LiveFocus::Transcript;
+            self.diff.focus_sidebar = false;
+        }
+    }
+
+    /// Toggle the shared left sidebar across all 4 modes (`b`, `[` in Navigation, or `ctrl+] b`).
     /// When collapsing/expanding inside `Agents` with a ready native `termd` terminal, emits
     /// `AppAction::TermdResize` for the updated PTY dimensions.
     pub fn toggle_active_sidebar(&mut self) -> Vec<AppAction> {
-        match self.active_mode {
-            ViewMode::Diff => {
-                self.diff.sidebar_visible = !self.diff.sidebar_visible;
-                if !self.diff.sidebar_visible {
-                    self.diff.focus_sidebar = false;
-                }
-                self.set_toast(
-                    ToastLevel::Info,
-                    if self.diff.sidebar_visible {
-                        "Diff sidebar: shown"
-                    } else {
-                        "Diff sidebar: hidden"
-                    },
-                );
-                Vec::new()
-            }
-            ViewMode::Live => {
-                self.live.sidebar_visible = !self.live.sidebar_visible;
-                if !self.live.sidebar_visible {
-                    self.live.focus = LiveFocus::Transcript;
-                }
-                self.set_toast(
-                    ToastLevel::Info,
-                    if self.live.sidebar_visible {
-                        "Agents sidebar: shown"
-                    } else {
-                        "Agents sidebar: hidden"
-                    },
-                );
-                self.emit_deduped_native_term_resize()
-            }
-            ViewMode::Board | ViewMode::Files => {
-                self.rail_visible = !self.rail_visible;
-                self.rail_user_override = Some(self.rail_visible);
-                if !self.rail_visible && self.focus == FocusPane::Rail {
-                    self.focus = FocusPane::Main;
-                }
-                Vec::new()
-            }
-        }
+        let current = match self.active_mode {
+            ViewMode::Diff => self.diff.sidebar_visible,
+            ViewMode::Live => self.live.sidebar_visible,
+            ViewMode::Board | ViewMode::Files => self.rail_visible,
+        };
+        let next = !current;
+        self.set_sidebar_visible(next);
+        self.rail_user_override = Some(next);
+        self.set_toast(
+            ToastLevel::Info,
+            if next {
+                "Sidebar: shown"
+            } else {
+                "Sidebar: hidden"
+            },
+        );
+        self.emit_deduped_native_term_resize()
     }
 
     /// Toggle the bottom `runs/*.log` split pane (`l` or Command Palette `Toggle logs`).

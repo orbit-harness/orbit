@@ -337,7 +337,7 @@ pub fn render(state: &AppState, modal: &ModalState, frame: &mut Frame, area: Rec
                         .add_modifier(Modifier::BOLD),
                 )
             };
-            let cmd = |keys: &'static str, desc: &'static str| {
+            let cmd = |keys: String, desc: &'static str| {
                 Line::from(vec![
                     Span::styled(
                         format!("    {keys:<18}"),
@@ -349,6 +349,24 @@ pub fn render(state: &AppState, modal: &ModalState, frame: &mut Frame, area: Rec
                     Span::styled(desc, Style::default().fg(theme.muted).bg(modal_bg)),
                 ])
             };
+            let km = &state.keymap;
+            let tabs_lbl = format!(
+                "{} / {} / {} / {}",
+                km.tab_1.label, km.tab_2.label, km.tab_3.label, km.tab_4.label
+            );
+            let sidebar_lbl = format!(
+                "{} / [ / {} {}",
+                km.toggle_sidebar.label, km.terminal_prefix.label, km.toggle_sidebar.label
+            );
+            let theme_lbl = format!("{} / B / m", km.cycle_theme.label);
+            let pal_help_lbl = format!("{} / {} / q", km.command_palette.label, km.open_help.label);
+            let docs_logs_lbl = format!("s / w / {} / e", km.toggle_logs.label);
+            let spawn_lbl = format!("{} / {}", km.spawn_seat.label, km.new_task.label);
+            let focus_exit_lbl = format!(
+                "{} / {} {}",
+                km.focus_terminal.label, km.terminal_prefix.label, km.exit_terminal.label
+            );
+            let files_diff_lbl = format!("{} / r / E / C", km.open_diff.label);
             let help_text = vec![
                 Line::styled(
                     "  Orbit TUI Cockpit — Keymap Reference",
@@ -359,57 +377,90 @@ pub fn render(state: &AppState, modal: &ModalState, frame: &mut Frame, area: Rec
                 ),
                 Line::default(),
                 sec("1. Navigation & Shell"),
-                cmd("1 / 2 / 3 / 4", "Switch Board / Agents / Files / Diff"),
-                cmd("Tab / Shift-Tab", "Switch pane focus / cycle open tasks"),
-                cmd("j / k / ↑ / ↓", "Move cursor or scroll focused pane"),
-                cmd("Enter / Space", "Activate item / fold or unfold section"),
-                cmd("b / [ / ctrl+] b", "Collapse or expand left sidebar"),
-                cmd("T / B / m", "Cycle theme / border style / mouse capture"),
-                cmd("/ / n / N", "In-pane search / next / prev match"),
-                cmd("Ctrl-P / ? / q", "Command palette / Help / Quit"),
+                cmd(tabs_lbl, "Switch Board / Agents / Files / Diff"),
+                cmd(
+                    "Tab / Shift-Tab".to_string(),
+                    "Switch pane focus / cycle open tasks",
+                ),
+                cmd(
+                    "j / k / ↑ / ↓".to_string(),
+                    "Move cursor or scroll focused pane",
+                ),
+                cmd(
+                    "Enter / Space".to_string(),
+                    "Activate item / fold or unfold section",
+                ),
+                cmd(sidebar_lbl, "Collapse or expand left sidebar (all tabs)"),
+                cmd(theme_lbl, "Cycle theme / border style / mouse capture"),
+                cmd(
+                    "/ / n / N".to_string(),
+                    "In-pane search / next / prev match",
+                ),
+                cmd(pal_help_lbl, "Command palette / Help / Quit"),
                 Line::default(),
                 sec("2. Board & Task Coordination"),
-                cmd("n", "Create new task"),
+                cmd("n".to_string(), "Create new task"),
                 cmd(
-                    "h / D / S / a",
+                    "h / D / S / a".to_string(),
                     "Handoff / Decide / Set-State / Answer card",
                 ),
-                cmd("M / W / U", "Auto-wake toggle / Wake role / Unbind seat"),
-                cmd("s / w / l / e", "Cycle docs / wrap / logs split / $EDITOR"),
                 cmd(
-                    "c / C / x / p / r",
+                    "M / W / U".to_string(),
+                    "Auto-wake toggle / Wake role / Unbind seat",
+                ),
+                cmd(docs_logs_lbl, "Cycle docs / wrap / logs split / $EDITOR"),
+                cmd(
+                    "c / C / x / p / r".to_string(),
                     "Closed / Claims / Release / Pickup / Refresh",
                 ),
                 Line::default(),
                 sec("3. Agents (Native Terminal & ACP)"),
-                cmd("n / N", "Spawn & bind agent / Create new task"),
-                cmd("Enter / ctrl+] Esc", "Focus TERMINAL input / exit to NAV"),
-                cmd("← / →", "Fold or unfold sidebar tree / switch pane"),
-                cmd("i / r / u", "Seat details / restart exited / unbind seat"),
+                cmd(spawn_lbl, "Spawn & bind agent / Create new task"),
+                cmd(focus_exit_lbl, "Focus TERMINAL input / exit to NAV"),
                 cmd(
-                    "m / v / t / f / R",
+                    "← / →".to_string(),
+                    "Fold or unfold sidebar tree / switch pane",
+                ),
+                cmd(
+                    "i / r / u".to_string(),
+                    "Seat details / restart exited / unbind seat",
+                ),
+                cmd(
+                    "m / v / t / f / R".to_string(),
                     "Single-Merged / thoughts / tools / follow / filter",
                 ),
-                cmd("a / y / n", "Inline [PERM] choose / allow once / cancel"),
+                cmd(
+                    "a / y / n".to_string(),
+                    "Inline [PERM] choose / allow once / cancel",
+                ),
                 Line::default(),
                 sec("4. Files & Diff"),
-                cmd("f / F", "Fuzzy find files / Live workspace grep"),
                 cmd(
-                    "d / r / E / C",
+                    "f / F".to_string(),
+                    "Fuzzy find files / Live workspace grep",
+                ),
+                cmd(
+                    files_diff_lbl,
                     "Files: open Diff / raw md / expand-collapse dirs",
                 ),
-                cmd("g / m / H", "Diff: cycle 6 scopes / tree↔branch / History"),
                 cmd(
-                    "v / z / ]c / [c",
+                    "g / m / H".to_string(),
+                    "Diff: cycle 6 scopes / tree↔branch / History",
+                ),
+                cmd(
+                    "v / z / ]c / [c".to_string(),
                     "Diff: side-by-side / full context / next-prev hunk",
                 ),
-                cmd("V then h", "Quote visual line range into Handoff"),
+                cmd(
+                    "V then h".to_string(),
+                    "Quote visual line range into Handoff",
+                ),
             ];
             let help_len = help_text.len();
             let p = Paragraph::new(help_text)
                 .scroll((*scroll, 0))
                 .block(modal_block(
-                    " Help (? / Esc / q to close) ".to_string(),
+                    format!(" Help ({} / Esc / q to close) ", km.open_help.label),
                     Style::default().fg(theme.accent),
                     theme,
                     &sym,
