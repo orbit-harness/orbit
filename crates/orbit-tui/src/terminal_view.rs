@@ -110,6 +110,9 @@ pub struct TerminalMirror {
     pub new_lines_while_scrolled: usize,
     pub exited: Option<(Option<i32>, Option<String>)>,
     pub last_sent_resize: Option<(u16, u16)>,
+    /// True after `TermdAttach` / `Attached` until the initial `DataOut` snapshot (or resync /
+    /// exit / disconnect) lands so the runtime avoids flashing a blank mirror frame.
+    pub awaiting_initial_snapshot: bool,
     /// Last rendered local viewport height in rows (used for scroll clamping & plain-text copy).
     last_viewport_rows: Cell<usize>,
     /// Top row index within the live PTY snapshot (`0..pty_rows`) anchored on the last render
@@ -142,6 +145,7 @@ impl TerminalMirror {
             new_lines_while_scrolled: 0,
             exited: None,
             last_sent_resize: None,
+            awaiting_initial_snapshot: false,
             last_viewport_rows: Cell::new(0),
             last_live_top_row: Cell::new(0),
             last_anchored_dims: Cell::new((0, 0)),
@@ -175,8 +179,10 @@ impl TerminalMirror {
         self.facts = facts.clone();
         if facts.liveness == TermLiveness::Exited {
             self.exited = Some((facts.exit_code, facts.signal));
+            self.awaiting_initial_snapshot = false;
         } else {
             self.exited = None;
+            self.awaiting_initial_snapshot = true;
         }
         if size_control.action == SizeControlAction::Grant
             && size_control.leader_client_id.is_some()
@@ -207,6 +213,7 @@ impl TerminalMirror {
         let _ = self.vt.take_responses();
         self.modes = vt_modes;
         self.base_abs_line = payload.history_end_line;
+        self.awaiting_initial_snapshot = false;
     }
 
     /// Resize the local VT mirror to match confirmed server `SizeControl` dimensions.
@@ -363,6 +370,9 @@ impl TerminalMirror {
     }
 
     pub fn apply_data_out(&mut self, bytes: &[u8]) {
+        if !bytes.is_empty() {
+            self.awaiting_initial_snapshot = false;
+        }
         if self.scroll_offset > 0 {
             self.rebase_if_viewport_changed();
         }
@@ -418,6 +428,7 @@ impl TerminalMirror {
 
     pub fn apply_exited(&mut self, exit_code: Option<i32>, signal: Option<String>) {
         self.exited = Some((exit_code, signal.clone()));
+        self.awaiting_initial_snapshot = false;
         self.facts.liveness = TermLiveness::Exited;
         self.facts.exit_code = exit_code;
         self.facts.signal = signal;

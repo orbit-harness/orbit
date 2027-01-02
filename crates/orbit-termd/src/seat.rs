@@ -562,6 +562,7 @@ pub fn spawn_seat(
         resync_credit_notified: BTreeSet::new(),
         resync_retry_at: None,
         pending_resize: None,
+        last_pty_resize_at: None,
         auto_txn: None,
         config,
         events_tx,
@@ -602,6 +603,7 @@ struct SeatActor {
     resync_credit_notified: BTreeSet<ClientSlotKey>,
     resync_retry_at: Option<Instant>,
     pending_resize: Option<(u16, u16, Instant)>,
+    last_pty_resize_at: Option<Instant>,
     auto_txn: Option<ActiveAutoInputTxn>,
     config: SeatRuntimeConfig,
     events_tx: broadcast::Sender<RpcNotification>,
@@ -834,11 +836,27 @@ impl SeatActor {
                         let clamped_rows = rows.clamp(6, 200);
                         self.arb.cols = clamped_cols;
                         self.arb.rows = clamped_rows;
-                        self.pending_resize = Some((
-                            clamped_cols,
-                            clamped_rows,
-                            Instant::now() + self.config.resize_coalesce,
-                        ));
+                        let cur_size = self.vt.size();
+                        if cur_size == (clamped_cols, clamped_rows) {
+                            // Skip no-op same-size resizes (and cancel any superseded pending
+                            // resize that returned to the current PTY size) so reopening a
+                            // session at the same dimensions never triggers a spurious SIGWINCH.
+                            self.pending_resize = None;
+                        } else if self.pending_resize.is_none()
+                            && self
+                                .last_pty_resize_at
+                                .is_none_or(|t| t.elapsed() >= self.config.resize_coalesce)
+                        {
+                            // Leading-edge apply when idle: eliminates the 50 ms reopen/claim
+                            // resize delay while still coalescing rapid window-drag bursts.
+                            self.apply_pty_resize(clamped_cols, clamped_rows);
+                        } else {
+                            self.pending_resize = Some((
+                                clamped_cols,
+                                clamped_rows,
+                                Instant::now() + self.config.resize_coalesce,
+                            ));
+                        }
                     }
                     Ok(ResizeDecision::IgnoredNonLeader { reminder }) => {
                         if let Some(tx) = self.clients.get(&slot)
@@ -1553,6 +1571,10 @@ impl SeatActor {
     }
 
     fn apply_pty_resize(&mut self, cols: u16, rows: u16) {
+        self.last_pty_resize_at = Some(Instant::now());
+        if self.vt.size() == (cols, rows) {
+            return;
+        }
         let _ = self.master.resize(PtySize {
             rows,
             cols,

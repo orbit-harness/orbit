@@ -1821,3 +1821,139 @@ async fn credit_needed_rearms_for_growing_snapshot_and_retries_on_full_outbox() 
 
     let _ = handle.terminate().await;
 }
+
+#[tokio::test]
+async fn seat_skips_same_size_resize_and_applies_idle_leading_edge_resize_immediately() {
+    let _serial = SERIAL.lock().await;
+    let temp = TempArea::new("resize-leading");
+    let (events_tx, _) = tokio::sync::broadcast::channel(32);
+    // Use a large coalesce window (300 ms) so we can distinguish immediate leading-edge apply
+    // from trailing-edge debouncing cleanly.
+    let cfg = SeatRuntimeConfig {
+        resize_coalesce: Duration::from_millis(300),
+        pending_enter_settle: Duration::from_millis(100),
+        auto_write_timeout: Duration::from_secs(2),
+        ctrl_c_sigint_fallback: Duration::from_millis(100),
+        scrollback_limit: 200,
+    };
+    let (handle, created) = orbit_termd::seat::spawn_seat(
+        "term_resize_leading".to_string(),
+        1,
+        SessionCreateParams {
+            cwd: temp.path().display().to_string(),
+            argv: vec![
+                "/bin/sh".to_string(),
+                "-c".to_string(),
+                "sleep 30".to_string(),
+            ],
+            env: BTreeMap::new(),
+            cols: 120,
+            rows: 36,
+            labels: BTreeMap::new(),
+        },
+        cfg,
+        events_tx,
+    )
+    .expect("spawn seat");
+
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<Frame>(32);
+    let slot = orbit_protocol::ClientSlotKey::new(1, 1);
+    let attached = handle
+        .attach(
+            slot,
+            "leader".to_string(),
+            ClientRole::Interactive,
+            SessionAttachParams {
+                term_id: created.term_id.clone(),
+                snapshot: SnapshotMode::None,
+                initial_credit_bytes: 65_536,
+                size_leader_eligible: true,
+            },
+            tx,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        attached.result.size_control.action,
+        orbit_protocol::SizeControlAction::Grant
+    );
+
+    // 1. Same-size Resize (120x36) must be a no-op (no spurious SizeControl broadcast).
+    handle
+        .resize(
+            slot,
+            ResizePayload {
+                cols: 120,
+                rows: 36,
+                pixel_w: 960,
+                pixel_h: 576,
+            },
+        )
+        .await;
+    let spurious = tokio::time::timeout(Duration::from_millis(80), rx.recv()).await;
+    assert!(
+        spurious.is_err(),
+        "same-size Resize must not broadcast spurious SizeControl, got {spurious:?}"
+    );
+
+    // 2. First differing-size Resize while idle (100x28) must apply IMMEDIATELY (leading-edge,
+    //    well under the 300 ms coalesce window).
+    let t0 = Instant::now();
+    handle
+        .resize(
+            slot,
+            ResizePayload {
+                cols: 100,
+                rows: 28,
+                pixel_w: 800,
+                pixel_h: 448,
+            },
+        )
+        .await;
+    let sc1 = tokio::time::timeout(Duration::from_millis(150), rx.recv())
+        .await
+        .expect("leading-edge resize should apply well before 300 ms coalesce window")
+        .expect("size_control frame");
+    assert_eq!(sc1.kind, FrameKind::SizeControl);
+    let p1: orbit_protocol::SizeControlPayload = sc1.decode_json().unwrap();
+    assert_eq!((p1.cols, p1.rows), (100, 28));
+    assert!(
+        t0.elapsed() < Duration::from_millis(200),
+        "leading-edge resize took too long: {:?}",
+        t0.elapsed()
+    );
+
+    // 3. Rapid follow-up resizes within the 300 ms coalesce window coalesce into one trailing-edge
+    //    SizeControl with the latest dimensions (90x24).
+    handle
+        .resize(
+            slot,
+            ResizePayload {
+                cols: 96,
+                rows: 26,
+                pixel_w: 768,
+                pixel_h: 416,
+            },
+        )
+        .await;
+    handle
+        .resize(
+            slot,
+            ResizePayload {
+                cols: 90,
+                rows: 24,
+                pixel_w: 720,
+                pixel_h: 384,
+            },
+        )
+        .await;
+    let sc2 = tokio::time::timeout(Duration::from_secs(1), rx.recv())
+        .await
+        .expect("coalesced trailing-edge resize timeout")
+        .expect("size_control frame #2");
+    assert_eq!(sc2.kind, FrameKind::SizeControl);
+    let p2: orbit_protocol::SizeControlPayload = sc2.decode_json().unwrap();
+    assert_eq!((p2.cols, p2.rows), (90, 24));
+
+    let _ = handle.terminate().await;
+}

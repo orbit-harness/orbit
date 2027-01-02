@@ -943,8 +943,8 @@ fn agents_tab_mouse_matrix_spawn_modal_and_inline_readonly_guards() {
     );
     let attach_actions = app.reduce(AppEvent::Termd(native_attached_event(
         "term_demo",
-        expected_dims.0,
-        expected_dims.1,
+        expected_dims.0.saturating_sub(10).max(40),
+        expected_dims.1.saturating_sub(4).max(12),
     )));
     assert!(
         attach_actions.iter().any(|a| matches!(
@@ -952,12 +952,24 @@ fn agents_tab_mouse_matrix_spawn_modal_and_inline_readonly_guards() {
             AppAction::TermdResize { term_id, cols, rows }
                 if term_id == "term_demo" && (*cols, *rows) == expected_dims
         )),
-        "Attach ACK must emit TermdResize with latest viewport dims: {attach_actions:?}"
+        "Attach ACK with differing server dims must emit TermdResize with latest viewport dims: {attach_actions:?}"
+    );
+    assert!(
+        app.term_mirrors
+            .get("term_demo")
+            .is_some_and(|m| m.awaiting_initial_snapshot),
+        "mirror must await initial snapshot until DataOut arrives"
     );
     let data_actions = app.reduce(AppEvent::Termd(TermdClientEvent::DataOut {
         term_id: "term_demo".to_string(),
         bytes: b"\x1b[2J\x1b[HHELLO_AGENTS_TERMINAL\r\nlive prompt> ".to_vec(),
     }));
+    assert!(
+        app.term_mirrors
+            .get("term_demo")
+            .is_some_and(|m| !m.awaiting_initial_snapshot),
+        "initial DataOut must clear awaiting_initial_snapshot"
+    );
     assert!(
         data_actions.iter().any(|a| matches!(
             a,
@@ -2891,4 +2903,120 @@ async fn termd_client_claim_size_leader_rpc_sends_resize_only_when_dimensions_di
 
     server_task.await.unwrap();
     client.shutdown();
+}
+
+#[test]
+fn attach_skips_spurious_same_size_or_non_leader_resize_and_tracks_initial_snapshot_flag() {
+    let (_repo, mut app) = fixture_with_native_seat("reopen-no-spurious-resize", false, false);
+    let _ = select_native_agents(&mut app);
+    let viewport = app.native_terminal_viewport_dims().expect("viewport dims");
+    assert!(
+        app.term_mirrors
+            .get("term_demo")
+            .is_some_and(|m| m.awaiting_initial_snapshot),
+        "TermdAttach must mark mirror awaiting_initial_snapshot"
+    );
+
+    // 1. Reopen as Size Leader with IDENTICAL PTY dimensions -> must NOT emit spurious TermdResize
+    //    (which would trigger a redundant SIGWINCH redraw flash in orbit-termd).
+    let same_size_actions = app.reduce(AppEvent::Termd(native_attached_event(
+        "term_demo",
+        viewport.0,
+        viewport.1,
+    )));
+    assert!(
+        !same_size_actions
+            .iter()
+            .any(|a| matches!(a, AppAction::TermdResize { .. })),
+        "same-size Grant must not emit spurious TermdResize: {same_size_actions:?}"
+    );
+    assert_eq!(
+        app.term_mirrors.get("term_demo").unwrap().last_sent_resize,
+        Some(viewport)
+    );
+    assert!(
+        app.term_mirrors
+            .get("term_demo")
+            .unwrap()
+            .awaiting_initial_snapshot
+    );
+
+    // Initial DataOut clears awaiting_initial_snapshot.
+    app.reduce(AppEvent::Termd(TermdClientEvent::DataOut {
+        term_id: "term_demo".to_string(),
+        bytes: b"\x1b[2J\x1b[HREADY".to_vec(),
+    }));
+    assert!(
+        !app.term_mirrors
+            .get("term_demo")
+            .unwrap()
+            .awaiting_initial_snapshot
+    );
+
+    // 2. Reopen as NON-LEADER (SizeControlAction::Status) with differing PTY dimensions ->
+    //    must NOT emit doomed TermdResize.
+    let status_actions = app.reduce(AppEvent::Termd(TermdClientEvent::Attached {
+        term_id: "term_demo".to_string(),
+        channel_id: 2,
+        generation: 1,
+        history_end_line: 0,
+        modes: orbit_protocol::WireTermModes::default(),
+        facts: orbit_protocol::SessionFacts::default(),
+        size_control: SizeControlPayload {
+            action: SizeControlAction::Status,
+            leader_client_id: Some("other-terminal".to_string()),
+            cols: viewport.0.saturating_add(20),
+            rows: viewport.1.saturating_add(8),
+        },
+    }));
+    assert!(
+        !status_actions
+            .iter()
+            .any(|a| matches!(a, AppAction::TermdResize { .. })),
+        "non-leader Status attach must not emit doomed TermdResize: {status_actions:?}"
+    );
+    assert!(
+        app.term_mirrors
+            .get("term_demo")
+            .unwrap()
+            .awaiting_initial_snapshot
+    );
+
+    // Disconnected clears awaiting_initial_snapshot cleanly.
+    app.reduce(AppEvent::Termd(TermdClientEvent::Disconnected {
+        reason: "closed".to_string(),
+    }));
+    assert!(
+        !app.term_mirrors
+            .get("term_demo")
+            .unwrap()
+            .awaiting_initial_snapshot
+    );
+
+    // 3. Exited session Attach ACK does not stay stuck awaiting_initial_snapshot.
+    app.reduce(AppEvent::Termd(TermdClientEvent::Attached {
+        term_id: "term_demo".to_string(),
+        channel_id: 3,
+        generation: 1,
+        history_end_line: 0,
+        modes: orbit_protocol::WireTermModes::default(),
+        facts: orbit_protocol::SessionFacts {
+            liveness: orbit_protocol::TermLiveness::Exited,
+            exit_code: Some(0),
+            ..Default::default()
+        },
+        size_control: SizeControlPayload {
+            action: SizeControlAction::Grant,
+            leader_client_id: Some("orbit-tui".to_string()),
+            cols: viewport.0,
+            rows: viewport.1,
+        },
+    }));
+    assert!(
+        !app.term_mirrors
+            .get("term_demo")
+            .unwrap()
+            .awaiting_initial_snapshot,
+        "exited session attach must not wait for initial snapshot"
+    );
 }

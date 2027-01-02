@@ -818,6 +818,7 @@ impl AppState {
             if let Some(m) = self.term_mirrors.get_mut(&old) {
                 m.channel_id = None;
                 m.last_sent_resize = None;
+                m.awaiting_initial_snapshot = false;
             }
             actions.push(AppAction::TermdDetach { term_id: old });
         }
@@ -831,6 +832,7 @@ impl AppState {
                 .or_insert_with(|| crate::terminal_view::TerminalMirror::new(&new_id, cols, rows));
             mirror.channel_id = None;
             mirror.last_sent_resize = None;
+            mirror.awaiting_initial_snapshot = true;
             let eligible = !self.readonly && !self.inline;
             actions.push(AppAction::TermdAttach {
                 term_id: new_id.clone(),
@@ -977,6 +979,7 @@ impl AppState {
                     m.last_sent_resize = None;
                     m.self_client_id = None;
                     m.is_self_size_leader = false;
+                    m.awaiting_initial_snapshot = false;
                 }
                 self.term_input.exit_to_navigation();
                 Vec::new()
@@ -1011,15 +1014,19 @@ impl AppState {
                     && !self.inline
                     && self.attached_term_id.as_deref() == Some(term_id.as_str())
                     && let Some((cols, rows)) = self.native_terminal_viewport_dims()
+                    && let Some(m) = self.term_mirrors.get_mut(&term_id)
+                    && m.is_self_size_leader
                 {
-                    if let Some(m) = self.term_mirrors.get_mut(&term_id) {
-                        m.last_sent_resize = Some((cols, rows));
+                    m.last_sent_resize = Some((cols, rows));
+                    // Only send RESIZE when the server PTY actually differs from our viewport;
+                    // avoiding same-size RESIZE prevents a spurious SIGWINCH redraw flash on reopen.
+                    if m.pty_size() != (cols, rows) {
+                        actions.push(AppAction::TermdResize {
+                            term_id: term_id.clone(),
+                            cols,
+                            rows,
+                        });
                     }
-                    actions.push(AppAction::TermdResize {
-                        term_id: term_id.clone(),
-                        cols,
-                        rows,
-                    });
                 }
                 if self.pending_auto_passthrough.as_deref() == Some(term_id.as_str()) {
                     self.pending_auto_passthrough = None;
@@ -1118,6 +1125,7 @@ impl AppState {
                     mirror.last_sent_resize = None;
                     mirror.self_client_id = None;
                     mirror.is_self_size_leader = false;
+                    mirror.awaiting_initial_snapshot = false;
                 }
                 if self.attached_term_id.as_deref() == Some(term_id.as_str()) {
                     self.term_input.exit_to_navigation();
