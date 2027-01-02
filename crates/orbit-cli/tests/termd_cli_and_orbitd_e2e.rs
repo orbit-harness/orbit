@@ -128,7 +128,7 @@ fn run_fake_agent(mode: &str) -> ! {
         "blocked_resume" => {
             child_out(b"\x1b[2J\x1b[H\x1b[48;1H> \x1b[1;1H");
             child_log("READY", "1");
-            std::thread::sleep(Duration::from_millis(2500));
+            std::thread::sleep(Duration::from_millis(3000));
         }
         "exit_now" => {
             child_out(b"\x1b[2J\x1b[H\x1b[48;1H> ");
@@ -1097,31 +1097,43 @@ async fn orbitd_native_termd_lanes_and_watchdog_e2e() {
     server.track_pid(pid);
     wait_log_contains(&log_blocked, "READY:1", Duration::from_secs(5)).await;
     bind_native_termd_seat(&root, "task_blocked", &blocked_term, Some(1));
-    // Fill most of the ~1022-byte PTY input queue with an automatic (non-human) filler
-    // write while the child ignores stdin, so the subsequent orbitd wake payload (~560
-    // UTF-8 bytes) blocks past `auto_write_timeout`.
+    // Saturate the OS PTY input queue (1 KiB on macOS, 4–64 KiB on Linux) with automatic
+    // (non-human) filler writes while the child ignores stdin, so the PTY writer is blocked
+    // in kernel write() and the subsequent orbitd wake payload deterministically hits
+    // `auto_write_timeout` on every Unix platform.
     let mut filler_orch =
         TermdClient::connect(&server.endpoint, "filler-orch", ClientRole::Orchestrator)
             .await
             .unwrap();
-    let filler_res = filler_orch
-        .inject_wake(&SessionInjectWakeParams {
-            term_id: blocked_term.clone(),
-            expected_generation: Some(1),
-            input: AutomaticInputPayload {
-                ticket_id: "tk_filler".to_string(),
-                op_id: "op_filler".to_string(),
-                text: "F".repeat(800),
-                submit_cr: false,
-                require_idle: false,
-                require_empty_draft: false,
-                quiet_window_ms: 0,
-                seat_status: None,
-            },
-        })
-        .await
-        .unwrap();
-    assert_eq!(filler_res.status, InjectWakeStatus::Delivered);
+    let mut pty_saturated = false;
+    for attempt in 0..8usize {
+        let filler_res = filler_orch
+            .inject_wake(&SessionInjectWakeParams {
+                term_id: blocked_term.clone(),
+                expected_generation: Some(1),
+                input: AutomaticInputPayload {
+                    ticket_id: format!("tk_filler_{attempt}"),
+                    op_id: format!("op_filler_{attempt}"),
+                    text: "F".repeat(64 * 1024),
+                    submit_cr: false,
+                    require_idle: false,
+                    require_empty_draft: false,
+                    quiet_window_ms: 0,
+                    seat_status: None,
+                },
+            })
+            .await
+            .unwrap();
+        if filler_res.status == InjectWakeStatus::Uncertain {
+            pty_saturated = true;
+            break;
+        }
+        assert_eq!(filler_res.status, InjectWakeStatus::Delivered);
+    }
+    assert!(
+        pty_saturated,
+        "expected filler writes to saturate OS PTY input queue before child resumes reading"
+    );
     let huge_msg = "🚀".repeat(1024);
     let blocked_ticket = enqueue_notify(&root, "task_blocked", &huge_msg);
     let report = run_tick(&cfg).await.unwrap();
