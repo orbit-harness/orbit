@@ -20,8 +20,8 @@ Orbit 是一套轻量、本地优先的多 Agent 协同层，**与你现有的�
     # 最新正式版：
     curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh
 
-    # 最新预发布版（v0.3.7-rc.5 — 统一席位状态、非破坏性 Agent Hook 与稳定性修复）：
-    ORBIT_VERSION=v0.3.7-rc.5 curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh
+    # 最新预发布版（v0.3.7-rc.6 — 原生 termd 运行时、内嵌智能体终端与全新曜石驾驶舱）：
+    ORBIT_VERSION=v0.3.7-rc.6 curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh
     ```
 
 === "Windows（PowerShell）"
@@ -30,8 +30,8 @@ Orbit 是一套轻量、本地优先的多 Agent 协同层，**与你现有的�
     # 最新正式版：
     irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
 
-    # 最新预发布版（v0.3.7-rc.5）：
-    $env:ORBIT_VERSION="v0.3.7-rc.5"; irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
+    # 最新预发布版（v0.3.7-rc.6）：
+    $env:ORBIT_VERSION="v0.3.7-rc.6"; irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
     ```
 
     *提示：* 自动将 `orbit.exe` 安装到 `%LOCALAPPDATA%\orbit\bin` 并写入用户 `PATH`（若当前终端未识别 `orbit`，重开一个 PowerShell 窗口即可）。

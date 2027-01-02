@@ -4,6 +4,27 @@ All notable changes to Orbit are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and releases adhere to Semantic Versioning. `orbit update` reads this file to display only the entries between your installed version and the target release.
 
+## [0.3.7-rc.6] - 2027-01-02
+
+Pre-release candidate introducing the native `orbit termd` runtime, embedded interactive agent terminals inside `orbit tui`'s `Agents` tab, a unified 4-tab Obsidian Teal TUI cockpit, and updated defaults & documentation (PR #53, Refs #51):
+
+### Added
+- **Standalone VT Engine (`crates/orbit-vt`):** Zero-Orbit-dependency terminal emulator backed by `alacritty_terminal 0.26` with chunk-invariant scrollback accounting, DEC 2026 synchronized-output flush, and dim-safe `ansi_tail_for_guard`.
+- **Native `orbit termd` Runtime & `orbitd` Live Transport (`crates/orbit-termd`, `crates/orbit-protocol`, `crates/orbit-core`, `crates/orbitd`, `crates/orbit-cli`):**
+  - Single-binary `orbit termd serve|ls|attach|kill` with bounded priority `PtyWriter`, `AutoInputTxn` with `DeliveryStatus::{Unverifiable, Aborted}`, `termd_generation` fencing, OSC 7501/7577 fact tracking, and `orbit bind --transport native_termd --new-session` (with fail-closed lookup and rollback).
+  - Native `orbitd` `NativeTermdTransport`, `SeatStatusSource::Termd` watchdog tracking, harness `interactive_cmd` catalog, and `native_termd` hook isolation across Pi/OpenCode/CLI hooks.
+- **Embedded `Agents` Terminal & Unified 4-Tab Cockpit (`crates/orbit-tui`):**
+  - Embedded interactive `native_termd` agent terminals in Tab `2` (`Agents`) with `AlacrittyVtEngine` mirror, `Ctrl+]` input router (`Navigation` / `TERMINAL` / `COPY`), bracketed paste, Kitty keyboard `Shift+Enter`, `[n]` Spawn & Bind (with multi-seat slot auto-suggestion & `N`/`Ctrl+N` New Task flow), `[r]`/`[u]` exited recovery, `[i]` Seat Details modal, and contextual clickable `termd` status chip.
+  - Unified `ShellLayout` & 4 `OrbitTheme` presets (`obsidian` default, `slate`, `light`, `terminal`), zero-jump 4-tab alignment (`Board` / `Agents` / `Files` / `Diff`), 1-line main headers, Diff `Branch` `[<base>...<head>]` range indicator (including detached HEAD short SHA & narrow header budgeting), and startup `DaemonHealthCheck` `orbitd + termd` option (gated on `native_termd.enabled` and active `always-on` seats).
+
+### Changed
+- **Install Wizard & Auto-Wake Defaults (`orbit-tui`, `orbit-core`, `orbit-cli`):** Promoted `Orbit Native termd (native_termd)` directly below `auto` in the install wizard and raised default `max_hops` from `10` to `50`.
+- **Docs & Preview Assets (`docs/`, `README.md`, `README.zh-CN.md`):** Updated bilingual MkDocs & README quick-start, cowork, TUI, wake-up, reference, and use-case guides (leading 3-step quickstart with `orbit tui` `Agents` shortcuts while preserving legacy `/create-task` / `/bind-task` & CLI paths), regenerated all 4 TUI preview SVGs in Obsidian Teal, and hid the rough `orbit-arch.jpg` embed.
+
+### Fixed
+- Resolved `VtColor::Default` / `WireColor::Default` foreground & background mapping in `orbit-tui`'s `terminal_view.rs` (`theme.fg` / `theme.surface_0`, preserving `Color::Reset` on `Theme::terminal()`) and added `cell.reset()` before painting to eliminate black-on-black text and scrollback stripes.
+- Emitted deduped `TermdResize` when toggling (`l` / Command Palette `act:logs`) or resizing (`[`/`]`) the bottom `runs/*.log` split pane in `Agents` mode, and added an `l hide` dismissal hint.
+
 ## [0.3.7-rc.5] - 2027-01-01
 
 Pre-release candidate resolving all 4 wake-up pipeline issues in Issue #50 (PR #52) plus live multi-task dogfooding fixes across `orbitd`, `orbit-cli`, `orbit-tui`, and skills:

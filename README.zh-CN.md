@@ -31,16 +31,16 @@
 # macOS / Linux（最新正式版）：
 curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh
 
-# 最新预发布版（v0.3.7-rc.5 — 统一席位状态、非破坏性 Agent Hook 与稳定性修复）：
-ORBIT_VERSION=v0.3.7-rc.5 curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh
+# 最新预发布版（v0.3.7-rc.6 — 原生 termd 运行时、内嵌智能体终端与全新曜石驾驶舱）：
+ORBIT_VERSION=v0.3.7-rc.6 curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh
 ```
 
 ```powershell
 # Windows PowerShell（最新正式版 — 自动将 %LOCALAPPDATA%\orbit\bin 写入用户 PATH）：
 irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
 
-# 最新预发布版（v0.3.7-rc.5）：
-$env:ORBIT_VERSION="v0.3.7-rc.5"; irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
+# 最新预发布版（v0.3.7-rc.6）：
+$env:ORBIT_VERSION="v0.3.7-rc.6"; irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
 ```
 
 **2. 直接进入任意项目启动 `orbit tui`** *（无需先手动执行 `orbit init` 或 `orbit daemon start`）*：

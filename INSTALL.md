@@ -16,8 +16,8 @@ For the single-binary Rust `orbit` CLI (bundling native 4-tab `orbit tui`, embed
 ```bash
 # 1. Install the latest stable binary (SHA256SUMS-verified) AND confirm the 1-click Recommended Setup wizard:
 curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh
-# Or try the latest pre-release (v0.3.7-rc.5):
-ORBIT_VERSION=v0.3.7-rc.5 curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh
+# Or try the latest pre-release (v0.3.7-rc.6):
+ORBIT_VERSION=v0.3.7-rc.6 curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh
 # Or: cargo binstall orbit-cli
 ```
 
@@ -26,8 +26,8 @@ ORBIT_VERSION=v0.3.7-rc.5 curl -fsSL https://raw.githubusercontent.com/orbit-har
 ```powershell
 # Downloads orbit.exe (SHA256SUMS-verified), adds %LOCALAPPDATA%\orbit\bin to User PATH, and runs guided setup:
 irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
-# Or try the latest pre-release (v0.3.7-rc.5):
-$env:ORBIT_VERSION="v0.3.7-rc.5"; irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
+# Or try the latest pre-release (v0.3.7-rc.6):
+$env:ORBIT_VERSION="v0.3.7-rc.6"; irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
 ```
 
 ```bash

@@ -2,8 +2,8 @@
 # One-command Orbit CLI installer with fail-closed SHA256SUMS verification.
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh
-#   ORBIT_VERSION=v0.3.7-rc.5 curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh
-#   sh scripts/install.sh [--version v0.3.7-rc.5] [--prefix ~/.local/bin] [--source-dir DIR] [--dry-run] [--no-setup] [--yes] [--force]
+#   ORBIT_VERSION=v0.3.7-rc.6 curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh
+#   sh scripts/install.sh [--version v0.3.7-rc.6] [--prefix ~/.local/bin] [--source-dir DIR] [--dry-run] [--no-setup] [--yes] [--force]
 set -eu
 
 REPO="${ORBIT_RELEASE_REPO:-orbit-harness/orbit}"

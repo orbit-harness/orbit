@@ -20,8 +20,8 @@ Downloads the SHA-256 verified single `orbit` binary (bundling the CLI, the comp
     # Latest stable:
     curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh
 
-    # Latest pre-release (v0.3.7-rc.5 — unified seat status, non-destructive hooks & dogfooding fixes):
-    ORBIT_VERSION=v0.3.7-rc.5 curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh
+    # Latest pre-release (v0.3.7-rc.6 — native termd runtime, embedded Agents TUI & Obsidian cockpit):
+    ORBIT_VERSION=v0.3.7-rc.6 curl -fsSL https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.sh | sh
     ```
 
 === "Windows (PowerShell)"
@@ -30,8 +30,8 @@ Downloads the SHA-256 verified single `orbit` binary (bundling the CLI, the comp
     # Latest stable:
     irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
 
-    # Latest pre-release (v0.3.7-rc.5):
-    $env:ORBIT_VERSION="v0.3.7-rc.5"; irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
+    # Latest pre-release (v0.3.7-rc.6):
+    $env:ORBIT_VERSION="v0.3.7-rc.6"; irm https://raw.githubusercontent.com/orbit-harness/orbit/main/scripts/install.ps1 | iex
     ```
 
     *Note:* Installs `orbit.exe` to `%LOCALAPPDATA%\orbit\bin` and adds it to your User `PATH` automatically (open a new PowerShell window if `orbit` is not recognized yet).
