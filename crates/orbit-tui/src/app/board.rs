@@ -734,6 +734,11 @@ impl AppState {
                 hint: "n (Agents)".into(),
             },
             PaletteItem {
+                id: "act:termd_fit_size".into(),
+                label: "Fit agent terminal to this window (claim size leader)".into(),
+                hint: format!("{} (Agents)", self.keymap.focus_terminal.label),
+            },
+            PaletteItem {
                 id: "act:refresh".into(),
                 label: "Force board refresh".into(),
                 hint: "r".into(),

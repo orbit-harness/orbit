@@ -280,10 +280,7 @@ impl AppState {
                             if self.is_native_term_ready(&term_id) {
                                 self.term_input
                                     .enter_passthrough(self.inline, self.readonly);
-                                actions.push(AppAction::TermdFocus {
-                                    term_id,
-                                    focused: true,
-                                });
+                                actions.extend(self.on_enter_native_passthrough(term_id));
                             } else {
                                 self.pending_auto_passthrough = Some(term_id);
                             }

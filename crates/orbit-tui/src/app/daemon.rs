@@ -656,6 +656,7 @@ impl AppState {
             "act:daemon_stop" => self.trigger_stop_daemon(),
             "act:termd_start" => self.trigger_start_termd(),
             "act:termd_stop" => self.trigger_stop_termd(),
+            "act:termd_fit_size" => self.claim_native_size_leader_and_fit(),
             "act:spawn_agent" => {
                 self.open_spawn_agent_modal();
                 Vec::new()

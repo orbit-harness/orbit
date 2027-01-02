@@ -231,6 +231,11 @@ pub enum AppAction {
         cols: u16,
         rows: u16,
     },
+    TermdClaimSizeLeader {
+        term_id: String,
+        cols: u16,
+        rows: u16,
+    },
     TermdFocus {
         term_id: String,
         focused: bool,

@@ -427,6 +427,15 @@ async fn run_async(opts: TuiOptions) -> Result<(), OrbitError> {
                             client.resize(term_id, cols, rows);
                         }
                     }
+                    AppAction::TermdClaimSizeLeader {
+                        term_id,
+                        cols,
+                        rows,
+                    } => {
+                        if let Some(ref client) = termd_client {
+                            client.claim_size_leader(term_id, cols, rows);
+                        }
+                    }
                     AppAction::TermdFocus { term_id, focused } => {
                         if let Some(ref client) = termd_client {
                             client.focus(term_id, focused);

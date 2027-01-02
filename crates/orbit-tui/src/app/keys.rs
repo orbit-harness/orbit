@@ -165,10 +165,7 @@ impl AppState {
                         .enter_passthrough(self.inline, self.readonly)
                     {
                         crate::input_router::KeyRouteDecision::ModeChanged(_) => {
-                            return vec![AppAction::TermdFocus {
-                                term_id,
-                                focused: true,
-                            }];
+                            return self.on_enter_native_passthrough(term_id);
                         }
                         crate::input_router::KeyRouteDecision::BlockedNotice(msg) => {
                             self.set_toast(ToastLevel::Warn, msg);
