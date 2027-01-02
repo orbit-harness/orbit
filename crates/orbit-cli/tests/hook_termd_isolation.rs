@@ -1300,3 +1300,251 @@ fn exited_seat_metadata_update_does_not_inject_until_revived_live() {
         .expect("additionalContext");
     assert!(ctx.contains("task=revive_demo role=planner session=planner/test"));
 }
+
+#[cfg(unix)]
+#[test]
+fn shared_codex_daemon_process_strips_inherited_mux_and_generation_env_e2e() {
+    struct ChildGuard(std::process::Child);
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    // Spawn a lightweight shell waiting on piped stdin (builtin `read`, no child `sleep` and no
+    // `exec` optimization) so `ps -ww -o args=` deterministically contains `app-server-daemon`
+    // and `orbit hook report`/`context` exercise `is_shared_agent_daemon_pid()` end-to-end.
+    let child = ChildGuard(
+        Command::new("sh")
+            .args(["-c", "read _ || true; :", "app-server-daemon"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn simulated shared codex daemon"),
+    );
+    let daemon_pid = child.0.id().to_string();
+
+    let area = TempArea::new("shared-codex-daemon");
+    let root = area.root();
+    let wt_a = root.join("wt_a");
+    let wt_b = root.join("wt_b");
+    fs::create_dir_all(&wt_a).unwrap();
+    fs::create_dir_all(&wt_b).unwrap();
+    let wt_a = fs::canonicalize(&wt_a).unwrap();
+    let wt_b = fs::canonicalize(&wt_b).unwrap();
+
+    create_task(root, "task_a");
+    create_task(root, "task_b");
+
+    // Task A: Rex-bound Codex seat in wt_a with `pid: None` (pane that booted the daemon).
+    bind_role_with_generation(
+        root,
+        BindRoleRequest {
+            task_id: "task_a".into(),
+            role: "executor".into(),
+            session_id: "executor/a".into(),
+            harness: Some("codex".into()),
+            transport: TransportKind::RexBlock,
+            handle: Some("rex://block:pane-a".into()),
+            acp_session_id: None,
+            cwd: Some(wt_a.display().to_string()),
+            model: None,
+            thinking: None,
+            host: None,
+            pid: None,
+            replace: false,
+            liveness_override: Some(LivenessState::Live),
+        },
+        None,
+        2.0,
+    )
+    .unwrap();
+
+    // Task B: Generation-pinned native_termd Codex seat in wt_b (`termd_generation = Some(1)`).
+    bind_role_with_generation(
+        root,
+        BindRoleRequest {
+            task_id: "task_b".into(),
+            role: "reviewer".into(),
+            session_id: "reviewer/b".into(),
+            harness: Some("codex".into()),
+            transport: TransportKind::NativeTermd,
+            handle: Some("termd://term_b".into()),
+            acp_session_id: None,
+            cwd: Some(wt_b.display().to_string()),
+            model: None,
+            thinking: None,
+            host: None,
+            pid: None,
+            replace: false,
+            liveness_override: Some(LivenessState::Live),
+        },
+        Some(1),
+        2.0,
+    )
+    .unwrap();
+
+    // 1. Shared-daemon SessionStart fired for wt_b while inheriting Task A's REX_BLOCK +
+    //    ORBIT_TASK_ID + Task B's ORBIT_TERMD_TERM_ID & ORBIT_TERMD_GENERATION=1:
+    //    must discard inherited handles/generation/task env, emit NO bound-seat context, leave
+    //    Task A untouched, and fail closed on Task B with `reason=generation_mismatch`.
+    let out_b = run_hook(
+        &area,
+        &[
+            "--harness",
+            "codex",
+            "--pid",
+            &daemon_pid,
+            "--cwd",
+            &wt_b.display().to_string(),
+        ],
+        &[
+            ("REX_BLOCK", "block:pane-a"),
+            ("ORBIT_TASK_ID", "task_a"),
+            ("ORBIT_SEAT_KEY", "executor"),
+            ("ORBIT_SESSION_ID", "executor/a"),
+            ("ORBIT_TERMD_TERM_ID", "term_b"),
+            ("ORBIT_TERMD_GENERATION", "1"),
+        ],
+        Some(r#"{"hook_event_name":"SessionStart","session_id":"codex-b"}"#),
+    );
+    assert_ok(&out_b);
+    assert!(
+        read_seat_status(root, "task_a", "executor")
+            .unwrap()
+            .is_none(),
+        "shared Codex daemon hook for wt_b must NOT hijack task_a/executor via REX_BLOCK"
+    );
+    assert!(
+        read_seat_status(root, "task_b", "reviewer")
+            .unwrap()
+            .is_none(),
+        "shared Codex daemon hook must NOT trust inherited ORBIT_TERMD_GENERATION"
+    );
+    let drops = fs::read_to_string(area.drops_log()).expect("drop log should exist");
+    assert!(
+        drops.contains("reason=generation_mismatch")
+            && drops.contains("handles= ")
+            && drops.contains(&format!("pid={daemon_pid}")),
+        "expected generation_mismatch with empty handles and diagnostic pid={daemon_pid}:\n{drops}"
+    );
+
+    // 1b. `orbit hook context` under the same shared daemon with poisoned env must emit empty stdout.
+    let ctx_out = run_hook_raw(
+        &area.config_dir,
+        &area.base.join("trust.json"),
+        &wt_b,
+        "context",
+        &[
+            "--harness",
+            "codex",
+            "--pid",
+            &daemon_pid,
+            "--cwd",
+            &wt_b.display().to_string(),
+        ],
+        &[
+            ("REX_BLOCK", "block:pane-a"),
+            ("ORBIT_TASK_ID", "task_a"),
+            ("ORBIT_SEAT_KEY", "executor"),
+            ("ORBIT_SESSION_ID", "executor/a"),
+            ("ORBIT_TERMD_TERM_ID", "term_b"),
+            ("ORBIT_TERMD_GENERATION", "1"),
+        ],
+        None,
+    );
+    assert_ok(&ctx_out);
+
+    // 2. Shared-daemon hook fired for wt_a: routes cleanly to Task A via Rank-1 cwd,
+    //    and does NOT poison sessions.json or seat-status with `daemon_pid`.
+    let out_a = run_hook(
+        &area,
+        &[
+            "--harness",
+            "codex",
+            "--pid",
+            &daemon_pid,
+            "--cwd",
+            &wt_a.display().to_string(),
+        ],
+        &[("REX_BLOCK", "block:pane-other")],
+        Some(r#"{"hook_event_name":"UserPromptSubmit","session_id":"codex-a"}"#),
+    );
+    assert_ok(&out_a);
+    let status_a = read_seat_status(root, "task_a", "executor")
+        .unwrap()
+        .expect("task_a/executor should match via Rank-1 cwd");
+    assert_eq!(status_a.state, SeatRuntimeState::Working);
+    assert_eq!(status_a.pid, None);
+    assert_eq!(status_a.agent_session_id.as_deref(), Some("codex-a"));
+
+    let sessions_a = orbit_core::v5::sessions::list_sessions(root, Some("task_a")).unwrap();
+    let rec_a = sessions_a
+        .iter()
+        .find(|s| s.seat_key() == "executor")
+        .unwrap();
+    assert_eq!(
+        rec_a.pid, None,
+        "sessions.json must never store the shared Codex daemon PID"
+    );
+
+    // 3. Seed legacy seat-status with the shared daemon PID: the next shared-daemon hook must
+    //    scrub that poisoned legacy PID to `None` instead of carrying it forward.
+    let mut poisoned = status_a.clone();
+    poisoned.pid = Some(child.0.id());
+    orbit_core::v5::seat_status::write_seat_status(root, &poisoned).unwrap();
+    let out_scrub = run_hook(
+        &area,
+        &[
+            "--harness",
+            "codex",
+            "--pid",
+            &daemon_pid,
+            "--cwd",
+            &wt_a.display().to_string(),
+        ],
+        &[("REX_BLOCK", "block:pane-other")],
+        Some(r#"{"hook_event_name":"Stop","session_id":"codex-a"}"#),
+    );
+    assert_ok(&out_scrub);
+    let scrubbed = read_seat_status(root, "task_a", "executor")
+        .unwrap()
+        .expect("task_a/executor status after scrub");
+    assert_eq!(scrubbed.state, SeatRuntimeState::Idle);
+    assert_eq!(
+        scrubbed.pid, None,
+        "legacy shared-daemon PID in seat-status must be scrubbed on upsert"
+    );
+
+    // 4. Seed seat-status with a real non-daemon agent PID: a subsequent shared-daemon hook must
+    //    still preserve that real agent PID.
+    let real_pid = std::process::id();
+    let mut with_real_pid = scrubbed.clone();
+    with_real_pid.pid = Some(real_pid);
+    orbit_core::v5::seat_status::write_seat_status(root, &with_real_pid).unwrap();
+    let out_preserve = run_hook(
+        &area,
+        &[
+            "--harness",
+            "codex",
+            "--pid",
+            &daemon_pid,
+            "--cwd",
+            &wt_a.display().to_string(),
+        ],
+        &[("REX_BLOCK", "block:pane-other")],
+        Some(r#"{"hook_event_name":"UserPromptSubmit","session_id":"codex-a"}"#),
+    );
+    assert_ok(&out_preserve);
+    let preserved = read_seat_status(root, "task_a", "executor")
+        .unwrap()
+        .expect("task_a/executor status after real PID preserve");
+    assert_eq!(preserved.state, SeatRuntimeState::Working);
+    assert_eq!(
+        preserved.pid,
+        Some(real_pid),
+        "real non-daemon agent PID in seat-status must be preserved"
+    );
+}
