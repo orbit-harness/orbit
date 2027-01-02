@@ -494,19 +494,63 @@ fn terminal_view_cjk_emoji_colors_clipping_resync_scrollback_and_exited_banner()
     let def_cell = buf.cell((8, 0)).unwrap();
     assert_eq!(def_cell.symbol(), "D");
     assert_eq!(
-        def_cell.fg,
-        Color::Reset,
-        "Color::Default must map to Color::Reset"
+        def_cell.fg, theme.fg,
+        "Color::Default fg must resolve to active theme.fg to avoid black-on-black text on mismatched host terminals"
     );
     assert_eq!(def_cell.bg, theme.surface_0);
-    // On transparent `Theme::terminal()`, default background remains `Color::Reset`.
+    // Light theme resolves default fg/bg to high-contrast light palette; Terminal theme keeps Color::Reset.
+    let light_theme = Theme::light();
+    let light_backend = TestBackend::new(20, 4);
+    let mut light_term = Terminal::new(light_backend).unwrap();
+    light_term
+        .draw(|f| {
+            let _ = mirror.render_into_frame(
+                f,
+                f.area(),
+                TerminalInputMode::Navigation,
+                &light_theme,
+                false,
+            );
+        })
+        .unwrap();
+    let light_def = light_term.backend().buffer().cell((8, 0)).unwrap();
+    assert_eq!(light_def.fg, light_theme.fg);
+    assert_eq!(light_def.bg, light_theme.surface_0);
+
+    let transparent_theme = Theme::terminal();
+    let transparent_backend = TestBackend::new(20, 4);
+    let mut transparent_term = Terminal::new(transparent_backend).unwrap();
+    transparent_term
+        .draw(|f| {
+            let _ = mirror.render_into_frame(
+                f,
+                f.area(),
+                TerminalInputMode::Navigation,
+                &transparent_theme,
+                false,
+            );
+        })
+        .unwrap();
+    let transparent_def = transparent_term.backend().buffer().cell((8, 0)).unwrap();
+    assert_eq!(transparent_def.fg, Color::Reset);
+    assert_eq!(transparent_def.bg, Color::Reset);
+
+    // Pure buffer API preserves Color::Reset defaults and clears stale modifiers via cell.reset().
     let mut term_buf = Buffer::empty(Rect::new(0, 0, 20, 4));
+    term_buf[(8, 0)]
+        .modifier
+        .insert(ratatui::style::Modifier::DIM | ratatui::style::Modifier::REVERSED);
     mirror.render_cells_to_buffer(
         &mut term_buf,
         Rect::new(0, 0, 20, 4),
         TerminalInputMode::Navigation,
     );
-    assert_eq!(term_buf[(0, 0)].bg, Color::Reset);
+    assert_eq!(term_buf[(8, 0)].fg, Color::Reset);
+    assert_eq!(term_buf[(8, 0)].bg, Color::Reset);
+    assert!(
+        term_buf[(8, 0)].modifier.is_empty(),
+        "stale buffer modifiers must be reset before painting VT cells"
+    );
 
     // Wide CJK glyphs + zero-width continuation cells (never corrupted trailing cells).
     assert_eq!(cell_text(buf, 0, 1), "中");
@@ -677,6 +721,27 @@ fn terminal_view_cjk_emoji_colors_clipping_resync_scrollback_and_exited_banner()
         "expected stitched remote history row, got {top_row:?}"
     );
     assert_eq!(buf.cell((0, 0)).unwrap().fg, Color::Indexed(3));
+
+    // Remote scrollback rows rendered via render_into_frame inherit theme default_fg/default_bg
+    // for WireColor::Default (preventing host-terminal black stripes during scrollback).
+    let scroll_backend = TestBackend::new(20, 4);
+    let mut scroll_term = Terminal::new(scroll_backend).unwrap();
+    scroll_term
+        .draw(|f| {
+            let _ = mirror.render_into_frame(
+                f,
+                f.area(),
+                TerminalInputMode::CopyScrollback,
+                &theme,
+                false,
+            );
+        })
+        .unwrap();
+    let sbuf = scroll_term.backend().buffer();
+    assert_eq!(sbuf.cell((0, 0)).unwrap().fg, Color::Indexed(3));
+    assert_eq!(sbuf.cell((0, 0)).unwrap().bg, theme.surface_0);
+    assert_eq!(sbuf.cell((0, 1)).unwrap().fg, theme.fg);
+    assert_eq!(sbuf.cell((0, 1)).unwrap().bg, theme.surface_0);
 
     // Exited seat recovery banner preserves final screen contents.
     let mut exited = TerminalMirror::new("term_exit", 70, 5);
@@ -1758,4 +1823,87 @@ fn spawn_second_executor_auto_suggests_slot_and_selects_new_termd_seat() {
         a,
         AppAction::TermdAttach { term_id, .. } if term_id == "term_exec2"
     )));
+}
+
+#[test]
+fn logs_split_toggle_and_resize_in_agents_emits_termd_resize_and_shows_hide_hint() {
+    let (_repo, mut app) = fixture_with_native_seat("logs-resize", false, false);
+    app.terminal_size = (120, 40);
+    let _ = select_native_agents(&mut app);
+    assert_eq!(app.active_mode, ViewMode::Live);
+    let (cols_full, rows_full) = app.native_terminal_viewport_dims().expect("full dims");
+    let _ = app.reduce(AppEvent::Termd(native_attached_event(
+        "term_demo",
+        cols_full,
+        rows_full,
+    )));
+
+    // Opening logs pane (`l`) shrinks viewport height, emits TermdResize, and renders `l hide`.
+    let open_actions = press(&mut app, KeyCode::Char('l'));
+    assert!(app.logs.visible);
+    let (cols_split, rows_split) = app.native_terminal_viewport_dims().expect("split dims");
+    assert!(
+        rows_split < rows_full,
+        "opening logs pane must shrink Agents viewport height ({rows_split} < {rows_full})"
+    );
+    assert_eq!(
+        open_actions,
+        vec![AppAction::TermdResize {
+            term_id: "term_demo".to_string(),
+            cols: cols_split,
+            rows: rows_split,
+        }]
+    );
+
+    let backend = TestBackend::new(120, 40);
+    let mut term = Terminal::new(backend).unwrap();
+    term.draw(|f| orbit_tui::views::render(&app, f)).unwrap();
+    let screen: String = (0..40)
+        .map(|y| {
+            (0..120)
+                .map(|x| cell_text(term.backend().buffer(), x, y))
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        screen.contains("l hide"),
+        "logs split header must advertise `l hide` dismissal hint"
+    );
+
+    // Resizing logs divider via keyboard `[` while focused on Logs emits TermdResize.
+    app.focus = orbit_tui::app::FocusPane::Logs;
+    let shrink_actions = press(&mut app, KeyCode::Char('['));
+    let (cols_resized, rows_resized) = app.native_terminal_viewport_dims().expect("resized dims");
+    assert_ne!(rows_resized, rows_split);
+    assert_eq!(
+        shrink_actions,
+        vec![AppAction::TermdResize {
+            term_id: "term_demo".to_string(),
+            cols: cols_resized,
+            rows: rows_resized,
+        }]
+    );
+
+    // Hiding logs pane (`l`) restores full height, moves focus back to Main, and emits TermdResize.
+    let close_actions = press(&mut app, KeyCode::Char('l'));
+    assert!(!app.logs.visible);
+    assert_eq!(app.focus, orbit_tui::app::FocusPane::Main);
+    assert_eq!(
+        close_actions,
+        vec![AppAction::TermdResize {
+            term_id: "term_demo".to_string(),
+            cols: cols_full,
+            rows: rows_full,
+        }]
+    );
+
+    // Readonly mode toggling logs pane must never emit TermdResize.
+    app.readonly = true;
+    let ro_actions = press(&mut app, KeyCode::Char('l'));
+    assert!(app.logs.visible);
+    assert!(
+        ro_actions.is_empty(),
+        "readonly mode must not emit TermdResize on logs toggle: {ro_actions:?}"
+    );
 }

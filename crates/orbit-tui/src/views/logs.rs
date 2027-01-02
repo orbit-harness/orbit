@@ -13,10 +13,11 @@ use crate::views::{
 pub fn render(state: &AppState, frame: &mut Frame, area: Rect) {
     let theme = &state.theme;
     let focused = state.focus == FocusPane::Logs;
+    let sep = if state.ascii { " | " } else { " · " };
     let mode_tag = if state.logs.follow {
-        "follow"
+        "follow".to_string()
     } else {
-        "paused · G follow"
+        format!("paused{sep}G follow")
     };
     let name = state
         .logs
@@ -26,7 +27,13 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect) {
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_else(|| "no runs/*.log found".to_string());
 
-    let inner = render_pane_frame(state, frame, area, &format!("{name} · {mode_tag}"), focused);
+    let inner = render_pane_frame(
+        state,
+        frame,
+        area,
+        &format!("{name}{sep}{mode_tag}{sep}l hide"),
+        focused,
+    );
     if inner.width == 0 || inner.height == 0 {
         return;
     }
@@ -52,7 +59,7 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect) {
 
     let visible_lines: Vec<Line> = if total == 0 {
         vec![Line::styled(
-            "(empty or no log files under runs/)",
+            format!("(empty or no log files under runs/{sep}press l to hide)"),
             Style::default().fg(theme.muted),
         )]
     } else {

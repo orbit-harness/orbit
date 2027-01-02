@@ -603,13 +603,7 @@ impl AppState {
                 Vec::new()
             }
             "act:copy" => self.trigger_copy_pickup(),
-            "act:logs" => {
-                self.logs.visible = !self.logs.visible;
-                if self.logs.visible {
-                    self.refresh_log_target();
-                }
-                Vec::new()
-            }
+            "act:logs" => self.toggle_logs_pane(),
             "act:editor" => self.trigger_open_editor(),
             "act:refresh" => vec![AppAction::FetchStatus],
             "act:help" => {

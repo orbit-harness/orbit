@@ -87,6 +87,19 @@ impl AppState {
         }
     }
 
+    /// Toggle the bottom `runs/*.log` split pane (`l` or Command Palette `Toggle logs`).
+    /// When toggled inside `Agents` with a ready native `termd` terminal, emits one deduped
+    /// `AppAction::TermdResize` so the embedded PTY adopts the updated viewport height.
+    pub fn toggle_logs_pane(&mut self) -> Vec<AppAction> {
+        self.logs.visible = !self.logs.visible;
+        if self.logs.visible {
+            self.refresh_log_target();
+        } else if self.focus == FocusPane::Logs {
+            self.focus = FocusPane::Main;
+        }
+        self.emit_deduped_native_term_resize()
+    }
+
     /// Emit one deduped `AppAction::TermdResize` if an eligible (`!readonly && !inline`) ready
     /// native `termd` terminal is active and its viewport dimensions changed since `last_sent_resize`.
     pub fn emit_deduped_native_term_resize(&mut self) -> Vec<AppAction> {

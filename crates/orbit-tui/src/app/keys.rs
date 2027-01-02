@@ -275,15 +275,7 @@ impl AppState {
                 }
                 Vec::new()
             }
-            KeyCode::Char('l') => {
-                self.logs.visible = !self.logs.visible;
-                if self.logs.visible {
-                    self.refresh_log_target();
-                } else if self.focus == FocusPane::Logs {
-                    self.focus = FocusPane::Main;
-                }
-                Vec::new()
-            }
+            KeyCode::Char('l') => self.toggle_logs_pane(),
             KeyCode::Char('r') if self.active_mode == ViewMode::Files => {
                 self.files.raw_markdown = !self.files.raw_markdown;
                 self.files.code_scroll = 0;
@@ -540,22 +532,22 @@ impl AppState {
                     self,
                     Rect::new(0, 0, self.terminal_size.0, self.terminal_size.1),
                 );
-                let available = ui.right_area.height;
+                let available = ui.right_area.height.saturating_sub(1);
                 let default_main_h = (available * 70) / 100;
                 self.logs_divider
                     .move_by(2, available, default_main_h, LOGS_LIMITS);
-                Vec::new()
+                self.emit_deduped_native_term_resize()
             }
             KeyCode::Char('[') if self.focus == FocusPane::Logs => {
                 let ui = compute_layout(
                     self,
                     Rect::new(0, 0, self.terminal_size.0, self.terminal_size.1),
                 );
-                let available = ui.right_area.height;
+                let available = ui.right_area.height.saturating_sub(1);
                 let default_main_h = (available * 70) / 100;
                 self.logs_divider
                     .move_by(-2, available, default_main_h, LOGS_LIMITS);
-                Vec::new()
+                self.emit_deduped_native_term_resize()
             }
             KeyCode::Char(']') if self.active_mode == ViewMode::Diff => {
                 self.diff.jump_next_hunk();

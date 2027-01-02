@@ -354,7 +354,13 @@ impl TerminalMirror {
         }
 
         let buf = frame.buffer_mut();
-        let cursor = self.render_cells_to_buffer_with_bg(buf, vt_area, mode, theme.surface_0);
+        let cursor = self.render_cells_to_buffer_with_defaults(
+            buf,
+            vt_area,
+            mode,
+            theme.fg,
+            theme.surface_0,
+        );
         if let Some((cx, cy)) = cursor {
             frame.set_cursor_position((cx, cy));
         }
@@ -368,16 +374,30 @@ impl TerminalMirror {
         area: Rect,
         mode: TerminalInputMode,
     ) -> Option<(u16, u16)> {
-        self.render_cells_to_buffer_with_bg(buf, area, mode, Color::Reset)
+        self.render_cells_to_buffer_with_defaults(buf, area, mode, Color::Reset, Color::Reset)
     }
 
     /// Paint VT cells into `buf`, filling default-background cells with `default_bg`
-    /// (`theme.surface_0` in dark/light presets, `Color::Reset` on `ThemeKind::Terminal`).
+    /// while preserving `Color::Reset` for default foreground.
     pub fn render_cells_to_buffer_with_bg(
         &self,
         buf: &mut Buffer,
         area: Rect,
         mode: TerminalInputMode,
+        default_bg: Color,
+    ) -> Option<(u16, u16)> {
+        self.render_cells_to_buffer_with_defaults(buf, area, mode, Color::Reset, default_bg)
+    }
+
+    /// Paint VT cells into `buf`, filling default-foreground cells with `default_fg` and
+    /// default-background cells with `default_bg` (`theme.fg` / `theme.surface_0` in dark/light
+    /// presets, `Color::Reset` / `Color::Reset` on `ThemeKind::Terminal`).
+    pub fn render_cells_to_buffer_with_defaults(
+        &self,
+        buf: &mut Buffer,
+        area: Rect,
+        mode: TerminalInputMode,
+        default_fg: Color,
         default_bg: Color,
     ) -> Option<(u16, u16)> {
         if area.width == 0 || area.height == 0 {
@@ -388,12 +408,14 @@ impl TerminalMirror {
         let local_offset = self.scroll_offset.min(local_max);
         let snap = self.vt.snapshot_cells(local_offset);
 
-        // Clear target area with `default_bg` so PTY integrates seamlessly with `surface_0`.
+        // Reset and clear target area with `(default_fg, default_bg)` so stale modifiers never
+        // leak across frames and the PTY integrates seamlessly with the active `OrbitTheme`.
         for y in area.y..area.bottom() {
             for x in area.x..area.right() {
                 if let Some(cell) = buf.cell_mut((x, y)) {
+                    cell.reset();
                     cell.set_symbol(" ");
-                    cell.set_style(Style::default().fg(Color::Reset).bg(default_bg));
+                    cell.set_style(Style::default().fg(default_fg).bg(default_bg));
                 }
             }
         }
@@ -408,7 +430,9 @@ impl TerminalMirror {
                     .base_abs_line
                     .saturating_sub((beyond_local - row_idx) as u64);
                 if let Some(hist_row) = self.fetched_history.get(&abs_line) {
-                    paint_wire_history_row(buf, area.x, dst_y, view_cols, hist_row);
+                    paint_wire_history_row(
+                        buf, area.x, dst_y, view_cols, hist_row, default_fg, default_bg,
+                    );
                 }
                 continue;
             }
@@ -423,7 +447,10 @@ impl TerminalMirror {
                     col += 1;
                     continue;
                 }
-                let fg = vt_color_to_ratatui(cell.fg);
+                let fg = match vt_color_to_ratatui(cell.fg) {
+                    Color::Reset => default_fg,
+                    other => other,
+                };
                 let bg = match vt_color_to_ratatui(cell.bg) {
                     Color::Reset => default_bg,
                     other => other,
@@ -473,12 +500,22 @@ fn paint_wire_history_row(
     y: u16,
     max_cols: usize,
     row: &WireHistoryRow,
+    default_fg: Color,
+    default_bg: Color,
 ) {
     let mut col = 0usize;
     for span in &row.spans {
+        let fg = match wire_color_to_ratatui(span.fg) {
+            Color::Reset => default_fg,
+            other => other,
+        };
+        let bg = match wire_color_to_ratatui(span.bg) {
+            Color::Reset => default_bg,
+            other => other,
+        };
         let style = Style::default()
-            .fg(wire_color_to_ratatui(span.fg))
-            .bg(wire_color_to_ratatui(span.bg))
+            .fg(fg)
+            .bg(bg)
             .add_modifier(attrs_to_modifier(CellAttrs(span.attrs)));
         for ch in span.text.chars() {
             let mut s = [0u8; 4];
