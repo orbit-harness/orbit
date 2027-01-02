@@ -305,29 +305,51 @@ pub fn execute_wake_role(root: &Path, req: &WakeRoleAction) -> MutationOutcome {
 }
 
 pub fn execute_unbind_seat(root: &Path, req: &UnbindSeatAction) -> MutationOutcome {
-    match orbit_actions::unbind_seat(
+    match orbit_actions::retire_seat(
         root,
-        UnbindRoleRequest {
+        orbit_actions::RetireSeatAction {
             task_id: req.task_id.clone(),
-            role: req.role.clone(),
-            session_id: Some(req.session_id.clone()),
+            seat: req.role.clone(),
+            actor: "solo/orbit-tui".to_string(),
+            new_next: None,
+            release_claims: true,
             force: true,
         },
         2.0,
     ) {
-        Ok(removed) => MutationOutcome {
-            ok: true,
-            exit_code: 0,
-            label: "unbind".into(),
-            message: format!(
-                "Unbound role '{}' ({}) from task {}",
-                removed.role, removed.session_id, removed.task_id
-            ),
-        },
+        Ok(outcome) => {
+            let mut extras = Vec::new();
+            if outcome.cancelled_wakes > 0 {
+                extras.push(format!("cancelled {} wake(s)", outcome.cancelled_wakes));
+            }
+            if !outcome.released_claim_ids.is_empty() {
+                extras.push(format!(
+                    "released {} claim(s)",
+                    outcome.released_claim_ids.len()
+                ));
+            }
+            if outcome.new_next.is_some() {
+                extras.push("reset Next to human".to_string());
+            }
+            let suffix = if extras.is_empty() {
+                " (retired)".to_string()
+            } else {
+                format!(" (retired; {})", extras.join(", "))
+            };
+            MutationOutcome {
+                ok: true,
+                exit_code: 0,
+                label: "retire".into(),
+                message: format!(
+                    "Unbound role '{}' ({}) from task {}{suffix}",
+                    outcome.seat_key, outcome.session_id, outcome.task_id
+                ),
+            }
+        }
         Err(e) => MutationOutcome {
             ok: false,
             exit_code: e.code,
-            label: "unbind".into(),
+            label: "retire".into(),
             message: e.message,
         },
     }

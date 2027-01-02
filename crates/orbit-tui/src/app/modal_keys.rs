@@ -690,11 +690,29 @@ impl AppState {
                     }
                     KeyCode::Enter | KeyCode::Char('y') => {
                         if let Some(seat) = seats.get(selected_idx) {
-                            return vec![AppAction::RunUnbindSeat(UnbindSeatAction {
+                            let mut actions = Vec::new();
+                            if seat.transport
+                                == orbit_core::v5::sessions::TransportKind::NativeTermd
+                                && let Some(term_id) = seat
+                                    .handle
+                                    .as_deref()
+                                    .and_then(crate::termd_client::parse_termd_handle)
+                            {
+                                if self.attached_term_id.as_deref() == Some(term_id.as_str()) {
+                                    self.attached_term_id = None;
+                                    self.term_input.exit_to_navigation();
+                                    actions.push(AppAction::TermdDetach {
+                                        term_id: term_id.clone(),
+                                    });
+                                }
+                                self.term_mirrors.remove(&term_id);
+                            }
+                            actions.push(AppAction::RunUnbindSeat(UnbindSeatAction {
                                 task_id,
-                                role: seat.role.clone(),
+                                role: seat.seat_key(),
                                 session_id: seat.session_id.clone(),
-                            })];
+                            }));
+                            return actions;
                         }
                         return Vec::new();
                     }

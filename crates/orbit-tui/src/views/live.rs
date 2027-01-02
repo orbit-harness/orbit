@@ -2378,7 +2378,12 @@ pub fn render(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
         let focused = !in_passthrough
             && state.focus == FocusPane::Main
             && state.live.focus == LiveFocus::Roles;
-        let inner = render_sidebar_frame(state, frame, roles_area, "Agents", "[n] new", focused);
+        let right_hint = if roles_area.width >= 30 {
+            "[n] new · [u] retire"
+        } else {
+            "[n] new"
+        };
+        let inner = render_sidebar_frame(state, frame, roles_area, "Agents", right_hint, focused);
         if inner.width > 0 && inner.height > 0 {
             let nav_rows = state.live.build_nav_rows();
             let mut lines: Vec<Line<'static>> = Vec::new();
@@ -2807,7 +2812,7 @@ fn render_external_seat_pane(
         frame,
         card_rect,
         &format!("External Seat · {transport_short}"),
-        "[i] details",
+        "[i] details · [u] retire",
         role_col,
     );
     if inner.width == 0 || inner.height == 0 {
@@ -2918,15 +2923,23 @@ fn render_native_terminal_pane(
 
         let (live_txt, live_col) = if let Some(m) = mirror {
             if let Some((code, ref sig)) = m.exited {
+                let clean = code == Some(0) && sig.is_none();
                 let reason = match (code, sig.as_deref()) {
                     (Some(c), _) => format!("code {c}"),
                     (None, Some(s)) => format!("sig {s}"),
                     (None, None) => "exited".to_string(),
                 };
-                (
-                    format!("{sep}{} exited ({reason}) [r/u]", sym.error),
-                    theme.warning,
-                )
+                if clean {
+                    (
+                        format!("{sep}{} exited ({reason}) [r/u]", sym.dot_off),
+                        theme.muted,
+                    )
+                } else {
+                    (
+                        format!("{sep}{} exited ({reason}) [r/u]", sym.error),
+                        theme.warning,
+                    )
+                }
             } else if m.new_lines_while_scrolled > 0 {
                 let arrow = if state.ascii { "v" } else { "↓" };
                 (

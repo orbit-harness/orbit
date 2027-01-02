@@ -517,6 +517,10 @@ impl AppState {
     }
 
     pub fn open_confirm_unbind_modal(&mut self) {
+        if self.active_mode == ViewMode::Live {
+            self.open_confirm_unbind_modal_for_live_selection();
+            return;
+        }
         if self.readonly {
             self.set_toast(
                 ToastLevel::Warn,
@@ -536,6 +540,96 @@ impl AppState {
             task_id: v5.task_id.clone(),
             seats: self.selected_task_sessions.clone(),
             selected_idx: 0,
+        });
+    }
+
+    pub fn open_confirm_unbind_modal_for_live_selection(&mut self) {
+        if self.readonly {
+            self.set_toast(
+                ToastLevel::Warn,
+                "orbit: --readonly mode blocks unbinding role seats",
+            );
+            return;
+        }
+
+        let mut target_task: Option<String> = None;
+        let mut preferred_session_id: Option<String> = None;
+        let mut preferred_seat_key: Option<String> = None;
+
+        if self.live.focus == LiveFocus::Roles {
+            let nav_rows = self.live.build_nav_rows();
+            if let Some(row) = nav_rows.get(self.live.nav_cursor) {
+                match &row.target {
+                    crate::views::live::LiveNavTarget::Seat {
+                        task_id,
+                        role,
+                        seat_key,
+                    } => {
+                        target_task = Some(task_id.clone());
+                        preferred_session_id = Some(seat_key.clone());
+                        preferred_seat_key = Some(role.clone());
+                    }
+                    crate::views::live::LiveNavTarget::Role { task_id, role } => {
+                        target_task = Some(task_id.clone());
+                        preferred_seat_key = Some(role.clone());
+                    }
+                    crate::views::live::LiveNavTarget::Task { task_id } => {
+                        target_task = Some(task_id.clone());
+                    }
+                    crate::views::live::LiveNavTarget::Spacer => {}
+                }
+            }
+        }
+
+        if target_task.is_none()
+            && let Some(entry) = self.live.selected_entry()
+        {
+            target_task = Some(entry.task_id.clone());
+            preferred_session_id = entry.session_id.clone();
+            preferred_seat_key = Some(entry.role.clone());
+        }
+
+        let task_id = target_task
+            .or_else(|| self.live.selected_task_id.clone())
+            .or_else(|| self.selected_v5_task.as_ref().map(|v| v.task_id.clone()));
+
+        let Some(task_id) = task_id else {
+            self.set_toast(ToastLevel::Info, "Unbind seat requires a v5 task");
+            return;
+        };
+
+        let seats = self
+            .task_live
+            .get(&task_id)
+            .map(|snap| snap.sessions.clone())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| load_task_sessions(&self.root, &task_id));
+
+        if seats.is_empty() {
+            self.set_toast(
+                ToastLevel::Info,
+                format!("No bound role seats on task '{task_id}'"),
+            );
+            return;
+        }
+
+        let selected_idx = preferred_session_id
+            .as_deref()
+            .and_then(|sid| seats.iter().position(|s| s.session_id == sid))
+            .or_else(|| {
+                preferred_seat_key.as_deref().and_then(|key| {
+                    seats
+                        .iter()
+                        .position(|s| s.seat_key() == key || s.session_id == key || s.role == key)
+                })
+            })
+            .unwrap_or(0);
+
+        self.term_input.exit_to_navigation();
+        self.modal = Some(ModalState::ConfirmUnbind {
+            task_id,
+            seats,
+            selected_idx,
         });
     }
 

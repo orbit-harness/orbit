@@ -25,7 +25,7 @@ use orbit_core::v5::schema::{
     CardStatus, ExecutionMode, LivenessState, TaskStateV5, V5_CLAIMS_REL, V5_SESSIONS_REL,
     V5_STATE_FILE, WorkState,
 };
-use orbit_core::v5::sessions::{SessionRecord, UnbindRoleRequest, list_sessions};
+use orbit_core::v5::sessions::{SessionRecord, list_sessions};
 use serde_json::Value;
 
 use crate::app::MutationOutcome;

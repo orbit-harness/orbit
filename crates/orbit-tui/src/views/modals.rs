@@ -423,7 +423,7 @@ pub fn render(state: &AppState, modal: &ModalState, frame: &mut Frame, area: Rec
                 ),
                 cmd(
                     "i / r / u".to_string(),
-                    "Seat details / restart exited / unbind seat",
+                    "Seat details / restart exited / retire seat",
                 ),
                 cmd(
                     "m / v / t / f / R".to_string(),
@@ -542,17 +542,25 @@ pub fn render(state: &AppState, modal: &ModalState, frame: &mut Frame, area: Rec
             seats,
             selected_idx,
         } => {
-            let popup = centered_rect(68, 12, area);
+            let popup = centered_rect(70, (seats.len() as u16 + 8).clamp(12, 20), area);
             frame.render_widget(Clear, popup);
             let mut lines = vec![
                 Line::styled(
-                    format!("Unbind a bound role seat from task '{task_id}'?"),
+                    format!("Retire & unbind a bound seat from task '{task_id}'?"),
                     Style::default()
                         .fg(theme.warning)
                         .add_modifier(Modifier::BOLD),
                 ),
                 Line::default(),
             ];
+            let task_runtime = state
+                .task_live
+                .get(task_id)
+                .map(|snap| &snap.runtime)
+                .or_else(|| {
+                    (state.selected_task.as_deref() == Some(task_id.as_str()))
+                        .then_some(&state.live_runtime)
+                });
             for (idx, seat) in seats.iter().enumerate() {
                 let marker = if idx == *selected_idx { ">" } else { " " };
                 let style = if idx == *selected_idx {
@@ -563,12 +571,25 @@ pub fn render(state: &AppState, modal: &ModalState, frame: &mut Frame, area: Rec
                 } else {
                     Style::default().fg(theme.fg)
                 };
+                let seat_key = seat.seat_key();
+                let status_label = task_runtime
+                    .and_then(|rt| rt.role_activity.get(&seat_key).copied())
+                    .filter(|a| {
+                        matches!(
+                            a,
+                            crate::v5_adapter::RoleActivity::Crashed
+                                | crate::v5_adapter::RoleActivity::Exited
+                                | crate::v5_adapter::RoleActivity::Stalled
+                        )
+                    })
+                    .map(crate::v5_adapter::RoleActivity::label)
+                    .unwrap_or_else(|| seat.liveness.as_str());
                 lines.push(Line::styled(
                     format!(
                         "  {marker} {:<10} {} [{}] ({})",
-                        seat.role,
+                        seat_key,
                         seat.session_id,
-                        seat.liveness.as_str(),
+                        status_label,
                         seat.transport.as_str()
                     ),
                     style,
@@ -576,11 +597,15 @@ pub fn render(state: &AppState, modal: &ModalState, frame: &mut Frame, area: Rec
             }
             lines.push(Line::default());
             lines.push(Line::styled(
-                "  [↑/↓] select seat · [y / Enter] confirm unbind · [n / Esc] cancel",
+                "  Cancels queued wakes, releases claims, resets stale Next -> human.",
+                Style::default().fg(theme.muted),
+            ));
+            lines.push(Line::styled(
+                "  [↑/↓] select seat · [y / Enter] confirm unbind/retire · [n / Esc] cancel",
                 Style::default().fg(theme.accent),
             ));
             let p = Paragraph::new(lines).block(modal_block(
-                " Confirm Seat Unbind ".to_string(),
+                " Confirm Seat Unbind / Retire ".to_string(),
                 Style::default().fg(theme.error),
                 theme,
                 &sym,

@@ -683,16 +683,18 @@ fn render_status_bar(state: &AppState, frame: &mut Frame, area: Rect) {
                     ),
                     crate::input_router::TerminalInputMode::Navigation => (
                         format!(
-                            "{focus_k} focus{sep}{spawn_k} spawn{sep}i info{sep}{help_lbl} help "
+                            "{focus_k} focus{sep}{spawn_k} spawn{sep}u retire{sep}i info{sep}{help_lbl} help "
                         ),
-                        format!("{spawn_k} spawn{sep}{help_lbl} help "),
+                        format!("{spawn_k} spawn{sep}u retire{sep}{help_lbl} help "),
                     ),
                 }
             } else {
                 let spawn_k = km.spawn_seat.label.as_str();
                 (
-                    format!("{spawn_k} spawn{sep}m view{sep}f follow{sep}{help_lbl} help "),
-                    format!("{spawn_k} spawn{sep}{help_lbl} help "),
+                    format!(
+                        "{spawn_k} spawn{sep}u retire{sep}m view{sep}f follow{sep}{help_lbl} help "
+                    ),
+                    format!("{spawn_k} spawn{sep}u retire{sep}{help_lbl} help "),
                 )
             }
         }

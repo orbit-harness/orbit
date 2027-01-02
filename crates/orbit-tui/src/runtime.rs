@@ -344,9 +344,51 @@ async fn run_async(opts: TuiOptions) -> Result<(), OrbitError> {
                     }
                     AppAction::RunUnbindSeat(req) => {
                         let root = opts.root.clone();
+                        let ep = termd_endpoint.clone();
                         let tx_mut = tx.clone();
-                        tokio::task::spawn_blocking(move || {
-                            let outcome = execute_unbind_seat(&root, &req);
+                        tokio::spawn(async move {
+                            let req_for_blocking = req.clone();
+                            let root_for_blocking = root.clone();
+                            let res = tokio::task::spawn_blocking(move || {
+                                let native_term_id = crate::v5_adapter::load_task_sessions(
+                                    &root_for_blocking,
+                                    &req_for_blocking.task_id,
+                                )
+                                .into_iter()
+                                .find(|s| {
+                                    s.session_id == req_for_blocking.session_id
+                                        || s.seat_key() == req_for_blocking.role
+                                })
+                                .filter(|s| {
+                                    s.transport
+                                        == orbit_core::v5::sessions::TransportKind::NativeTermd
+                                })
+                                .and_then(|s| {
+                                    s.handle
+                                        .as_deref()
+                                        .and_then(crate::termd_client::parse_termd_handle)
+                                });
+                                let outcome =
+                                    execute_unbind_seat(&root_for_blocking, &req_for_blocking);
+                                (outcome, native_term_id)
+                            })
+                            .await;
+                            let outcome = match res {
+                                Ok((outcome, native_term_id)) => {
+                                    if outcome.ok
+                                        && let (Some(ep), Some(tid)) = (ep, native_term_id)
+                                    {
+                                        terminate_session_oneshot(&ep, &tid).await;
+                                    }
+                                    outcome
+                                }
+                                Err(e) => MutationOutcome {
+                                    ok: false,
+                                    exit_code: 2,
+                                    label: "retire".into(),
+                                    message: format!("retire task failed: {e}"),
+                                },
+                            };
                             let _ = tx_mut.send(AppEvent::MutationDone(outcome));
                         });
                     }

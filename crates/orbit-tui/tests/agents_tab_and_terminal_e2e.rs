@@ -1907,3 +1907,193 @@ fn logs_split_toggle_and_resize_in_agents_emits_termd_resize_and_shows_hide_hint
         "readonly mode must not emit TermdResize on logs toggle: {ro_actions:?}"
     );
 }
+
+#[test]
+fn live_u_retires_selected_native_or_external_seat_and_clean_exit_renders_exited() {
+    let (repo, mut app) = fixture_with_native_seat("live-u-retire", false, false);
+    let root = repo.path();
+
+    // Add a second slotted native seat (`executor:2`) and a separate task with an external seat
+    // whose status is `session_end` (clean exit) to verify both clean-exit rendering and `u`.
+    orbit_core::v5::sessions::bind_role_with_generation(
+        root,
+        BindRoleRequest {
+            task_id: "agents_demo".to_string(),
+            role: "executor:2".to_string(),
+            session_id: "executor:2/slot2".to_string(),
+            harness: Some("pi".to_string()),
+            transport: TransportKind::NativeTermd,
+            handle: Some("termd://term_slot2".to_string()),
+            acp_session_id: None,
+            cwd: Some(root.display().to_string()),
+            model: None,
+            thinking: None,
+            host: None,
+            pid: Some(std::process::id()),
+            replace: true,
+            liveness_override: None,
+        },
+        Some(1),
+        2.0,
+    )
+    .expect("bind slotted native seat");
+
+    let mut rw = JsonlDirStorage::open(root, OpenMode::ReadWrite).unwrap();
+    let mut ext_task = CreateTaskRequest::simple("ext_task", "External seat task", "planner/p1");
+    ext_task.next = "executor — pending work".to_string();
+    rw.create_task(ext_task).unwrap();
+    drop(rw);
+
+    let ext_seat = orbit_core::v5::sessions::bind_role(
+        root,
+        BindRoleRequest {
+            task_id: "ext_task".to_string(),
+            role: "executor".to_string(),
+            session_id: "executor/ext1".to_string(),
+            harness: Some("pi".to_string()),
+            transport: TransportKind::TmuxPane,
+            handle: Some("%99".to_string()),
+            acp_session_id: None,
+            cwd: Some(root.display().to_string()),
+            model: None,
+            thinking: None,
+            host: None,
+            pid: Some(std::process::id()),
+            replace: true,
+            liveness_override: None,
+        },
+        2.0,
+    )
+    .expect("bind external seat");
+
+    // Clean `session_end` seat-status must render as `exited` (NOT `crashed` or `idle`).
+    let mut clean_end = orbit_core::v5::seat_status::SeatRuntimeStatus::new(
+        &ext_seat,
+        orbit_core::v5::seat_status::SeatRuntimeState::Idle,
+        orbit_core::v5::seat_status::SeatStatusSource::Termd,
+        orbit_core::v5::acp_events::now_epoch_ms(),
+    );
+    clean_end.last_event = "session_end".to_string();
+    clean_end.detail = "native_termd session exited cleanly (code 0)".to_string();
+    orbit_core::v5::seat_status::upsert_seat_status(root, clean_end).unwrap();
+
+    let fresh = orbit_tui::v5_adapter::load_status_auto(root).unwrap();
+    app.reduce(AppEvent::RefreshDone(Ok(fresh)));
+    app.enter_live_mode();
+    app.live.collapsed_tasks.clear();
+    app.live.collapsed_roles.clear();
+    app.live.focus = orbit_tui::views::live::LiveFocus::Roles;
+
+    // Verify clean `session_end` maps to RoleActivity::Exited in task_live runtime.
+    let ext_snap = app.task_live.get("ext_task").expect("ext_task snapshot");
+    assert_eq!(
+        ext_snap.runtime.role_activity.get("executor").copied(),
+        Some(orbit_tui::v5_adapter::RoleActivity::Exited)
+    );
+
+    // 1. Live `u` works on a LIVE (non-exited) slotted native seat (`executor:2`), pre-selecting it
+    //    and emitting `RunUnbindSeat` with `role == "executor:2"`.
+    let nav_rows = app.live.build_nav_rows();
+    let slot2_idx = nav_rows
+        .iter()
+        .position(|r| {
+            matches!(
+                &r.target,
+                orbit_tui::views::live::LiveNavTarget::Seat {
+                    task_id,
+                    seat_key,
+                    ..
+                } if task_id == "agents_demo" && seat_key == "executor:2/slot2"
+            )
+        })
+        .expect("slot2 row in nav tree");
+    app.live.nav_cursor = slot2_idx;
+    let _ = press(&mut app, KeyCode::Enter);
+    let _ = press(&mut app, KeyCode::Char('u'));
+    match app.modal.as_ref() {
+        Some(ModalState::ConfirmUnbind {
+            task_id,
+            seats,
+            selected_idx,
+        }) => {
+            assert_eq!(task_id, "agents_demo");
+            assert_eq!(seats[*selected_idx].seat_key(), "executor:2");
+            assert_eq!(seats[*selected_idx].session_id, "executor:2/slot2");
+        }
+        other => panic!("expected ConfirmUnbind pre-selecting executor:2, got {other:?}"),
+    }
+    let actions = press(&mut app, KeyCode::Char('y'));
+    assert!(
+        actions.iter().any(|a| matches!(
+            a,
+            AppAction::TermdDetach { term_id } if term_id == "term_slot2"
+        )),
+        "retiring attached native seat must emit TermdDetach: {actions:?}"
+    );
+    let unbind_slot2 = actions
+        .iter()
+        .find_map(|a| match a {
+            AppAction::RunUnbindSeat(req) => Some(req.clone()),
+            _ => None,
+        })
+        .expect("RunUnbindSeat action for executor:2");
+    assert_eq!(unbind_slot2.task_id, "agents_demo");
+    assert_eq!(unbind_slot2.role, "executor:2");
+    let out = orbit_tui::v5_adapter::execute_unbind_seat(root, &unbind_slot2);
+    assert!(out.ok, "slot2 retire failed: {out:?}");
+    let remaining = orbit_tui::v5_adapter::load_task_sessions(root, "agents_demo");
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].seat_key(), "executor");
+
+    // 2. Live `u` works on an EXTERNAL seat (`ext_task` / `executor`) even when Board selected_task
+    //    is still `agents_demo`, and confirming safely retires it (resetting stale Next -> human).
+    let fresh2 = orbit_tui::v5_adapter::load_status_auto(root).unwrap();
+    app.reduce(AppEvent::RefreshDone(Ok(fresh2)));
+    app.live.focus = orbit_tui::views::live::LiveFocus::Roles;
+    let nav_rows2 = app.live.build_nav_rows();
+    let ext_idx = nav_rows2
+        .iter()
+        .position(|r| {
+            matches!(
+                &r.target,
+                orbit_tui::views::live::LiveNavTarget::Seat {
+                    task_id,
+                    seat_key,
+                    ..
+                } if task_id == "ext_task" && seat_key == "executor/ext1"
+            )
+        })
+        .expect("ext_task seat row in nav tree");
+    app.live.nav_cursor = ext_idx;
+    let _ = press(&mut app, KeyCode::Char('u'));
+    match app.modal.as_ref() {
+        Some(ModalState::ConfirmUnbind {
+            task_id,
+            seats,
+            selected_idx,
+        }) => {
+            assert_eq!(task_id, "ext_task");
+            assert_eq!(seats[*selected_idx].session_id, "executor/ext1");
+        }
+        other => panic!("expected ConfirmUnbind for ext_task, got {other:?}"),
+    }
+    let ext_actions = press(&mut app, KeyCode::Enter);
+    let unbind_ext = ext_actions
+        .iter()
+        .find_map(|a| match a {
+            AppAction::RunUnbindSeat(req) => Some(req.clone()),
+            _ => None,
+        })
+        .expect("RunUnbindSeat action for ext_task");
+    let ext_out = orbit_tui::v5_adapter::execute_unbind_seat(root, &unbind_ext);
+    assert!(ext_out.ok, "ext_task retire failed: {ext_out:?}");
+    assert!(ext_out.message.contains("reset Next to human"));
+    assert!(orbit_tui::v5_adapter::load_task_sessions(root, "ext_task").is_empty());
+    let ro = JsonlDirStorage::open(root, OpenMode::ReadOnly).unwrap();
+    let ext_state = ro.get_task("ext_task").unwrap();
+    assert!(
+        ext_state.next.starts_with("human"),
+        "retiring seat owning Next must reset Next to human, got: {}",
+        ext_state.next
+    );
+}

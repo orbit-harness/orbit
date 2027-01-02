@@ -1245,6 +1245,27 @@ pub fn retire_seat(
         Some(&req.actor),
         lock_timeout,
     )?;
+
+    // 3b. Dismiss any pending `daemon:seat_crashed` Decision Card scoped to the retired seat
+    // so stale wake-gate cards do not linger after the seat is explicitly retired.
+    let seat_tag = format!("seat:{seat_key_str}");
+    if !state.state.is_terminal() {
+        for card in state.cards.iter().filter(|c| {
+            c.status == CardStatus::Pending
+                && c.context_refs.iter().any(|r| r == "daemon:seat_crashed")
+                && c.context_refs.iter().any(|r| r == &seat_tag)
+        }) {
+            let _ = rw.answer_card(AnswerCardRequest {
+                task_id: req.task_id.clone(),
+                card_id: card.id.clone(),
+                actor: req.actor.clone(),
+                status: CardStatus::Dismissed,
+                value: serde_json::json!(null),
+                note: Some("seat retired".to_string()),
+                op_id: None,
+            });
+        }
+    }
     let updated_state = JsonlDirStorage::open(root, OpenMode::ReadOnly)?.get_task(&req.task_id)?;
     let event_id = updated_state.head_event_id.clone();
 
@@ -1754,6 +1775,95 @@ mod tests {
             err.to_string().contains("maximum safe size"),
             "unexpected error: {err}"
         );
+        let _ = fs::remove_dir_all(root.parent().unwrap());
+    }
+
+    #[test]
+    fn retire_seat_dismisses_scoped_crash_card_only() {
+        let (root, _trust) = temp_root("retire-crash-card");
+        seed_task(&root, "retire_card_task");
+        bind_seat(
+            &root,
+            BindRoleRequest {
+                task_id: "retire_card_task".into(),
+                role: "executor".into(),
+                session_id: "executor/e1".into(),
+                harness: Some("pi".into()),
+                transport: TransportKind::TmuxPane,
+                handle: Some("%10".into()),
+                acp_session_id: None,
+                cwd: None,
+                model: None,
+                thinking: None,
+                host: None,
+                pid: Some(std::process::id()),
+                replace: true,
+                liveness_override: None,
+            },
+            2.0,
+        )
+        .unwrap();
+
+        let mut rw = JsonlDirStorage::open(&root, OpenMode::ReadWrite).unwrap();
+        rw.open_card(OpenCardRequest {
+            task_id: "retire_card_task".into(),
+            actor: "solo/orbitd".into(),
+            slice_id: None,
+            title: "Wake gate (seat_crashed) for executor".into(),
+            prompt: "executor/e1 crashed".into(),
+            context_refs: vec!["daemon:seat_crashed".into(), "seat:executor".into()],
+            kind: DecisionCardKind::Confirm {
+                default: Some(false),
+                confirm_label: None,
+                cancel_label: None,
+            },
+            timeout_at: None,
+            op_id: None,
+        })
+        .unwrap();
+        rw.open_card(OpenCardRequest {
+            task_id: "retire_card_task".into(),
+            actor: "solo/orbitd".into(),
+            slice_id: None,
+            title: "Wake gate (seat_crashed) for planner".into(),
+            prompt: "planner/p1 crashed".into(),
+            context_refs: vec!["daemon:seat_crashed".into(), "seat:planner".into()],
+            kind: DecisionCardKind::Confirm {
+                default: Some(false),
+                confirm_label: None,
+                cancel_label: None,
+            },
+            timeout_at: None,
+            op_id: None,
+        })
+        .unwrap();
+        drop(rw);
+
+        let outcome = retire_seat(
+            &root,
+            RetireSeatAction {
+                task_id: "retire_card_task".into(),
+                seat: "executor".into(),
+                actor: "solo/orbit-tui".into(),
+                new_next: None,
+                release_claims: true,
+                force: true,
+            },
+            2.0,
+        )
+        .unwrap();
+        assert_eq!(outcome.seat_key, "executor");
+        assert_eq!(outcome.state.cards.len(), 2);
+        assert_eq!(outcome.state.cards[0].status, CardStatus::Dismissed);
+        assert_eq!(
+            outcome.state.cards[0]
+                .response
+                .as_ref()
+                .and_then(|r| r.note.as_deref()),
+            Some("seat retired")
+        );
+        assert_eq!(outcome.state.cards[1].status, CardStatus::Pending);
+
         let _ = fs::remove_dir_all(root.parent().unwrap());
     }
 }
