@@ -1207,12 +1207,8 @@ pub fn render_global_settings_template() -> &'static str {
 
   // === Hooks ===
   // Install non-destructive seat-status hooks during `orbit install` / `orbit update`
+  // (Heartbeat/stale thresholds are tuned via env ORBIT_HOOK_HEARTBEAT_SECS / ORBIT_SEAT_STATUS_STALE_SECS)
   "enable_agent_hooks": true,
-  "hooks": {
-    // Optional tuning (env ORBIT_HOOK_HEARTBEAT_SECS / ORBIT_SEAT_STATUS_STALE_SECS override these)
-    "heartbeat_secs": 12,
-    "stale_secs": 600
-  },
 
   // === TUI ===
   "tui": {
@@ -1220,8 +1216,8 @@ pub fn render_global_settings_template() -> &'static str {
     "theme": "obsidian",
     // Border style: "auto" (rounded) | "box" | "none"
     "borders": "auto",
-    // Escape prefix while in Agents TERMINAL passthrough mode
-    "terminal_prefix": "ctrl+]",
+    // Shorthand alias for tui.keybindings.terminal_prefix (set under keybindings below)
+    // "terminal_prefix": "ctrl+]",
     // Auto-collapse sidebar across all 4 tabs when terminal width < N columns (40..240)
     "narrow_auto_collapse_cols": 90,
     // Click a live native_termd seat in Board -> enter TERMINAL mode directly (false = NAV mode)
@@ -1453,10 +1449,13 @@ pub fn save_live_display_config(
         let path = safe_relative_path(&canonical, ".orbit/settings.json", true)?;
         let mut settings = load_repo_settings(&canonical).unwrap_or_default();
         if let Some(h) = history_lines {
-            settings.live_history_lines = h.map(|n| n.clamp(50, 10_000));
+            let clamped = h.map(|n| n.clamp(50, 10_000));
+            settings.tui.live_history_lines = clamped;
+            settings.live_history_lines = None;
         }
         if let Some(s) = show_thoughts {
-            settings.live_show_thoughts = s;
+            settings.tui.live_show_thoughts = s;
+            settings.live_show_thoughts = None;
         }
         write_atomic_json(&path, &settings)?;
         return Ok(path);
@@ -1464,10 +1463,13 @@ pub fn save_live_display_config(
     let paths = OrbitGlobalPaths::resolve(None);
     let mut settings = load_global_settings().unwrap_or_else(GlobalSettingsV5::empty);
     if let Some(h) = history_lines {
-        settings.live_history_lines = h.map(|n| n.clamp(50, 10_000));
+        let clamped = h.map(|n| n.clamp(50, 10_000));
+        settings.tui.live_history_lines = clamped;
+        settings.live_history_lines = None;
     }
     if let Some(s) = show_thoughts {
-        settings.live_show_thoughts = s;
+        settings.tui.live_show_thoughts = s;
+        settings.live_show_thoughts = None;
     }
     settings.updated_at = now_board_timestamp();
     write_atomic_json(&paths.settings_file, &settings)?;
@@ -1843,15 +1845,48 @@ mod tests {
         assert_eq!(parsed.tui.board_click_enters_terminal, Some(true));
         assert_eq!(parsed.tui.keybindings.toggle_sidebar.as_deref(), Some("g"));
 
-        // Official commented global template MUST always parse cleanly as GlobalSettingsV5.
-        let tpl: GlobalSettingsV5 =
-            parse_jsonc_str(render_global_settings_template()).expect("template must parse");
+        // Official commented global template MUST always parse cleanly as GlobalSettingsV5
+        // without duplicate active `tui.terminal_prefix` or unused hooks timing keys.
+        let tpl_str = render_global_settings_template();
+        assert!(!tpl_str.contains("\"heartbeat_secs\""));
+        assert!(!tpl_str.contains("\"stale_secs\""));
+        let tpl: GlobalSettingsV5 = parse_jsonc_str(tpl_str).expect("template must parse");
         assert_eq!(tpl.schema_version, 1);
         assert_eq!(tpl.tui.theme.as_deref(), Some("obsidian"));
+        assert_eq!(tpl.tui.terminal_prefix, None);
+        assert_eq!(
+            tpl.tui.keybindings.terminal_prefix.as_deref(),
+            Some("ctrl+]")
+        );
         assert_eq!(tpl.tui.narrow_auto_collapse_cols, Some(90));
         assert_eq!(tpl.tui.board_click_enters_terminal, Some(false));
         assert_eq!(tpl.tui.keybindings.toggle_sidebar.as_deref(), Some("b"));
         assert_eq!(tpl.termd.default_cols, Some(160));
         assert_eq!(tpl.termd.default_rows, Some(48));
+
+        // Saving/clearing live display config must update nested `tui.live_*` fields so template-
+        // seeded configs never shadow `orbit acp config --live-history / --live-thoughts`.
+        let td_raw = std::env::temp_dir().join(format!("orbit-live-cfg-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&td_raw);
+        fs::create_dir_all(td_raw.join(".orbit")).expect("mkdir .orbit");
+        let td = fs::canonicalize(&td_raw).expect("canonicalize tempdir");
+        fs::write(
+            td.join(".orbit/settings.json"),
+            r#"{"schema_version":1,"tui":{"live_history_lines":500,"live_show_thoughts":true}}"#,
+        )
+        .expect("write repo settings");
+        save_live_display_config(Some(Some(777)), Some(Some(false)), Some(&td))
+            .expect("save live display config");
+        let after = resolve_live_display_config(Some(&td));
+        assert_eq!(after.history_lines, 777);
+        assert!(!after.show_thoughts);
+        save_live_display_config(Some(None), Some(None), Some(&td))
+            .expect("clear live display config");
+        let cleared = load_repo_settings(&td).expect("reload repo settings");
+        assert_eq!(cleared.tui.live_history_lines, None);
+        assert_eq!(cleared.tui.live_show_thoughts, None);
+        assert_eq!(cleared.live_history_lines, None);
+        assert_eq!(cleared.live_show_thoughts, None);
+        let _ = fs::remove_dir_all(&td);
     }
 }

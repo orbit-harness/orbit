@@ -3,6 +3,8 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 const GIT_CMD_TIMEOUT: Duration = Duration::from_secs(4);
@@ -138,6 +140,7 @@ pub struct DiffState {
     pub scroll: usize,
     pub visual_anchor: Option<usize>,
     pub notice: Option<String>,
+    pub diff_truncated: bool,
 }
 
 impl Default for DiffState {
@@ -167,6 +170,7 @@ impl Default for DiffState {
             scroll: 0,
             visual_anchor: None,
             notice: None,
+            diff_truncated: false,
         }
     }
 }
@@ -291,6 +295,7 @@ impl DiffState {
         self.branch_base = None;
         self.branch_head = None;
         self.notice = None;
+        self.diff_truncated = false;
         self.visual_anchor = None;
         self.cursor = 0;
         self.scroll = 0;
@@ -372,6 +377,7 @@ impl DiffState {
                 GIT_MAX_OUTPUT_BYTES,
             )?;
             let (mut rows, _) = parse_unified_diff(&raw);
+            self.diff_truncated = show_truncated;
             if show_truncated {
                 rows.push(DiffRow {
                     kind: DiffRowKind::HunkHeader,
@@ -416,6 +422,7 @@ impl DiffState {
             GIT_MAX_OUTPUT_BYTES,
         )?;
         let (mut rows, _) = parse_unified_diff(&raw);
+        self.diff_truncated = diff_truncated;
         if diff_truncated {
             rows.push(DiffRow {
                 kind: DiffRowKind::HunkHeader,
@@ -554,11 +561,27 @@ impl DiffState {
 
     pub fn apply_filter(&mut self) {
         self.rows = if let Some(ref path) = self.selected_file {
-            self.all_rows
-                .iter()
-                .filter(|r| r.file_path == *path)
-                .cloned()
-                .collect()
+            if self.diff_truncated && self.scope != DiffScope::History {
+                self.load_scoped_file_rows(path)
+            } else {
+                let mut filtered: Vec<DiffRow> = self
+                    .all_rows
+                    .iter()
+                    .filter(|r| r.file_path == *path)
+                    .cloned()
+                    .collect();
+                if self.diff_truncated {
+                    filtered.push(DiffRow {
+                        kind: DiffRowKind::HunkHeader,
+                        file_path: path.clone(),
+                        old_line: None,
+                        new_line: None,
+                        old_text: "@@ Diff output was truncated at 8 MiB — file patch may be partial; run git show/diff for full output @@".to_string(),
+                        new_text: "@@ Diff output was truncated at 8 MiB — file patch may be partial; run git show/diff for full output @@".to_string(),
+                    });
+                }
+                filtered
+            }
         } else {
             self.all_rows.clone()
         };
@@ -572,6 +595,66 @@ impl DiffState {
         self.cursor = 0;
         self.scroll = 0;
         self.visual_anchor = None;
+    }
+
+    fn load_scoped_file_rows(&self, rel_path: &str) -> Vec<DiffRow> {
+        let ws = &self.workspace_dir;
+        let is_untracked = self
+            .changed_files
+            .iter()
+            .any(|f| f.path == rel_path && f.status == '?');
+        if is_untracked && self.scope == DiffScope::Unstaged {
+            let mut rows = Vec::new();
+            append_untracked_rows(&mut rows, ws, rel_path);
+            return rows;
+        }
+        if let Ok(rev_args) = scope_rev_args(ws, self.scope) {
+            let mut diff_args: Vec<String> = vec![
+                "diff".to_string(),
+                "--no-color".to_string(),
+                "--no-ext-diff".to_string(),
+                self.context_arg(),
+            ];
+            diff_args.extend(rev_args);
+            diff_args.push("--".to_string());
+            diff_args.push(rel_path.to_string());
+            if let Ok((raw, truncated)) =
+                git_output_strings_bounded(ws, &diff_args, GIT_CMD_TIMEOUT, GIT_MAX_OUTPUT_BYTES)
+            {
+                let (mut rows, _) = parse_unified_diff(&raw);
+                if truncated {
+                    rows.push(DiffRow {
+                        kind: DiffRowKind::HunkHeader,
+                        file_path: rel_path.to_string(),
+                        old_line: None,
+                        new_line: None,
+                        old_text:
+                            "@@ File diff truncated at 8 MiB — run git diff for full patch @@"
+                                .to_string(),
+                        new_text:
+                            "@@ File diff truncated at 8 MiB — run git diff for full patch @@"
+                                .to_string(),
+                    });
+                }
+                return rows;
+            }
+        }
+        // Fallback: retain any rows already parsed plus an explicit truncation warning.
+        let mut rows: Vec<DiffRow> = self
+            .all_rows
+            .iter()
+            .filter(|r| r.file_path == rel_path)
+            .cloned()
+            .collect();
+        rows.push(DiffRow {
+            kind: DiffRowKind::HunkHeader,
+            file_path: rel_path.to_string(),
+            old_line: None,
+            new_line: None,
+            old_text: "@@ Diff output was truncated at 8 MiB — scoped file reload unavailable; run git diff @@".to_string(),
+            new_text: "@@ Diff output was truncated at 8 MiB — scoped file reload unavailable; run git diff @@".to_string(),
+        });
+        rows
     }
 
     pub fn move_panel_cursor(&mut self, delta: isize) {
@@ -748,8 +831,16 @@ fn git_output_bounded(
 
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
+    let stdout_truncated_flag = Arc::new(AtomicBool::new(false));
+    let flag_for_reader = Arc::clone(&stdout_truncated_flag);
     let stdout_handle = std::thread::spawn(move || match stdout_pipe {
-        Some(r) => read_bounded(r, max_bytes),
+        Some(r) => {
+            let (buf, truncated) = read_bounded(r, max_bytes);
+            if truncated {
+                flag_for_reader.store(true, Ordering::Release);
+            }
+            (buf, truncated)
+        }
         None => (Vec::new(), false),
     });
     let stderr_handle = std::thread::spawn(move || match stderr_pipe {
@@ -759,8 +850,13 @@ fn git_output_bounded(
 
     let deadline = Instant::now() + timeout;
     let status = loop {
+        if stdout_truncated_flag.load(Ordering::Acquire) {
+            let _ = child.kill();
+            let _ = child.wait();
+            break Ok(None);
+        }
         match child.try_wait() {
-            Ok(Some(st)) => break Ok(st),
+            Ok(Some(st)) => break Ok(Some(st)),
             Ok(None) => {
                 if Instant::now() >= deadline {
                     let _ = child.kill();
@@ -784,8 +880,9 @@ fn git_output_bounded(
     let (stdout_bytes, truncated) = stdout_handle.join().unwrap_or_else(|_| (Vec::new(), false));
     let stderr_bytes = stderr_handle.join().unwrap_or_default();
 
-    let st = status?;
-    if st.success() || truncated {
+    let maybe_st = status?;
+    let ok_exit = maybe_st.is_some_and(|st| st.success());
+    if ok_exit || truncated {
         let mut text = String::from_utf8_lossy(&stdout_bytes).to_string();
         if truncated && let Some(last_nl) = text.rfind('\n') {
             text.truncate(last_nl);
@@ -1995,5 +2092,24 @@ mod tests {
         let (buf, truncated) = read_bounded(&payload[..], 10);
         assert!(truncated);
         assert_eq!(buf, b"line1\nline");
+    }
+
+    #[test]
+    fn apply_filter_retains_truncation_notice_when_scoped_reload_unavailable() {
+        let mut diff = DiffState {
+            workspace_dir: PathBuf::from("/nonexistent/orbit-diff-test"),
+            scope: DiffScope::Unpushed,
+            diff_truncated: true,
+            selected_file: Some("late_file.rs".to_string()),
+            ..Default::default()
+        };
+        diff.apply_filter();
+        assert_eq!(diff.rows.len(), 1);
+        assert_eq!(diff.rows[0].file_path, "late_file.rs");
+        assert!(
+            diff.rows[0].old_text.contains("truncated at 8 MiB"),
+            "expected truncation notice for late file, got {:?}",
+            diff.rows[0].old_text
+        );
     }
 }

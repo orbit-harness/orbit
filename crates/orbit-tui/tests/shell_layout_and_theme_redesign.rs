@@ -1170,3 +1170,79 @@ fn custom_keybindings_jsonc_floating_toast_and_board_click_enters_terminal() {
     let _ = app.reduce(key(KeyCode::F(3)));
     assert_eq!(app.term_input.mode, TerminalInputMode::Passthrough);
 }
+
+#[test]
+fn board_seat_click_two_tasks_matches_exact_task_and_clears_missing_seat() {
+    use ratatui::crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+    let repo = TempRepo::new("board-click-two-tasks");
+    create_v5_task(repo.path(), "task_a", "01_a");
+    create_v5_task(repo.path(), "task_b", "01_b");
+    bind_native_termd_seat(repo.path(), "task_a", "planner", "termd://term_a", "agy");
+    bind_native_termd_seat(repo.path(), "task_b", "planner", "termd://term_b", "codex");
+
+    let status = load_status_auto(repo.path()).unwrap();
+    let mut app = AppState::new(
+        repo.path().to_path_buf(),
+        status,
+        Some("task_a".to_string()),
+        false,
+        false,
+        (110, 34),
+    );
+    app.board_click_enters_terminal = true;
+
+    // 1. Open Agents on task_a so `live.selected_task_id` retains `task_a` + `planner`.
+    let _ = app.reduce(key(KeyCode::Char('2')));
+    assert_eq!(app.live.selected_task_id.as_deref(), Some("task_a"));
+    assert_eq!(app.selected_native_term_id().as_deref(), Some("term_a"));
+
+    // 2. Return to Board and switch selected task to `task_b`.
+    let _ = app.reduce(key(KeyCode::Char('1')));
+    app.select_task("task_b".to_string());
+    assert_eq!(app.selected_task.as_deref(), Some("task_b"));
+    // Even if `live.selected_task_id` still pointed at `task_a`, clicking `task_b`'s `planner`
+    // seat on Board MUST select `task_b` and attach/arm passthrough strictly for `term_b`.
+    app.live.selected_task_id = Some("task_a".to_string());
+    let ui = compute_layout(&app, Rect::new(0, 0, 110, 34));
+    let (seat_rect, role_clicked) = ui
+        .board_seat_rows
+        .iter()
+        .find(|(_, r)| r == "planner")
+        .expect("task_b planner seat row on Board")
+        .clone();
+    assert_eq!(role_clicked, "planner");
+    let actions = app.reduce(AppEvent::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: seat_rect.x + 1,
+        row: seat_rect.y,
+        modifiers: KeyModifiers::NONE,
+    }));
+    assert_eq!(app.active_mode, orbit_tui::app::ViewMode::Live);
+    assert_eq!(app.live.selected_task_id.as_deref(), Some("task_b"));
+    assert_eq!(app.selected_native_term_id().as_deref(), Some("term_b"));
+    assert!(actions.iter().any(|a| matches!(
+        a,
+        AppAction::TermdAttach { term_id, .. } if term_id == "term_b"
+    )));
+    assert!(
+        !actions.iter().any(|a| matches!(
+            a,
+            AppAction::TermdAttach { term_id, .. } if term_id == "term_a"
+        )),
+        "must never attach to task_a's term_id when clicking task_b's seat"
+    );
+    assert_eq!(app.pending_auto_passthrough.as_deref(), Some("term_b"));
+
+    // 3. Clicking/entering a missing/unbound role on `task_b` must clear `selected_seat_key`
+    // and NEVER retain the previous seat or arm passthrough.
+    let _ = app.reduce(key(KeyCode::Char('1')));
+    let miss_actions = app.enter_live_mode_for_role("reviewer");
+    assert_eq!(app.live.selected_task_id.as_deref(), Some("task_b"));
+    assert_eq!(app.live.selected_seat_key, None);
+    assert_eq!(app.selected_native_term_id(), None);
+    assert_eq!(app.pending_auto_passthrough, None);
+    assert!(!miss_actions.iter().any(|a| matches!(
+        a,
+        AppAction::TermdAttach { .. } | AppAction::TermdFocus { .. }
+    )));
+}

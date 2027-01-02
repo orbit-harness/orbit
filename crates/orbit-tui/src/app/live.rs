@@ -11,24 +11,66 @@ impl AppState {
     }
 
     pub fn enter_live_mode_for_role(&mut self, role: &str) -> Vec<AppAction> {
+        let board_task_id = self.selected_task.clone();
+        if let Some(ref tid) = board_task_id {
+            self.live.selected_task_id = Some(tid.clone());
+            self.live.collapsed_tasks.remove(tid);
+        }
         self.enter_live_mode();
-        let matched = self
-            .live
-            .roles
-            .iter()
-            .find(|r| {
-                r.seat_key() == role
-                    || r.role == role
-                    || r.session_id
-                        .as_deref()
-                        .is_some_and(|sid| sid == role || sid.starts_with(&format!("{role}/")))
-            })
-            .cloned();
+        // Enforce exact match within the Board's currently selected task so clicking a seat
+        // on Task B can never match or arm passthrough for Task A's seat.
+        let matched = board_task_id.as_deref().and_then(|tid| {
+            self.live
+                .tasks
+                .iter()
+                .find(|t| t.task_id == tid)
+                .and_then(|group| {
+                    group
+                        .roles
+                        .iter()
+                        .flat_map(|rg| rg.seats.iter())
+                        .find(|r| {
+                            r.seat_key() == role
+                                || r.role == role
+                                || r.session_id.as_deref().is_some_and(|sid| {
+                                    sid == role || sid.starts_with(&format!("{role}/"))
+                                })
+                        })
+                        .cloned()
+                })
+        });
         if let Some(entry) = matched {
             self.live
                 .select_seat(&entry.task_id, &entry.role, &entry.seat_key());
+            self.live.focus = LiveFocus::Transcript;
+            self.sync_live_viewport_scroll();
+            let mut actions = self.sync_native_term_attachment();
+            if self.board_click_enters_terminal
+                && !self.inline
+                && !self.readonly
+                && let Some(expected_tid) = entry
+                    .handle
+                    .as_deref()
+                    .and_then(crate::termd_client::parse_termd_handle)
+                && let Some(term_id) = self.selected_native_term_id()
+                && term_id == expected_tid
+            {
+                if self.is_native_term_ready(&term_id) {
+                    self.term_input
+                        .enter_passthrough(self.inline, self.readonly);
+                    actions.push(AppAction::TermdFocus {
+                        term_id,
+                        focused: true,
+                    });
+                } else {
+                    self.pending_auto_passthrough = Some(term_id);
+                }
+            }
+            actions
         } else {
+            self.live.selected_task_id = board_task_id;
             self.live.selected_role = Some(role.to_string());
+            self.live.selected_seat_key = None;
             self.live.selected_run_idx = None;
             self.live.loaded_path = None;
             self.live.loaded_offset = 0;
@@ -36,27 +78,12 @@ impl AppState {
             self.live.blocks.clear();
             self.live.scroll = 0;
             self.live.follow = true;
+            self.pending_auto_passthrough = None;
+            self.term_input.exit_to_navigation();
+            self.live.focus = LiveFocus::Transcript;
+            self.sync_live_viewport_scroll();
+            self.sync_native_term_attachment()
         }
-        self.live.focus = LiveFocus::Transcript;
-        self.sync_live_viewport_scroll();
-        let mut actions = self.sync_native_term_attachment();
-        if self.board_click_enters_terminal
-            && !self.inline
-            && !self.readonly
-            && let Some(term_id) = self.selected_native_term_id()
-        {
-            if self.is_native_term_ready(&term_id) {
-                self.term_input
-                    .enter_passthrough(self.inline, self.readonly);
-                actions.push(AppAction::TermdFocus {
-                    term_id,
-                    focused: true,
-                });
-            } else {
-                self.pending_auto_passthrough = Some(term_id);
-            }
-        }
-        actions
     }
 
     /// Synchronize sidebar visibility across all 4 tabs (`Board`, `Agents`, `Files`, `Diff`)

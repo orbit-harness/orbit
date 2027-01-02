@@ -235,8 +235,10 @@ impl Keymap {
         let mut warnings = Vec::new();
 
         // 1. Resolve `terminal_prefix`
+        let mut prefix_is_override = false;
         let terminal_prefix = if let Some(raw) = cfg.terminal_prefix.as_deref() {
             if let Some(parsed) = PrefixKey::parse_strict(raw) {
+                prefix_is_override = true;
                 parsed
             } else {
                 warnings.push(format!(
@@ -250,122 +252,258 @@ impl Keymap {
         };
 
         // Helper to parse optional override with fallback warning.
-        let mut parse_override = |name: &str, raw: Option<&str>, def: &KeyBinding| -> KeyBinding {
-            let Some(raw) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
-                return def.clone();
+        let mut parse_override =
+            |name: &str, raw: Option<&str>, def: &KeyBinding| -> (KeyBinding, bool) {
+                let Some(raw) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+                    return (def.clone(), false);
+                };
+                if let Some(kb) = KeyBinding::parse(raw) {
+                    (kb, true)
+                } else {
+                    warnings.push(format!(
+                        "tui.keybindings.{name}='{raw}' invalid; using default '{}'",
+                        def.label
+                    ));
+                    (def.clone(), false)
+                }
             };
-            if let Some(kb) = KeyBinding::parse(raw) {
-                kb
-            } else {
-                warnings.push(format!(
-                    "tui.keybindings.{name}='{raw}' invalid; using default '{}'",
-                    def.label
-                ));
-                def.clone()
-            }
-        };
+
+        let (toggle_sidebar, toggle_sidebar_ov) = parse_override(
+            "toggle_sidebar",
+            cfg.toggle_sidebar.as_deref(),
+            &defaults.toggle_sidebar,
+        );
+        let (spawn_seat, spawn_seat_ov) = parse_override(
+            "spawn_seat",
+            cfg.spawn_seat.as_deref(),
+            &defaults.spawn_seat,
+        );
+        let (new_task, new_task_ov) =
+            parse_override("new_task", cfg.new_task.as_deref(), &defaults.new_task);
+        let (focus_terminal, focus_terminal_ov) = parse_override(
+            "focus_terminal",
+            cfg.focus_terminal.as_deref(),
+            &defaults.focus_terminal,
+        );
+        let (exit_terminal, exit_terminal_ov) = parse_override(
+            "exit_terminal",
+            cfg.exit_terminal.as_deref(),
+            &defaults.exit_terminal,
+        );
+        let (cycle_theme, cycle_theme_ov) = parse_override(
+            "cycle_theme",
+            cfg.cycle_theme.as_deref(),
+            &defaults.cycle_theme,
+        );
+        let (open_diff, open_diff_ov) =
+            parse_override("open_diff", cfg.open_diff.as_deref(), &defaults.open_diff);
+        let (open_help, open_help_ov) =
+            parse_override("open_help", cfg.open_help.as_deref(), &defaults.open_help);
+        let (toggle_logs, toggle_logs_ov) = parse_override(
+            "toggle_logs",
+            cfg.toggle_logs.as_deref(),
+            &defaults.toggle_logs,
+        );
+        let (command_palette, command_palette_ov) = parse_override(
+            "command_palette",
+            cfg.command_palette.as_deref(),
+            &defaults.command_palette,
+        );
+        let (tab_1, tab_1_ov) = parse_override("tab_1", cfg.tab_1.as_deref(), &defaults.tab_1);
+        let (tab_2, tab_2_ov) = parse_override("tab_2", cfg.tab_2.as_deref(), &defaults.tab_2);
+        let (tab_3, tab_3_ov) = parse_override("tab_3", cfg.tab_3.as_deref(), &defaults.tab_3);
+        let (tab_4, tab_4_ov) = parse_override("tab_4", cfg.tab_4.as_deref(), &defaults.tab_4);
 
         let mut km = Self {
             terminal_prefix,
-            toggle_sidebar: parse_override(
-                "toggle_sidebar",
-                cfg.toggle_sidebar.as_deref(),
-                &defaults.toggle_sidebar,
-            ),
-            spawn_seat: parse_override(
-                "spawn_seat",
-                cfg.spawn_seat.as_deref(),
-                &defaults.spawn_seat,
-            ),
-            new_task: parse_override("new_task", cfg.new_task.as_deref(), &defaults.new_task),
-            focus_terminal: parse_override(
-                "focus_terminal",
-                cfg.focus_terminal.as_deref(),
-                &defaults.focus_terminal,
-            ),
-            exit_terminal: parse_override(
-                "exit_terminal",
-                cfg.exit_terminal.as_deref(),
-                &defaults.exit_terminal,
-            ),
-            cycle_theme: parse_override(
-                "cycle_theme",
-                cfg.cycle_theme.as_deref(),
-                &defaults.cycle_theme,
-            ),
-            open_diff: parse_override("open_diff", cfg.open_diff.as_deref(), &defaults.open_diff),
-            open_help: parse_override("open_help", cfg.open_help.as_deref(), &defaults.open_help),
-            toggle_logs: parse_override(
-                "toggle_logs",
-                cfg.toggle_logs.as_deref(),
-                &defaults.toggle_logs,
-            ),
-            command_palette: parse_override(
-                "command_palette",
-                cfg.command_palette.as_deref(),
-                &defaults.command_palette,
-            ),
-            tab_1: parse_override("tab_1", cfg.tab_1.as_deref(), &defaults.tab_1),
-            tab_2: parse_override("tab_2", cfg.tab_2.as_deref(), &defaults.tab_2),
-            tab_3: parse_override("tab_3", cfg.tab_3.as_deref(), &defaults.tab_3),
-            tab_4: parse_override("tab_4", cfg.tab_4.as_deref(), &defaults.tab_4),
+            toggle_sidebar,
+            spawn_seat,
+            new_task,
+            focus_terminal,
+            exit_terminal,
+            cycle_theme,
+            open_diff,
+            open_help,
+            toggle_logs,
+            command_palette,
+            tab_1,
+            tab_2,
+            tab_3,
+            tab_4,
             warnings: Vec::new(),
         };
 
-        // 2. Validate same-scope conflicts in Global Navigation scope.
-        let mut global_seen: HashMap<(KeyCode, KeyModifiers), &'static str> = HashMap::new();
-        // Reserve `terminal_prefix` so global chrome bindings never swallow the terminal escape prefix.
-        let prefix_kb = KeyBinding {
-            code: km.terminal_prefix.code,
-            modifiers: km.terminal_prefix.modifiers,
-            label: km.terminal_prefix.label.clone(),
-        };
-        global_seen.insert(prefix_kb.conflict_key(), "terminal_prefix");
+        let mut is_override = [
+            tab_1_ov,
+            tab_2_ov,
+            tab_3_ov,
+            tab_4_ov,
+            toggle_sidebar_ov,
+            cycle_theme_ov,
+            open_help_ov,
+            toggle_logs_ov,
+            command_palette_ov,
+            spawn_seat_ov,
+            new_task_ov,
+            focus_terminal_ov,
+            open_diff_ov,
+            exit_terminal_ov,
+        ];
+        const NAMES: [&str; 14] = [
+            "tab_1",
+            "tab_2",
+            "tab_3",
+            "tab_4",
+            "toggle_sidebar",
+            "cycle_theme",
+            "open_help",
+            "toggle_logs",
+            "command_palette",
+            "spawn_seat",
+            "new_task",
+            "focus_terminal",
+            "open_diff",
+            "exit_terminal",
+        ];
 
-        macro_rules! check_scope {
-            ($map:expr, $field:ident, $name:literal) => {{
-                let ck = km.$field.conflict_key();
-                if let Some(other) = $map.get(&ck) {
-                    warnings.push(format!(
-                        "tui.keybindings.{}='{}' conflicts with {}; using default '{}'",
-                        $name, km.$field.label, other, defaults.$field.label
-                    ));
-                    km.$field = defaults.$field.clone();
-                }
-                $map.insert(km.$field.conflict_key(), $name);
-            }};
+        fn get_binding(km: &Keymap, idx: usize) -> &KeyBinding {
+            match idx {
+                0 => &km.tab_1,
+                1 => &km.tab_2,
+                2 => &km.tab_3,
+                3 => &km.tab_4,
+                4 => &km.toggle_sidebar,
+                5 => &km.cycle_theme,
+                6 => &km.open_help,
+                7 => &km.toggle_logs,
+                8 => &km.command_palette,
+                9 => &km.spawn_seat,
+                10 => &km.new_task,
+                11 => &km.focus_terminal,
+                12 => &km.open_diff,
+                _ => &km.exit_terminal,
+            }
+        }
+        fn reset_binding(km: &mut Keymap, defaults: &Keymap, idx: usize) {
+            match idx {
+                0 => km.tab_1 = defaults.tab_1.clone(),
+                1 => km.tab_2 = defaults.tab_2.clone(),
+                2 => km.tab_3 = defaults.tab_3.clone(),
+                3 => km.tab_4 = defaults.tab_4.clone(),
+                4 => km.toggle_sidebar = defaults.toggle_sidebar.clone(),
+                5 => km.cycle_theme = defaults.cycle_theme.clone(),
+                6 => km.open_help = defaults.open_help.clone(),
+                7 => km.toggle_logs = defaults.toggle_logs.clone(),
+                8 => km.command_palette = defaults.command_palette.clone(),
+                9 => km.spawn_seat = defaults.spawn_seat.clone(),
+                10 => km.new_task = defaults.new_task.clone(),
+                11 => km.focus_terminal = defaults.focus_terminal.clone(),
+                12 => km.open_diff = defaults.open_diff.clone(),
+                _ => km.exit_terminal = defaults.exit_terminal.clone(),
+            }
         }
 
-        check_scope!(global_seen, tab_1, "tab_1");
-        check_scope!(global_seen, tab_2, "tab_2");
-        check_scope!(global_seen, tab_3, "tab_3");
-        check_scope!(global_seen, tab_4, "tab_4");
-        check_scope!(global_seen, toggle_sidebar, "toggle_sidebar");
-        check_scope!(global_seen, cycle_theme, "cycle_theme");
-        check_scope!(global_seen, open_help, "open_help");
-        check_scope!(global_seen, toggle_logs, "toggle_logs");
-        check_scope!(global_seen, command_palette, "command_palette");
+        let copy_ck = (KeyCode::Char('['), KeyModifiers::NONE);
 
-        // 3. Validate Agents Navigation scope against global navigation + peers.
-        let mut agents_seen = global_seen.clone();
-        check_scope!(agents_seen, spawn_seat, "spawn_seat");
-        check_scope!(agents_seen, new_task, "new_task");
-        check_scope!(agents_seen, focus_terminal, "focus_terminal");
+        // Fixed-point validation across all 4 conflict scopes:
+        // - Global nav: terminal_prefix + tab_1..4 + toggle_sidebar + cycle_theme + open_help + toggle_logs + command_palette
+        // - Agents nav: Global nav + spawn_seat + new_task + focus_terminal
+        // - Files nav:  Global nav + open_diff
+        // - Prefix chord: terminal_prefix (literal send) + `[` (copy_scrollback) + exit_terminal + toggle_sidebar + tab_1..4
+        const SCOPE_INDICES: [&[usize]; 4] = [
+            &[0, 1, 2, 3, 4, 5, 6, 7, 8],
+            &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+            &[0, 1, 2, 3, 4, 5, 6, 7, 8, 12],
+            &[13, 4, 0, 1, 2, 3],
+        ];
 
-        // 4. Validate Files Navigation scope against global navigation.
-        let mut files_seen = global_seen.clone();
-        check_scope!(files_seen, open_diff, "open_diff");
+        for _ in 0..32 {
+            let mut changed = false;
+            let prefix_ck = KeyBinding {
+                code: km.terminal_prefix.code,
+                modifiers: km.terminal_prefix.modifiers,
+                label: km.terminal_prefix.label.clone(),
+            }
+            .conflict_key();
 
-        // 5. Validate Prefix chord scope (`exit_terminal` vs `toggle_sidebar` vs `[` copy).
-        let mut prefix_seen: HashMap<(KeyCode, KeyModifiers), &'static str> = HashMap::new();
-        prefix_seen.insert((KeyCode::Char('['), KeyModifiers::NONE), "copy_scrollback");
-        prefix_seen.insert(km.toggle_sidebar.conflict_key(), "toggle_sidebar");
-        if let Some(other) = prefix_seen.get(&km.exit_terminal.conflict_key()) {
-            warnings.push(format!(
-                "tui.keybindings.exit_terminal='{}' conflicts with {}; using default '{}'",
-                km.exit_terminal.label, other, defaults.exit_terminal.label
-            ));
-            km.exit_terminal = defaults.exit_terminal.clone();
+            for (scope_i, indices) in SCOPE_INDICES.iter().enumerate() {
+                let check_copy = scope_i == 3;
+                for &idx in indices.iter() {
+                    let ck = get_binding(&km, idx).conflict_key();
+                    if ck == prefix_ck {
+                        if is_override[idx] {
+                            let cur_lbl = get_binding(&km, idx).label.clone();
+                            let def_lbl = get_binding(&defaults, idx).label.clone();
+                            warnings.push(format!(
+                                "tui.keybindings.{}='{}' conflicts with terminal_prefix; using default '{}'",
+                                NAMES[idx], cur_lbl, def_lbl
+                            ));
+                            reset_binding(&mut km, &defaults, idx);
+                            is_override[idx] = false;
+                            changed = true;
+                            break;
+                        } else if prefix_is_override {
+                            warnings.push(format!(
+                                "tui.keybindings.terminal_prefix='{}' conflicts with {}; using default '{}'",
+                                km.terminal_prefix.label, NAMES[idx], defaults.terminal_prefix.label
+                            ));
+                            km.terminal_prefix = defaults.terminal_prefix.clone();
+                            prefix_is_override = false;
+                            changed = true;
+                            break;
+                        }
+                    }
+                    if check_copy && ck == copy_ck && is_override[idx] {
+                        let cur_lbl = get_binding(&km, idx).label.clone();
+                        let def_lbl = get_binding(&defaults, idx).label.clone();
+                        warnings.push(format!(
+                            "tui.keybindings.{}='{}' conflicts with copy_scrollback; using default '{}'",
+                            NAMES[idx], cur_lbl, def_lbl
+                        ));
+                        reset_binding(&mut km, &defaults, idx);
+                        is_override[idx] = false;
+                        changed = true;
+                        break;
+                    }
+                }
+                if changed {
+                    break;
+                }
+
+                let mut seen: HashMap<(KeyCode, KeyModifiers), usize> = HashMap::new();
+                for &idx in indices.iter() {
+                    let ck = get_binding(&km, idx).conflict_key();
+                    if let Some(&prev_idx) = seen.get(&ck) {
+                        let revert_idx = match (is_override[prev_idx], is_override[idx]) {
+                            (true, false) => prev_idx,
+                            (false, true) => idx,
+                            (true, true) => idx,
+                            (false, false) => idx,
+                        };
+                        let other_idx = if revert_idx == idx { prev_idx } else { idx };
+                        if is_override[revert_idx] {
+                            let cur_lbl = get_binding(&km, revert_idx).label.clone();
+                            let def_lbl = get_binding(&defaults, revert_idx).label.clone();
+                            warnings.push(format!(
+                                "tui.keybindings.{}='{}' conflicts with {}; using default '{}'",
+                                NAMES[revert_idx], cur_lbl, NAMES[other_idx], def_lbl
+                            ));
+                            reset_binding(&mut km, &defaults, revert_idx);
+                            is_override[revert_idx] = false;
+                            changed = true;
+                            break;
+                        }
+                    } else {
+                        seen.insert(ck, idx);
+                    }
+                }
+                if changed {
+                    break;
+                }
+            }
+            if !changed {
+                break;
+            }
         }
 
         km.warnings = warnings;
@@ -436,5 +574,50 @@ mod tests {
         assert_eq!(km_bad.open_help.label, "?");
         assert_eq!(km_bad.exit_terminal.label, "Esc");
         assert_eq!(km_bad.warnings.len(), 4, "warnings: {:?}", km_bad.warnings);
+
+        // Stealing a later action's default (`tab_1="2"` while `tab_2` is default `"2"`) must
+        // revert the colliding override so the final map never contains duplicate keys.
+        let steal = TuiKeybindingsV5 {
+            tab_1: Some("2".to_string()),
+            ..TuiKeybindingsV5::default()
+        };
+        let km_steal = Keymap::from_settings(&steal);
+        assert_eq!(km_steal.tab_1.label, "1");
+        assert_eq!(km_steal.tab_2.label, "2");
+        assert_eq!(km_steal.warnings.len(), 1, "{:?}", km_steal.warnings);
+
+        // A clean swap (`tab_1="2"`, `tab_2="1"`) has no collision and succeeds cleanly.
+        let swap = TuiKeybindingsV5 {
+            tab_1: Some("2".to_string()),
+            tab_2: Some("1".to_string()),
+            ..TuiKeybindingsV5::default()
+        };
+        let km_swap = Keymap::from_settings(&swap);
+        assert!(km_swap.warnings.is_empty(), "{:?}", km_swap.warnings);
+        assert_eq!(km_swap.tab_1.label, "2");
+        assert_eq!(km_swap.tab_2.label, "1");
+
+        // Prefix chord conflicts: `exit_terminal=ctrl+]` (literal prefix), `exit_terminal=1`
+        // (tab_1 in chord), `toggle_sidebar=[` (copy_scrollback), and `terminal_prefix=ctrl+p`
+        // (default command_palette) must all be rejected cleanly.
+        let prefix_conflicts = TuiKeybindingsV5 {
+            terminal_prefix: Some("ctrl+p".to_string()),
+            exit_terminal: Some("ctrl+]".to_string()),
+            toggle_sidebar: Some("[".to_string()),
+            ..TuiKeybindingsV5::default()
+        };
+        let km_pc = Keymap::from_settings(&prefix_conflicts);
+        assert_eq!(km_pc.terminal_prefix.label, "ctrl+]");
+        assert_eq!(km_pc.exit_terminal.label, "Esc");
+        assert_eq!(km_pc.toggle_sidebar.label, "b");
+        assert_eq!(km_pc.warnings.len(), 3, "{:?}", km_pc.warnings);
+
+        let exit_tab_conflict = TuiKeybindingsV5 {
+            exit_terminal: Some("1".to_string()),
+            ..TuiKeybindingsV5::default()
+        };
+        let km_et = Keymap::from_settings(&exit_tab_conflict);
+        assert_eq!(km_et.exit_terminal.label, "Esc");
+        assert_eq!(km_et.warnings.len(), 1, "{:?}", km_et.warnings);
     }
 }
