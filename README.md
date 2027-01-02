@@ -51,7 +51,13 @@ cd /path/to/your-repo && orbit tui
 
 `orbit tui` pops up a native **Workspace Init** dialog if the folder is not initialized yet (`Enter` runs `orbit init`), checks **`orbitd` & `termd`** health (`Enter` starts both in the background), and lets you press **`n`** on an empty board to create your first task — or press **`2`** (`Agents`) → **`n`** to spawn and bind a live interactive agent right inside `orbit tui`.
 
-**3. Create or bind tasks from your Agent CLI or shell:**
+**3. Create a task & bind agents — right inside `orbit tui` (`native_termd`), or via legacy skills / CLI:**
+
+- **Inside `orbit tui` (`native_termd`, Recommended — zero external multiplexer):**
+  - Press **`n`** on an empty `1 Board` (or **`N`** in **`2 Agents`**, or **`Ctrl+P` → `New task`**) to create a task.
+  - Press **`2`** (`Agents`) → **`n`** (`Spawn & Bind Agent`) to pick **Task**, **Role** (`planner`/`executor`/`reviewer`), and **Harness** (`agy`/`pi`/`codex`/`claude`/`opencode`) and launch it embedded inside `orbit tui`.
+  - Key shortcuts in `2 Agents`: **`Enter`** / click to type (`TERMINAL` mode) · **`Ctrl+]` `Esc`** back to `NAV` · **`Ctrl+]` `b`** collapse sidebar · **`Ctrl+]` `[`** scrollback/copy · **`i`** seat details · **`1`–`4`** switch tabs.
+- **External multiplexer / Legacy (if you don't use `native_termd`, e.g. Rex / Herdr / tmux / ACP / manual):**
 
 ```bash
 # Inside your agent chat (Antigravity / Pi / Codex / Claude Code):
@@ -60,7 +66,7 @@ cd /path/to/your-repo && orbit tui
 
 # Or from any interactive terminal (no flags to memorize — guided pickers):
 orbit init-task    # guided goal -> task ID -> cowork/solo -> auto-wake -> optional bind
-orbit bind         # auto-discovers live Rex / Herdr / tmux panes, ACP, or manual seats
+orbit bind         # auto-discovers live native_termd, Rex / Herdr / tmux panes, ACP, or manual seats
 ```
 
 **Update or uninstall** *(`orbit update` refreshes the binary, global skills, and Orbit-managed hooks; existing `.orbit/tasks/` boards stay untouched. `orbit uninstall` prints every path first, then removes the binary, Orbit skills, and Orbit hooks while preserving `~/.config/orbit/` and repo task history unless you pass `--purge` or `--repo --purge-tasks`. Reconfigure later with `orbit install --global`. Details: [Update & Uninstall](docs/getting-started/update-uninstall.md).)*:

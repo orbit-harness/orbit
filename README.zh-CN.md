@@ -51,7 +51,13 @@ cd /path/to/your-repo && orbit tui
 
 如果目录尚未初始化，`orbit tui` 会自动弹出原生 **Workspace Init** 对话框（按 `Enter` 自动执行 `orbit init`），随后检测 **`orbitd` 与 `termd`** 健康状态（按 `Enter` 一键后台同时启动），在空看板上按 **`n`** 创建第一个任务，或在 **`2 智能体`** 按 **`n`** 直接拉起并绑定交互式 Agent。
 
-**3. 在 Agent 对话或命令行中创建并绑定任务：**
+**3. 创建任务并绑定 Agent — 直接在 `orbit tui` 内（`native_termd`），或用传统技能 / CLI：**
+
+- **在 `orbit tui` 内（`native_termd`，推荐 — 零外部复用器）：**
+  - 在空 `1 看板` 按 **`n`**（或在 **`2 智能体`** 按 **`N`**，或随时 **`Ctrl+P` → `New task`**）创建任务。
+  - 按 **`2`**（`智能体`）→ **`n`**（`Spawn & Bind Agent`）选择 **Task**、**Role**（`planner`/`executor`/`reviewer`）与 **Harness**（`agy`/`pi`/`codex`/`claude`/`opencode`）直接在 `orbit tui` 内拉起并绑定。
+  - `2 智能体` 常用快捷键：**`Enter`** / 点击进入输入（`TERMINAL` 模式）· **`Ctrl+]` `Esc`** 退回 `NAV` · **`Ctrl+]` `b`** 折叠左侧栏 · **`Ctrl+]` `[`** 滚屏复制 · **`i`** 席位详情 · **`1`–`4`** 切换标签。
+- **外部终端复用器 / 传统方式（未选用 `native_termd`，如 Rex / Herdr / tmux / ACP / 手动）：**
 
 ```bash
 # 在你的 Agent 对话中（Antigravity / Pi / Codex / Claude Code）：
@@ -60,7 +66,7 @@ cd /path/to/your-repo && orbit tui
 
 # 或在任意交互式终端直接运行（无需记忆参数，内置引导选择器）：
 orbit init-task    # 依次引导 目标 -> 任务 ID -> cowork/solo -> auto-wake -> 可选立即绑定
-orbit bind         # 自动发现本机 Rex / Herdr / tmux 实时窗格、ACP 或手动席位
+orbit bind         # 自动发现本机 native_termd、Rex / Herdr / tmux 实时窗格、ACP 或手动席位
 ```
 
 **更新或卸载** *（`orbit update` 会刷新二进制、全局技能与 Orbit 管理的 Hook；已有 `.orbit/tasks/` 任务板保持不变。`orbit uninstall` 会先打印全部路径，再移除二进制、Orbit 技能与 Orbit Hook，默认保留 `~/.config/orbit/` 与仓库任务历史，除非传入 `--purge` 或 `--repo --purge-tasks`。之后可用 `orbit install --global` 重新配置。详见 [更新与卸载](docs/getting-started/update-uninstall.zh.md)。）*：

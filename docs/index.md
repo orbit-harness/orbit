@@ -45,8 +45,8 @@ Downloads the SHA-256 verified single `orbit` binary (bundling the CLI, the comp
 **Why:** **`orbit tui`** is a pure-Rust mission-control cockpit (`Board`, `Agents`, `Files`, `Diff`) that both monitors tasks/diffs **and** hosts live embedded agent terminals via **`native_termd`** (zero `tmux`/`Herdr`/`Rex` required) — or runs cleanly in a side pane alongside your existing multiplexer. You no longer need to run `orbit init`, `orbit daemon start`, or `orbit termd serve` manually first.
 **What happens:**
 1. **Native Workspace Init popup:** If the directory does not have `ORBIT.md` / `.orbit/` yet, `orbit tui` asks to initialize it — press **`Enter`** to run `orbit init` (works in any Git repo, linked worktree, or plain folder; `Esc` exits with zero files written).
-2. **Bounded `orbitd` & `termd` Health Check:** When `orbitd` is stopped on an `auto-wake` workspace (and `orbit-termd` is stopped with `auto`/`native_termd` enabled), `orbit tui` prompts to start **`orbitd + termd`** in the background with one **`Enter`** *(pure `manual` and `--readonly` repos are never nagged; headless/CLI-only setups can still run `orbit init` and `orbit daemon start --background --root .`)*.
-3. **1-key task creation & native agent spawn:** On an empty board press **`n`** to create your first task, or switch to Tab **`2` (`Agents`)** and press **`n`** (`Spawn & Bind Agent`) to launch an interactive coding agent directly inside `orbit tui`!
+2. **Bounded `orbitd` & `termd` Health Check:** When `orbitd` is stopped on an `auto-wake` workspace (and `orbit-termd` is stopped with `auto`/`native_termd` enabled), `orbit tui` prompts to start **`orbitd + termd`** in the background with one **`Enter`** *(clean `manual` and `--readonly` repos are never nagged; headless/CLI-only setups can still run `orbit init` and `orbit daemon start --background --root .`)*.
+3. **1-key task creation & native agent spawn:** On an empty board press **`n`** to create your first task, or switch to Tab **`2` (`Agents`)** and press **`N`** (new task) / **`n`** (`Spawn & Bind Agent`) to launch an interactive coding agent directly inside `orbit tui`!
 
 ```bash
 cd /path/to/your-repo && orbit tui
@@ -58,14 +58,33 @@ cd /path/to/your-repo && orbit tui
 
 Press `q` to quit `orbit tui` anytime.
 
-### 3. Create & bind your first `task` (Agent skills, TUI `n`, or interactive CLI)
+### 3. Create & bind your first `task` (`orbit tui` `Agents`, or legacy skills / CLI)
 
 **Why:** A **`task`** (`.orbit/tasks/<id>/`) is Orbit's working unit — one isolated folder holding the task's `state.md` board, decisions, and handoffs so one agent (`solo`) or multiple roles (`cowork`: Planner / Executor / Reviewer / custom `ROLE.md` roles) collaborate without polluting sibling tasks.
 **What happens:** Creates `.orbit/tasks/<task_id>/state.md` (defaulting to **`auto-wake`** mode) and binds your agent session to a role **seat**.
 
-=== "Agent skills (Recommended)"
+=== "Inside `orbit tui` (`native_termd` — Recommended)"
 
-    Open a fresh chat in your coding-agent CLI (**Antigravity, Pi, Codex CLI, or Claude Code** — reload skills first if already open: Antigravity `/skills reload`, Pi `/reload`) and run:
+    No external multiplexer (`tmux` / `Rex` / `Herdr`) or extra terminal windows needed:
+
+    1. **Create a new task:** Press **`n`** on an empty `1 Board`, press **`N`** inside **`2 Agents`**, or press **`Ctrl+P` → `New task`** from any tab (choose `cowork` or `solo`, `auto-wake` or `manual`). Creating a task from `2 Agents` automatically opens the spawn dialog pre-selected to that task.
+    2. **Spawn & bind agents in `2 Agents`:** Press **`2`** → **`n`** (`Spawn & Bind Agent`), pick **Task**, **Role** (`planner`, `executor`, `reviewer`, or custom slot like `executor:2`), and **Harness** (`agy`, `pi`, `codex`, `claude`, `opencode`), then press **`Enter`**. Repeat **`n`** to add a second role seat (e.g. `executor`).
+    3. **Converse & switch seats with shortcuts:**
+
+    | Shortcut | Where | Action |
+    |---|---|---|
+    | `1` / `2` / `3` / `4` | Navigation (`NAV`) | Switch between **Board**, **Agents**, **Files**, **Diff** |
+    | `N` (or `Ctrl+P` → `New task`) | `2 Agents` (`NAV`) | Create a new task and jump straight into **Spawn & Bind** |
+    | `n` | `2 Agents` (`NAV`) | Open **Spawn & Bind Agent** (`native_termd`) for the selected task |
+    | `Enter` (or click terminal) | `2 Agents` (`NAV`) | Enter **`TERMINAL`** passthrough mode (keys go straight to the agent CLI) |
+    | `Ctrl+]` then `Esc` | `2 Agents` (`TERMINAL`) | Exit back to **`NAV`** mode (left sidebar / tabs / `q` quit) |
+    | `Ctrl+]` then `b` | `2 Agents` (`TERMINAL`) | Collapse / expand the left sidebar without leaving `TERMINAL` mode |
+    | `Ctrl+]` then `[` (or mouse wheel) | `2 Agents` (`TERMINAL`) | Enter **`COPY`** scrollback mode (`j/k`, `PgUp/PgDn`, `y` copy, `q`/`Esc` return) |
+    | `↑/↓` / `←/→` / `i` / `r` / `u` | `2 Agents` (`NAV`) | Pick task/role seat, fold/unfold tree, inspect seat details (`i`), or restart/unbind exited seat (`r`/`u`) |
+
+=== "Agent skills — External mux / Legacy (`/create-task` & `/bind-task`)"
+
+    Not using `native_termd` (e.g. running agents in your own **Rex, Herdr, tmux**, **ACP**, or manual terminal windows)? Open a fresh chat in your coding-agent CLI (**Antigravity, Pi, Codex CLI, or Claude Code** — reload skills first if already open: Antigravity `/skills reload`, Pi `/reload`) and run:
 
     ```text
     # Create a new task & bind this session interactively (mode, role, auto-wake, transport):
@@ -77,21 +96,17 @@ Press `q` to quit `orbit tui` anytime.
 
     *What you should see:* A guided 1-screen picker (or single-reply prompt on Pi/Codex) that creates `.orbit/tasks/<task_id>/state.md`, binds your role seat, and prints the board path.
 
-=== "Interactive CLI (no skills needed)"
+=== "Interactive CLI — External mux / Legacy (`orbit init-task` & `orbit bind`)"
 
     ```bash
     # Guided TTY prompts (goal -> auto-slugged ID -> mode -> auto-wake -> optional bind):
     orbit init-task
 
-    # Auto-discovers live Rex / Herdr / tmux panes, ACP adapters, or manual seats:
+    # Auto-discovers live native_termd, Rex / Herdr / tmux panes, ACP adapters, or manual seats:
     orbit bind
     ```
 
     *What you should see:* Human-readable confirmation on a TTY (piped commands default to JSON, and explicit `--format json` always wins). See [CLI Workflow Guide](guides/cli-workflow.md) for scripted/non-TTY examples.
-
-=== "Inside `orbit tui` (Zero external multiplexer)"
-
-    Press **`n`** on an empty board (or **`N`** in Tab `2` `Agents`, or `Ctrl-P` → **New task**) to create a task (`cowork`/`solo`, `auto-wake`/`manual`), then press **`n`** in **`2 Agents`** to spawn and bind a live interactive agent (`native_termd`) directly inside `orbit tui`.
 
 **Next:** Follow [First Task](getting-started/first-task.md) for the 60-second Orbit glossary and wake transport guide, [Cowork (Multi-Agent)](getting-started/cowork.md) to pair a Planner and Executor, or [Multi-Role Teams & Role Registry](guides/multi-role.md) for custom roles and multi-seat teams.
 

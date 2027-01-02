@@ -196,7 +196,7 @@ cd /path/to/your-project && orbit init
 orbit tui
 ```
 
-启动时 `orbit tui` 会执行有界只读的 **`orbitd` 与 `termd`** 健康探测：在 `auto-wake` 工作区中若 `orbitd` 未启动（且启用了 `auto`/`native_termd` 而 `orbit-termd` 未启动，或 `orbitd` 运行中但存在活跃的 `auto-wake` `native_termd` 席位），可在 **`orbitd & termd Health Check`** 对话框按 **`Enter`** 一键后台启动（随时也可点击左下角 `orbitd` / `termd` 状态块；纯 `manual` 与 `--readonly` 仓库绝不打扰）。
+启动时 `orbit tui` 会执行有界只读的 **`orbitd` 与 `termd`** 健康探测：在 `auto-wake` 工作区中若 `orbitd` 未启动（且启用了 `auto`/`native_termd` 而 `orbit-termd` 未启动，或 `orbitd` 运行中但存在活跃的 `auto-wake` `native_termd` 席位），可在 **`orbitd & termd Health Check`** 对话框按 **`Enter`** 一键后台启动（随时也可点击左下角 `orbitd` / `termd` 状态块；干净的纯 `manual` 与 `--readonly` 仓库绝不打扰）。
 
 *你应该看到：*
 

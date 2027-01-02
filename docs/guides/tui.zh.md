@@ -56,7 +56,7 @@ ORBIT_LANG=zh orbit tui                 # 临时切换中文界面（或在 orbi
   - **近期协作（Recent Coordination）：** 顶部展示 `.orbit/tasks/<tid>/effects.jsonl` 最近记录，下方渲染 `.orbit/tasks/<tid>/state.md`（自动在 `State:` 与 `Stage:` 行叠加实时状态与切片进度）或选中的阶段/记录文档；按 **`l`** 打开底部 `runs/*.log` 实时分屏。
 - **常驻底部状态栏（`orbitd`、`termd` 与 `auto-wake`）：**
   - 左下角在全部 4 个标签页（`看板`、`智能体`、`文件`、`差异`）中常驻展示：**`● orbitd · ● termd · auto-wake 0/50`**（或 **`manual`**、**`○ orbitd off`**、**`⚠ orbitd stale`**、**`○ termd`**）。
-  - **启动健康检查：** 打开 `orbit tui` 时自动扫描 `orbitd` 与 `orbit-termd`；若在 `auto`/`native_termd` 工作区中两者均未启动，**`orbitd & termd Health Check`** 弹窗提供 `[1] Start orbitd + termd (background)`、`[2] Start orbitd only`、`[3] Always start automatically` 与 `[4] Don't ask again for this project` *（`--readonly` 或纯 `manual` 仓库绝不打扰）*。
+  - **启动健康检查：** 打开 `orbit tui` 时自动扫描 `orbitd` 与 `orbit-termd`；若在 `auto`/`native_termd` 工作区中两者均未启动，**`orbitd & termd Health Check`** 弹窗提供 `[1] Start orbitd + termd (background)`、`[2] Start orbitd only`、`[3] Always start automatically` 与 `[4] Don't ask again for this project` *（`--readonly` 或干净的纯 `manual` 仓库绝不打扰）*。
   - 随时点击左下角 `orbitd` / `termd` 状态块启动（或 `Ctrl-P` 启停），点击 `auto-wake` / `manual`（或按 `M`）即时切换当前任务唤醒模式。
 
 ### `2` 智能体（Agents）— 原生内嵌终端（`native_termd`）与 ACP 实时流
