@@ -151,9 +151,7 @@ Orbit organizes all work around a **`task`** (`.orbit/tasks/<id>/`). One task is
 | One agent inside one product; quick internal decomposition; no cross-vendor handoff needed | **Native subagents / goals / swarms** |
 | Multiple agents, harnesses, or a human sharing one auditable task truth, explicit handoffs, human gates, and low-context role isolation | **Orbit** (`orbit` CLI + `.orbit/` shared board) |
 
-### Architecture overview
-
-![Orbit architecture overview](assets/orbit-arch.jpg)
+### Documentation map
 
 | Area | Guide |
 |---|---|

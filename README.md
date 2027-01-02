@@ -104,8 +104,6 @@ orbit uninstall --dry-run                        # preview paths, then: orbit un
 | **`skills/`** *(Opt-in plug-ins)* | 8 explicit skills (`create-task`, `bind-task`, `fork-task`, `task-cleaner`, `learn-from-target`, `dream-reflect`, `report-issue`, `pre-pr-review`) |
 | **Native `orbit tui`** *(Cockpit)* | Bundled Ratatui 4-tab cockpit (zero Neovim/plugin dependencies, works alongside `agy`/`pi`/`codex`/`claude`) |
 
-![Orbit architecture overview](assets/orbit-arch.jpg)
-
 ## Design philosophy
 
 - **Low contextual aggressiveness:** Keep a tiny always-on router (`≤110` words) and load only `ORBIT.md`, `tasks/<id>/state.md`, and the active stage on entry; pull `runs/`, prior stages, `history.md`, or `shared/` strictly on demand.

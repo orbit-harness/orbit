@@ -66,7 +66,7 @@ Switch tabs anytime with **`1`**, **`2`**, **`3`**, **`4`** (or click the top ta
 
 ### `2` Agents — Embedded Native Terminals (`native_termd`) & Live ACP Streams
 
-![Orbit TUI Agents tab annotated with Role Tree, Stream Controls, Inline PERM Gate, and Watch Scope](../assets/tui-live-preview.svg)
+![Orbit TUI Agents tab annotated with Task & Role Tree, TERMINAL/NAV Mode, Embedded Native PTY, and All Transports](../assets/tui-live-preview.svg)
 
 When any role is running, a live dot indicator appears on the `Agents` tab without stealing focus.
 

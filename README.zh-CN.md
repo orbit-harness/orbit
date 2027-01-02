@@ -104,8 +104,6 @@ orbit uninstall --dry-run                        # 先预览路径，再执行�
 | **`skills/`** *（按需插件）* | 8 个显式技能（`create-task`、`bind-task`、`fork-task`、`task-cleaner`、`learn-from-target`、`dream-reflect`、`report-issue`、`pre-pr-review`） |
 | **原生 `orbit tui`** *（驾驶舱）* | 内置 Ratatui 4 标签驾驶舱（零 Neovim/插件依赖，与 `agy`/`pi`/`codex`/`claude` 配合使用） |
 
-![Orbit 架构概览](assets/orbit-arch.jpg)
-
 ## 设计理念
 
 - **低上下文侵入（Low contextual aggressiveness）：** 常驻路由严格控制在 `≤110` 词以内，进入任务时只读 `ORBIT.md`、当前任务 `state.md` 与当前阶段计划；`runs/` 日志、历史阶段与 `shared/` 严格按需点读。

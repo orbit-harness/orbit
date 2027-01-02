@@ -61,7 +61,7 @@ ORBIT_LANG=zh orbit tui                 # 临时切换中文界面（或在 orbi
 
 ### `2` 智能体（Agents）— 原生内嵌终端（`native_termd`）与 ACP 实时流
 
-![Orbit TUI 智能体（Agents）标签四要素标注：角色席位树、流与工具折叠、行内 PERM 审批与观察边界](../assets/tui-live-preview.svg)
+![Orbit TUI 智能体（Agents）标签四要素标注：任务与角色树、TERMINAL/NAV 切换、内嵌原生 PTY 与多传输协议](../assets/tui-live-preview.svg)
 
 任意角色运行时，`智能体` 标签会亮起小圆点提示（不打断当前焦点）：
 

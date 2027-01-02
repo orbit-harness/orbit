@@ -151,9 +151,7 @@ Orbit 以 **`task`**（`.orbit/tasks/<id>/`）作为最小工作单元，一个�
 | 只在一个编码 Agent 内快速拆分，不需要跨厂商交接 | **原生 Subagent / Goal / Swarm** |
 | 不同 Agent、Harness 或人类需要共享可审计任务真相、显式交接、人工关卡与低上下文隔离 | **Orbit**（`orbit` CLI + `.orbit/` 共享任务板） |
 
-### 架构概览
-
-![Orbit 架构概览](assets/orbit-arch.jpg)
+### 文档导航
 
 | 主题 | 文档入口 |
 |---|---|
