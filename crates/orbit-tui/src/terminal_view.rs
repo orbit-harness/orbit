@@ -115,6 +115,9 @@ pub struct TerminalMirror {
     /// Top row index within the live PTY snapshot (`0..pty_rows`) anchored on the last render
     /// when `pty_rows > view_rows` (e.g. a smaller non-leader viewer attached to a taller PTY).
     last_live_top_row: Cell<usize>,
+    /// `(pty_rows, view_rows)` dimensions at which `last_live_top_row` was last anchored, so
+    /// rebasing while scrolled up only runs on actual dimension changes (never cursor movement).
+    last_anchored_dims: Cell<(usize, usize)>,
 }
 
 impl TerminalMirror {
@@ -141,6 +144,7 @@ impl TerminalMirror {
             last_sent_resize: None,
             last_viewport_rows: Cell::new(0),
             last_live_top_row: Cell::new(0),
+            last_anchored_dims: Cell::new((0, 0)),
         }
     }
 
@@ -188,6 +192,7 @@ impl TerminalMirror {
         self.scroll_offset = 0;
         self.new_lines_while_scrolled = 0;
         self.last_live_top_row.set(0);
+        self.last_anchored_dims.set((0, 0));
     }
 
     pub fn apply_resync(&mut self, payload: &ResyncPayload) {
@@ -219,9 +224,11 @@ impl TerminalMirror {
         let cols = payload.cols.max(20);
         let rows = payload.rows.max(6);
         let (cur_cols, cur_rows) = self.vt.size();
+        let prev_local = self.vt.scrollback_len();
         if cur_cols != cols || cur_rows != rows {
             self.vt.resize(cols, rows);
         }
+        let next_local = self.vt.scrollback_len();
         if claimed_by_self {
             if payload.leader_client_id.is_some() {
                 self.self_client_id = payload.leader_client_id.clone();
@@ -234,7 +241,10 @@ impl TerminalMirror {
             self.is_self_size_leader = false;
         }
         self.size_control = Some(payload);
-        self.rebase_scroll_for_current_viewport();
+        let view_rows = self.last_viewport_rows.get();
+        if view_rows > 0 {
+            self.rebase_scroll_for_dim_change(prev_local, next_local, rows as usize, view_rows);
+        }
     }
 
     /// Update the known local viewport height and rebase `scroll_offset` so the top visible
@@ -244,35 +254,55 @@ impl TerminalMirror {
             return;
         }
         self.last_viewport_rows.set(view_rows);
-        self.rebase_scroll_for_current_viewport();
+        let pty_rows = self.vt.size().1 as usize;
+        let local = self.vt.scrollback_len();
+        self.rebase_scroll_for_dim_change(local, local, pty_rows, view_rows);
     }
 
-    /// Rebase `scroll_offset` against the current `last_viewport_rows` and PTY height so that
-    /// the top visible line remains unchanged whenever possible and `scroll_offset` stays clamped.
-    fn rebase_scroll_for_current_viewport(&mut self) {
+    /// Rebase `scroll_offset` only when `(pty_rows, view_rows)` actually changed since the last
+    /// anchor update (never triggered by transient cursor/content updates while scrolled up).
+    fn rebase_if_viewport_changed(&mut self) {
         let view_rows = self.last_viewport_rows.get();
         if view_rows == 0 {
             return;
         }
-        let live_snap = self.vt.snapshot_cells(0);
-        let new_live_top = compute_live_top_row(&live_snap, view_rows);
-        let old_live_top = self.last_live_top_row.get();
-        if self.scroll_offset == 0 {
-            self.last_live_top_row.set(new_live_top);
+        let pty_rows = self.vt.size().1 as usize;
+        if self.last_anchored_dims.get() == (pty_rows, view_rows) {
             return;
         }
-        if new_live_top < old_live_top {
-            let delta = old_live_top - new_live_top;
-            self.scroll_offset = self.scroll_offset.saturating_sub(delta);
-            if self.scroll_offset == 0 {
-                self.new_lines_while_scrolled = 0;
-            }
-        } else if new_live_top > old_live_top {
-            let delta = new_live_top - old_live_top;
-            self.scroll_offset = self.scroll_offset.saturating_add(delta);
+        let local = self.vt.scrollback_len();
+        self.rebase_scroll_for_dim_change(local, local, pty_rows, view_rows);
+    }
+
+    /// Rebase `scroll_offset` across PTY or host viewport dimension changes, accounting for
+    /// lines pulled out of or pushed into VT scrollback (`prev_local -> next_local`) so the
+    /// absolute line pinned at row 0 stays fixed without depending on cursor/content state.
+    fn rebase_scroll_for_dim_change(
+        &mut self,
+        prev_local: usize,
+        next_local: usize,
+        next_pty_rows: usize,
+        view_rows: usize,
+    ) {
+        if self.scroll_offset == 0 {
+            let live_snap = self.vt.snapshot_cells(0);
+            let new_top = compute_live_top_row(&live_snap, view_rows);
+            self.last_live_top_row.set(new_top);
+            self.last_anchored_dims.set((next_pty_rows, view_rows));
+            return;
         }
-        self.last_live_top_row.set(new_live_top);
+        let old_anchor = self.last_live_top_row.get();
+        let new_anchor = next_pty_rows.saturating_sub(view_rows);
+        let target_abs_top =
+            (prev_local as isize) + (old_anchor as isize) - (self.scroll_offset as isize);
+        let desired_offset = (next_local as isize) + (new_anchor as isize) - target_abs_top;
+        self.last_live_top_row.set(new_anchor);
+        self.last_anchored_dims.set((next_pty_rows, view_rows));
+        self.scroll_offset = desired_offset.max(0) as usize;
         self.scroll_offset = self.scroll_offset.min(self.max_scroll_offset());
+        if self.scroll_offset == 0 {
+            self.new_lines_while_scrolled = 0;
+        }
     }
 
     /// Shared 3-band viewport slice resolver (`fetched_history` -> local scrollback -> live PTY)
@@ -286,7 +316,8 @@ impl TerminalMirror {
             self.last_viewport_rows.set(view_rows);
         }
         let live_snap = self.vt.snapshot_cells(0);
-        let max_live_top = live_snap.cells.len().saturating_sub(view_rows);
+        let pty_rows = live_snap.cells.len();
+        let max_live_top = pty_rows.saturating_sub(view_rows);
         // At live bottom (`scroll_offset == 0`), always anchor to the bottom-most visible
         // content/cursor row. While scrolled up (`scroll_offset > 0`), keep the prior anchor
         // intact so the absolute top row never shifts when the viewport grows (clamping only
@@ -295,6 +326,7 @@ impl TerminalMirror {
             let computed = compute_live_top_row(&live_snap, view_rows);
             if record_viewport_rows {
                 self.last_live_top_row.set(computed);
+                self.last_anchored_dims.set((pty_rows, view_rows));
             }
             computed
         } else {
@@ -325,7 +357,7 @@ impl TerminalMirror {
 
     pub fn apply_data_out(&mut self, bytes: &[u8]) {
         if self.scroll_offset > 0 {
-            self.rebase_scroll_for_current_viewport();
+            self.rebase_if_viewport_changed();
         }
         let prev_hist = self.vt.history_end_line();
         self.vt.feed_bytes(bytes);
@@ -401,7 +433,18 @@ impl TerminalMirror {
     /// Scroll up by `lines` rows; returns `Some((start_abs_line, rows))` if on-demand server
     /// history needs to be fetched via `session.read_screen` to stitch above local scrollback.
     pub fn scroll_up(&mut self, lines: usize) -> Option<(u64, u16)> {
-        self.rebase_scroll_for_current_viewport();
+        if self.scroll_offset == 0 {
+            let view_rows = self.last_viewport_rows.get();
+            if view_rows > 0 {
+                let live_snap = self.vt.snapshot_cells(0);
+                let new_top = compute_live_top_row(&live_snap, view_rows);
+                self.last_live_top_row.set(new_top);
+                self.last_anchored_dims
+                    .set((live_snap.cells.len(), view_rows));
+            }
+        } else {
+            self.rebase_if_viewport_changed();
+        }
         let max_off = self.max_scroll_offset();
         self.scroll_offset = self.scroll_offset.saturating_add(lines).min(max_off);
         let local_plus_hidden = self
@@ -424,7 +467,7 @@ impl TerminalMirror {
     }
 
     pub fn scroll_down(&mut self, lines: usize) {
-        self.rebase_scroll_for_current_viewport();
+        self.rebase_if_viewport_changed();
         self.scroll_offset = self.scroll_offset.saturating_sub(lines);
         if self.scroll_offset == 0 {
             self.new_lines_while_scrolled = 0;

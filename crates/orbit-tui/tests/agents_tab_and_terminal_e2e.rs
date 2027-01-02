@@ -2451,6 +2451,69 @@ fn shorter_non_leader_viewport_anchors_to_bottom_and_scrolls_up_seamlessly() {
     let sparse_r0: String = (0..80).map(|x| cell_text(&buf_sparse, x, 0)).collect();
     assert_eq!(sparse_r0.trim_end(), "FRESH_TOP");
     assert_eq!(sparse_cursor.map(|(_, y)| y), Some(1));
+
+    // PTY resize (SizeControl 80x24 -> 80x25 -> 80x23) pulls/pushes VT history; scrolled-up
+    // viewport MUST keep the exact absolute top line (`LINE_22`) pinned across both resizes.
+    use orbit_protocol::{SizeControlAction, SizeControlPayload};
+    let mut pty_resize = TerminalMirror::new("term_pty_resize", 80, 24);
+    pty_resize.apply_data_out(payload.as_bytes());
+    pty_resize.sync_viewport_rows(10);
+    pty_resize.scroll_up(2);
+    let read_top = |m: &TerminalMirror| -> String {
+        let mut b = Buffer::empty(area);
+        m.render_cells_to_buffer(&mut b, area, TerminalInputMode::CopyScrollback);
+        (0..80)
+            .map(|x| cell_text(&b, x, 0))
+            .collect::<String>()
+            .trim_end()
+            .to_string()
+    };
+    assert_eq!(read_top(&pty_resize), "LINE_22");
+
+    pty_resize.apply_size_control(SizeControlPayload {
+        action: SizeControlAction::Status,
+        leader_client_id: Some("orbit-tui#1".to_string()),
+        cols: 80,
+        rows: 25,
+    });
+    assert_eq!(
+        read_top(&pty_resize),
+        "LINE_22",
+        "PTY grow 80x24 -> 80x25 pulling a scrollback row must keep LINE_22 pinned at row 0"
+    );
+
+    pty_resize.apply_size_control(SizeControlPayload {
+        action: SizeControlAction::Status,
+        leader_client_id: Some("orbit-tui#1".to_string()),
+        cols: 80,
+        rows: 23,
+    });
+    assert_eq!(
+        read_top(&pty_resize),
+        "LINE_22",
+        "PTY shrink 80x25 -> 80x23 pushing a row into scrollback must keep LINE_22 pinned at row 0"
+    );
+
+    // Split chunks moving cursor to (0,0) (`ESC[H`) then writing `X` while scrolled up must
+    // NOT recompute the live anchor from transient cursor position or clear `scroll_offset`.
+    let mut split_chunks = TerminalMirror::new("term_split_chunks", 80, 24);
+    split_chunks.apply_data_out(payload.as_bytes());
+    split_chunks.sync_viewport_rows(10);
+    split_chunks.scroll_up(2);
+    assert_eq!(read_top(&split_chunks), "LINE_22");
+    assert_eq!(split_chunks.scroll_offset, 2);
+
+    split_chunks.apply_data_out(b"\x1b[H");
+    split_chunks.apply_data_out(b"X");
+    assert_eq!(
+        split_chunks.scroll_offset, 2,
+        "split ESC[H] + X chunks must not clear scroll_offset"
+    );
+    assert_eq!(
+        read_top(&split_chunks),
+        "LINE_22",
+        "split ESC[H] + X chunks must keep scrolled top pinned at LINE_22"
+    );
 }
 
 #[test]
