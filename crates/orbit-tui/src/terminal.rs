@@ -97,9 +97,10 @@ impl TerminalGuard {
         self.draw_synced_with_clear(false, render_fn)
     }
 
-    /// Wrap frame rendering in CSI Mode 2026 synchronized output, optionally issuing an atomic
-    /// `terminal.clear()` inside the synchronized update block so tab/modal/layout transitions
-    /// never leave ghost glyphs from ambiguous-width symbols or wide CJK/emoji cells.
+    /// Wrap frame rendering in CSI Mode 2026 synchronized output, optionally issuing a
+    /// query-free fullscreen viewport clear + back-buffer reset inside the synchronized block so
+    /// tab/modal/layout transitions never leave ghost glyphs AND never trigger `CSI 6n` cursor
+    /// queries (which can stall up to 2 s in terminals that withhold cursor replies).
     pub fn draw_synced_with_clear<F>(
         &mut self,
         full_clear: bool,
@@ -108,16 +109,22 @@ impl TerminalGuard {
     where
         F: FnOnce(&mut ratatui::Frame),
     {
+        let inline = self.inline;
+        let terminal = &mut self.terminal;
         let mut out = io::stdout();
-        let _ = out.write_all(b"\x1b[?2026h");
-        let _ = out.flush();
-        if full_clear {
-            let _ = self.terminal.clear();
-        }
-        let res = self.terminal.draw(render_fn);
-        let _ = out.write_all(b"\x1b[?2026l");
-        let _ = out.flush();
-        res?;
+        let begin_res = begin_synced_output(&mut out);
+        let draw_res = (|| -> io::Result<()> {
+            begin_res?;
+            if full_clear && !inline {
+                let size = terminal.size()?;
+                terminal.resize(ratatui::layout::Rect::new(0, 0, size.width, size.height))?;
+            }
+            terminal.draw(render_fn)?;
+            Ok(())
+        })();
+        let end_res = end_synced_output(&mut out);
+        draw_res?;
+        end_res?;
         Ok(())
     }
 
@@ -198,7 +205,11 @@ impl TerminalGuard {
                 KITTY_KEYBOARD_PUSHED.store(true, Ordering::Release);
             }
         }
-        self.terminal.clear()?;
+        if !self.inline {
+            let size = self.terminal.size()?;
+            self.terminal
+                .resize(ratatui::layout::Rect::new(0, 0, size.width, size.height))?;
+        }
         Ok(())
     }
 }
@@ -257,6 +268,28 @@ pub fn write_osc52(text: &str) -> io::Result<()> {
     stdout.flush()
 }
 
+fn begin_synced_output<W: Write>(writer: &mut W) -> io::Result<()> {
+    writer.write_all(b"\x1b[?2026h")?;
+    writer.flush()
+}
+
+fn end_synced_output<W: Write>(writer: &mut W) -> io::Result<()> {
+    writer.write_all(b"\x1b[?2026l")?;
+    writer.flush()
+}
+
+#[cfg(test)]
+fn run_synced_block<W: Write>(
+    writer: &mut W,
+    body: impl FnOnce(&mut W) -> io::Result<()>,
+) -> io::Result<()> {
+    let begin_res = begin_synced_output(writer);
+    let body_res = begin_res.and_then(|()| body(writer));
+    let end_res = end_synced_output(writer);
+    body_res?;
+    end_res
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -267,5 +300,23 @@ mod tests {
         assert_eq!(plain, "\x1b]52;c;aGVsbG8=\x07");
         let tmux = format_osc52_sequence("hello", true);
         assert_eq!(tmux, "\x1bPtmux;\x1b\x1b]52;c;aGVsbG8=\x07\x1b\\");
+    }
+
+    #[test]
+    fn synced_block_always_closes_csi_2026_on_error() {
+        let mut buf: Vec<u8> = Vec::new();
+        let res = run_synced_block(&mut buf, |w| {
+            w.write_all(b"partial")?;
+            Err(io::Error::other("simulated draw error"))
+        });
+        assert!(res.is_err());
+        assert!(
+            buf.starts_with(b"\x1b[?2026h"),
+            "sync start marker missing: {buf:?}"
+        );
+        assert!(
+            buf.ends_with(b"\x1b[?2026l"),
+            "sync end marker MUST be emitted even on error: {buf:?}"
+        );
     }
 }
