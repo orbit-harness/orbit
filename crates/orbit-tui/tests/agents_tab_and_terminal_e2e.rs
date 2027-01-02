@@ -2514,6 +2514,52 @@ fn shorter_non_leader_viewport_anchors_to_bottom_and_scrolls_up_seamlessly() {
         "LINE_22",
         "split ESC[H] + X chunks must keep scrolled top pinned at LINE_22"
     );
+
+    // Sparse screen (12 lines LINE_00..11 in 80x24 PTY) must preserve sparse bottom boundary
+    // across unchanged SizeControl Status and host viewport growth (no blank-bottom offset inflation).
+    let mut sparse_payload = String::new();
+    for i in 0..12 {
+        if i > 0 {
+            sparse_payload.push_str("\r\n");
+        }
+        sparse_payload.push_str(&format!("LINE_{i:02}"));
+    }
+    let mut sparse_scroll = TerminalMirror::new("term_sparse_scroll", 80, 24);
+    sparse_scroll.apply_data_out(sparse_payload.as_bytes());
+    sparse_scroll.sync_viewport_rows(10);
+    sparse_scroll.scroll_up(2);
+    assert_eq!(sparse_scroll.scroll_offset, 2);
+    assert_eq!(read_top(&sparse_scroll), "LINE_00");
+
+    // Unchanged same-size SizeControl Status must NOT inflate scroll_offset from 2 -> 14.
+    sparse_scroll.apply_size_control(SizeControlPayload {
+        action: SizeControlAction::Status,
+        leader_client_id: Some("orbit-tui#1".to_string()),
+        cols: 80,
+        rows: 24,
+    });
+    assert_eq!(
+        sparse_scroll.scroll_offset, 2,
+        "unchanged SizeControl Status must not inflate sparse scroll_offset"
+    );
+    sparse_scroll.scroll_down(3);
+    assert_eq!(sparse_scroll.scroll_offset, 0);
+    assert_eq!(
+        read_top(&sparse_scroll),
+        "LINE_02",
+        "scroll_down(3) from top of sparse 12-line screen must land on live LINE_02"
+    );
+
+    // Growing sparse viewport 10 -> 11 while scrolled up 2 rebases offset 2 -> 1 so scroll_down(1) reaches 0.
+    sparse_scroll.scroll_up(2);
+    assert_eq!(sparse_scroll.scroll_offset, 2);
+    sparse_scroll.sync_viewport_rows(11);
+    assert_eq!(sparse_scroll.scroll_offset, 1);
+    sparse_scroll.scroll_down(1);
+    assert_eq!(
+        sparse_scroll.scroll_offset, 0,
+        "growing sparse viewport 10 -> 11 then scroll_down(1) must return to live bottom (0)"
+    );
 }
 
 #[test]

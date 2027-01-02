@@ -242,7 +242,11 @@ impl TerminalMirror {
         }
         self.size_control = Some(payload);
         let view_rows = self.last_viewport_rows.get();
-        if view_rows > 0 {
+        if view_rows > 0
+            && (cur_rows != rows
+                || prev_local != next_local
+                || self.last_anchored_dims.get() != (rows as usize, view_rows))
+        {
             self.rebase_scroll_for_dim_change(prev_local, next_local, rows as usize, view_rows);
         }
     }
@@ -255,6 +259,9 @@ impl TerminalMirror {
         }
         self.last_viewport_rows.set(view_rows);
         let pty_rows = self.vt.size().1 as usize;
+        if self.scroll_offset > 0 && self.last_anchored_dims.get() == (pty_rows, view_rows) {
+            return;
+        }
         let local = self.vt.scrollback_len();
         self.rebase_scroll_for_dim_change(local, local, pty_rows, view_rows);
     }
@@ -275,8 +282,8 @@ impl TerminalMirror {
     }
 
     /// Rebase `scroll_offset` across PTY or host viewport dimension changes, accounting for
-    /// lines pulled out of or pushed into VT scrollback (`prev_local -> next_local`) so the
-    /// absolute line pinned at row 0 stays fixed without depending on cursor/content state.
+    /// lines pulled out of or pushed into VT scrollback (`prev_local -> next_local`) while
+    /// preserving the sparse content bottom boundary without depending on transient cursor moves.
     fn rebase_scroll_for_dim_change(
         &mut self,
         prev_local: usize,
@@ -284,15 +291,15 @@ impl TerminalMirror {
         next_pty_rows: usize,
         view_rows: usize,
     ) {
+        let live_snap = self.vt.snapshot_cells(0);
         if self.scroll_offset == 0 {
-            let live_snap = self.vt.snapshot_cells(0);
             let new_top = compute_live_top_row(&live_snap, view_rows);
             self.last_live_top_row.set(new_top);
             self.last_anchored_dims.set((next_pty_rows, view_rows));
             return;
         }
         let old_anchor = self.last_live_top_row.get();
-        let new_anchor = next_pty_rows.saturating_sub(view_rows);
+        let new_anchor = compute_content_bottom_anchor(&live_snap, view_rows);
         let target_abs_top =
             (prev_local as isize) + (old_anchor as isize) - (self.scroll_offset as isize);
         let desired_offset = (next_local as isize) + (new_anchor as isize) - target_abs_top;
@@ -717,6 +724,23 @@ fn row_has_visible_content(row: &[VtCell]) -> bool {
         let g = cell.grapheme_string();
         (!g.is_empty() && g != " ") || cell.bg != VtColor::Default
     })
+}
+
+/// Content-only bottom anchor: `(last_non_empty_row + 1).saturating_sub(view_rows)` clamped to
+/// `pty_rows - view_rows`. Preserves the sparse screen bottom boundary across dimension changes
+/// without reacting to transient cursor moves (`ESC[H]`).
+fn compute_content_bottom_anchor(snap: &ScreenSnapshot, view_rows: usize) -> usize {
+    let pty_rows = snap.cells.len();
+    if pty_rows <= view_rows || view_rows == 0 {
+        return 0;
+    }
+    let max_top = pty_rows - view_rows;
+    let last_non_empty = snap
+        .cells
+        .iter()
+        .rposition(|row| row_has_visible_content(row))
+        .unwrap_or(0);
+    (last_non_empty + 1).saturating_sub(view_rows).min(max_top)
 }
 
 /// Compute the top row inside `snap` to anchor in a shorter local viewport (`pty_rows > view_rows`).
