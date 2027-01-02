@@ -2022,6 +2022,22 @@ fn live_u_retires_selected_native_or_external_seat_and_clean_exit_renders_exited
         }
         other => panic!("expected ConfirmUnbind pre-selecting executor:2, got {other:?}"),
     }
+    // W3 regression: native termd confirmation modal must disclose process termination.
+    let backend = TestBackend::new(120, 40);
+    let mut term = Terminal::new(backend).unwrap();
+    term.draw(|f| orbit_tui::views::render(&app, f)).unwrap();
+    let modal_screen: String = (0..40)
+        .map(|y| {
+            (0..120)
+                .map(|x| cell_text(term.backend().buffer(), x, y))
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        modal_screen.contains("Stops native termd process"),
+        "native termd retire modal must disclose process termination:\n{modal_screen}"
+    );
     let actions = press(&mut app, KeyCode::Char('y'));
     assert!(
         actions.iter().any(|a| matches!(
@@ -2039,11 +2055,35 @@ fn live_u_retires_selected_native_or_external_seat_and_clean_exit_renders_exited
         .expect("RunUnbindSeat action for executor:2");
     assert_eq!(unbind_slot2.task_id, "agents_demo");
     assert_eq!(unbind_slot2.role, "executor:2");
-    let out = orbit_tui::v5_adapter::execute_unbind_seat(root, &unbind_slot2);
+    let (out, removed_term_id) =
+        orbit_tui::v5_adapter::execute_unbind_seat_with_removed(root, &unbind_slot2);
     assert!(out.ok, "slot2 retire failed: {out:?}");
+    assert_eq!(removed_term_id.as_deref(), Some("term_slot2"));
     let remaining = orbit_tui::v5_adapter::load_task_sessions(root, "agents_demo");
     assert_eq!(remaining.len(), 1);
     assert_eq!(remaining[0].seat_key(), "executor");
+
+    // B1 regression: rebinding `executor` to a new session while a stale confirmation action
+    // targets the old `session_id` must fail closed and return `None` for `native_term_id`.
+    let stale_exec_action = orbit_tui::v5_adapter::UnbindSeatAction {
+        task_id: "agents_demo".to_string(),
+        role: "executor".to_string(),
+        session_id: "executor/stale_old".to_string(),
+    };
+    let (stale_out, stale_term_id) =
+        orbit_tui::v5_adapter::execute_unbind_seat_with_removed(root, &stale_exec_action);
+    assert!(
+        !stale_out.ok,
+        "stale session_id must not retire rebound seat"
+    );
+    assert!(
+        stale_term_id.is_none(),
+        "rejected stale retirement must never return a term_id to terminate"
+    );
+    assert_eq!(
+        orbit_tui::v5_adapter::load_task_sessions(root, "agents_demo").len(),
+        1
+    );
 
     // 2. Live `u` works on an EXTERNAL seat (`ext_task` / `executor`) even when Board selected_task
     //    is still `agents_demo`, and confirming safely retires it (resetting stale Next -> human).

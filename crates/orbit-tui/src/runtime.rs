@@ -21,7 +21,7 @@ use crate::theme::{resolve_border_mode, resolve_theme_kind};
 use crate::v5_adapter::{
     compute_watch_signature, execute_answer_card, execute_create_task, execute_decide,
     execute_handoff, execute_init_workspace, execute_release, execute_start_daemon,
-    execute_stop_daemon, execute_toggle_mode, execute_unbind_seat, execute_wake_role,
+    execute_stop_daemon, execute_toggle_mode, execute_unbind_seat_with_removed, execute_wake_role,
     load_status_auto,
 };
 use crate::views;
@@ -350,27 +350,10 @@ async fn run_async(opts: TuiOptions) -> Result<(), OrbitError> {
                             let req_for_blocking = req.clone();
                             let root_for_blocking = root.clone();
                             let res = tokio::task::spawn_blocking(move || {
-                                let native_term_id = crate::v5_adapter::load_task_sessions(
+                                execute_unbind_seat_with_removed(
                                     &root_for_blocking,
-                                    &req_for_blocking.task_id,
+                                    &req_for_blocking,
                                 )
-                                .into_iter()
-                                .find(|s| {
-                                    s.session_id == req_for_blocking.session_id
-                                        || s.seat_key() == req_for_blocking.role
-                                })
-                                .filter(|s| {
-                                    s.transport
-                                        == orbit_core::v5::sessions::TransportKind::NativeTermd
-                                })
-                                .and_then(|s| {
-                                    s.handle
-                                        .as_deref()
-                                        .and_then(crate::termd_client::parse_termd_handle)
-                                });
-                                let outcome =
-                                    execute_unbind_seat(&root_for_blocking, &req_for_blocking);
-                                (outcome, native_term_id)
                             })
                             .await;
                             let outcome = match res {

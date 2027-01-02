@@ -1076,6 +1076,7 @@ pub struct RetireSeatOutcome {
     pub task_id: String,
     pub seat_key: String,
     pub session_id: String,
+    pub removed: SessionRecord,
     pub new_next: Option<String>,
     pub released_claim_ids: Vec<String>,
     pub cancelled_wakes: usize,
@@ -1134,6 +1135,27 @@ pub fn retire_seat(
     req: RetireSeatAction,
     lock_timeout: f64,
 ) -> Result<RetireSeatOutcome, OrbitError> {
+    retire_seat_checked(root, req, None, lock_timeout)
+}
+
+/// Safely retire a bound seat only if its current `session_id` still matches `expected_session_id`.
+/// Protects interactive callers (such as `orbit-tui` confirmation modals) from retiring,
+/// releasing claims for, or terminating a newly rebound replacement seat.
+pub fn retire_seat_for_session(
+    root: &Path,
+    req: RetireSeatAction,
+    expected_session_id: &str,
+    lock_timeout: f64,
+) -> Result<RetireSeatOutcome, OrbitError> {
+    retire_seat_checked(root, req, Some(expected_session_id), lock_timeout)
+}
+
+fn retire_seat_checked(
+    root: &Path,
+    req: RetireSeatAction,
+    expected_session_id: Option<&str>,
+    lock_timeout: f64,
+) -> Result<RetireSeatOutcome, OrbitError> {
     check_actor(&req.actor)?;
     let seat_key = SeatKey::parse(&req.seat)?;
     let seat_key_str = seat_key.as_key();
@@ -1170,6 +1192,28 @@ pub fn retire_seat(
             .with_details(details)
         })?;
 
+    if let Some(expected) = expected_session_id
+        && seat.session_id != expected
+    {
+        let mut details = Map::new();
+        details.insert("code".to_string(), serde_json::json!("session_mismatch"));
+        details.insert("task_id".to_string(), serde_json::json!(req.task_id));
+        details.insert("seat_key".to_string(), serde_json::json!(seat_key_str));
+        details.insert(
+            "expected_session_id".to_string(),
+            serde_json::json!(expected),
+        );
+        details.insert(
+            "actual_session_id".to_string(),
+            serde_json::json!(seat.session_id),
+        );
+        return Err(OrbitError::conflict(format!(
+            "seat '{seat_key_str}' on task '{}' is now bound to '{}', not '{expected}'; refresh and reconfirm",
+            req.task_id, seat.session_id
+        ))
+        .with_details(details));
+    }
+
     // 1. Stale-`Next` guard (never auto-reassign to another agent).
     let next_update: Option<String> = if next_points_to_retiring_seat(
         &state, &seat_key, &seat, &sessions,
@@ -1199,13 +1243,15 @@ pub fn retire_seat(
         None
     };
 
-    // 2. Active-claim guard.
+    // 2. Active-claim guard (read-only validation BEFORE mutating anything).
     let mut rw = JsonlDirStorage::open(root, OpenMode::ReadWrite)?.with_lock_timeout(lock_timeout);
     let claims: Vec<ClaimRecordV5> = rw
         .list_claims()?
         .into_iter()
         .filter(|c| {
-            c.task == req.task_id && (c.session == seat.session_id || c.session == seat_key_str)
+            c.task == req.task_id
+                && (c.session == seat.session_id
+                    || (expected_session_id.is_none() && c.session == seat_key_str))
         })
         .collect();
     if !claims.is_empty() && !(req.release_claims || req.force) {
@@ -1221,6 +1267,25 @@ pub fn retire_seat(
         ))
         .with_details(details));
     }
+
+    // 3. Unbind + emit SeatUpdated `action: "retired"` (atomically applying `new_next` and,
+    // when `expected_session_id` is set, enforcing lock-protected session_id identity before
+    // any claim release, card dismissal, or wake cancellation runs).
+    let removed = unbind_role_with_action(
+        root,
+        UnbindRoleRequest {
+            task_id: req.task_id.clone(),
+            role: seat_key_str.clone(),
+            session_id: Some(seat.session_id.clone()),
+            force: expected_session_id.is_none() && req.force,
+        },
+        "retired",
+        next_update.as_deref(),
+        Some(&req.actor),
+        lock_timeout,
+    )?;
+
+    // 3a. Release claims belonging strictly to the removed binding.
     let mut released_claim_ids = Vec::new();
     for claim in &claims {
         rw.release_claim(ReleaseClaimRequest {
@@ -1230,21 +1295,6 @@ pub fn retire_seat(
         })?;
         released_claim_ids.push(claim.claim_id.clone());
     }
-
-    // 3. Unbind + emit SeatUpdated `action: "retired"` (atomically applying `new_next`).
-    let _removed = unbind_role_with_action(
-        root,
-        UnbindRoleRequest {
-            task_id: req.task_id.clone(),
-            role: seat_key_str.clone(),
-            session_id: Some(seat.session_id.clone()),
-            force: req.force,
-        },
-        "retired",
-        next_update.as_deref(),
-        Some(&req.actor),
-        lock_timeout,
-    )?;
 
     // 3b. Dismiss any pending `daemon:seat_crashed` Decision Card scoped to the retired seat
     // so stale wake-gate cards do not linger after the seat is explicitly retired.
@@ -1286,7 +1336,7 @@ pub fn retire_seat(
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                 {
-                    Some(ts) => ts == seat.session_id || ts == seat_key_str,
+                    Some(ts) => ts == removed.session_id || ts == seat_key_str,
                     None => !other_seats_same_role,
                 }
         })
@@ -1316,7 +1366,8 @@ pub fn retire_seat(
     Ok(RetireSeatOutcome {
         task_id: req.task_id,
         seat_key: seat_key_str,
-        session_id: seat.session_id,
+        session_id: removed.session_id.clone(),
+        removed,
         new_next: next_update,
         released_claim_ids,
         cancelled_wakes,
@@ -1863,6 +1914,106 @@ mod tests {
             Some("seat retired")
         );
         assert_eq!(outcome.state.cards[1].status, CardStatus::Pending);
+
+        let _ = fs::remove_dir_all(root.parent().unwrap());
+    }
+
+    #[test]
+    fn retire_seat_for_session_rejects_rebound_seat_and_preserves_claims() {
+        let (root, _trust) = temp_root("retire-session-mismatch");
+        seed_task(&root, "rebind_task");
+        bind_seat_with_generation(
+            &root,
+            BindRoleRequest {
+                task_id: "rebind_task".into(),
+                role: "executor".into(),
+                session_id: "executor/session_a".into(),
+                harness: Some("pi".into()),
+                transport: TransportKind::NativeTermd,
+                handle: Some("termd://term_a".into()),
+                acp_session_id: None,
+                cwd: None,
+                model: None,
+                thinking: None,
+                host: None,
+                pid: Some(std::process::id()),
+                replace: true,
+                liveness_override: None,
+            },
+            Some(1),
+            2.0,
+        )
+        .unwrap();
+
+        // Seat is rebound from session_a -> session_b while confirmation modal is open, and
+        // session_b acquires an active claim.
+        bind_seat_with_generation(
+            &root,
+            BindRoleRequest {
+                task_id: "rebind_task".into(),
+                role: "executor".into(),
+                session_id: "executor/session_b".into(),
+                harness: Some("pi".into()),
+                transport: TransportKind::NativeTermd,
+                handle: Some("termd://term_b".into()),
+                acp_session_id: None,
+                cwd: None,
+                model: None,
+                thinking: None,
+                host: None,
+                pid: Some(std::process::id()),
+                replace: true,
+                liveness_override: None,
+            },
+            Some(2),
+            2.0,
+        )
+        .unwrap();
+
+        let mut rw = JsonlDirStorage::open(&root, OpenMode::ReadWrite).unwrap();
+        let claim = rw
+            .acquire_claim(orbit_core::storage::AcquireClaimRequest {
+                task_id: "rebind_task".into(),
+                slice_id: None,
+                session: "executor/session_b".into(),
+                resources: vec!["shared/test".into()],
+                job: "held by B".into(),
+                pid: Some(std::process::id()),
+                host: None,
+                ttl_seconds: Some(300),
+            })
+            .unwrap();
+        drop(rw);
+
+        // Confirming stale session_a must fail with conflict and leave session_b + its claim intact.
+        let err = retire_seat_for_session(
+            &root,
+            RetireSeatAction {
+                task_id: "rebind_task".into(),
+                seat: "executor".into(),
+                actor: "solo/orbit-tui".into(),
+                new_next: None,
+                release_claims: true,
+                force: true,
+            },
+            "executor/session_a",
+            2.0,
+        )
+        .expect_err("stale session_a retirement must fail closed");
+        assert_eq!(err.code, 3);
+        assert!(err.message.contains("executor/session_b"));
+
+        let sessions = list_sessions(&root, Some("rebind_task")).unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].session_id, "executor/session_b");
+        assert_eq!(sessions[0].handle.as_deref(), Some("termd://term_b"));
+
+        let ro = JsonlDirStorage::open(&root, OpenMode::ReadOnly).unwrap();
+        let claims = ro.list_claims().unwrap();
+        assert!(
+            claims.iter().any(|c| c.claim_id == claim.claim_id),
+            "session_b claim must remain intact after rejected stale retirement"
+        );
 
         let _ = fs::remove_dir_all(root.parent().unwrap());
     }

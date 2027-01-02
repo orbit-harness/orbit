@@ -989,7 +989,7 @@ pub fn modal_preferred_dims(modal: &ModalState) -> (u16, u16) {
         ModalState::Help { .. } => (76, 30),
         ModalState::AnswerCard(_) => (76, 18),
         ModalState::ConfirmWake { roles, .. } => (68, (roles.len() as u16 + 8).clamp(11, 22)),
-        ModalState::ConfirmUnbind { seats, .. } => (70, (seats.len() as u16 + 8).clamp(12, 20)),
+        ModalState::ConfirmUnbind { seats, .. } => (78, (seats.len() as u16 + 8).clamp(12, 20)),
         ModalState::WorkspaceInit { .. } => (68, 13),
         ModalState::CreateTask { .. } => (74, 15),
         ModalState::DaemonHealthCheck {

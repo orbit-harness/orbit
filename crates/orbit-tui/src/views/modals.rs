@@ -542,7 +542,7 @@ pub fn render(state: &AppState, modal: &ModalState, frame: &mut Frame, area: Rec
             seats,
             selected_idx,
         } => {
-            let popup = centered_rect(70, (seats.len() as u16 + 8).clamp(12, 20), area);
+            let popup = centered_rect(78, (seats.len() as u16 + 8).clamp(12, 20), area);
             frame.render_widget(Clear, popup);
             let mut lines = vec![
                 Line::styled(
@@ -596,10 +596,21 @@ pub fn render(state: &AppState, modal: &ModalState, frame: &mut Frame, area: Rec
                 ));
             }
             lines.push(Line::default());
-            lines.push(Line::styled(
-                "  Cancels queued wakes, releases claims, resets stale Next -> human.",
-                Style::default().fg(theme.muted),
-            ));
+            let selected_is_native = seats.get(*selected_idx).is_some_and(|s| {
+                s.transport == orbit_core::v5::sessions::TransportKind::NativeTermd
+            });
+            let (note_text, note_color) = if selected_is_native {
+                (
+                    "  Stops native termd process; cancels wakes, releases claims, resets Next.",
+                    theme.warning,
+                )
+            } else {
+                (
+                    "  Cancels queued wakes, releases claims, resets stale Next -> human.",
+                    theme.muted,
+                )
+            };
+            lines.push(Line::styled(note_text, Style::default().fg(note_color)));
             lines.push(Line::styled(
                 "  [↑/↓] select seat · [y / Enter] confirm unbind/retire · [n / Esc] cancel",
                 Style::default().fg(theme.accent),
