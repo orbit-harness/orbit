@@ -2045,5 +2045,73 @@ async fn seat_skips_same_size_resize_and_applies_idle_leading_edge_resize_immedi
     let p2_v2: orbit_protocol::SizeControlPayload = sc2_v2.decode_json().unwrap();
     assert_eq!((p2_v2.cols, p2_v2.rows), (90, 24));
 
+    // 5. Leadership handoff & detach invalidate stale pending resizes:
+    //    Leader A queues a debounced resize (84x20) inside the 300 ms coalesce window, then
+    //    viewer-2 claims Size Leader (receiving Grant at actual 90x24 and sending no resize).
+    //    After 380 ms, Leader A's stale 84x20 MUST NOT fire under Leader B.
+    handle
+        .resize(
+            slot,
+            ResizePayload {
+                cols: 84,
+                rows: 20,
+                pixel_w: 672,
+                pixel_h: 320,
+            },
+        )
+        .await;
+    let claimed = handle.claim_size_leader(slot2).await.expect("claim leader");
+    assert_eq!((claimed.cols, claimed.rows), (90, 24));
+    // Drain the ClaimSizeLeader broadcast from rx2.
+    let _ = tokio::time::timeout(Duration::from_millis(150), rx2.recv())
+        .await
+        .expect("claim broadcast on rx2");
+    let stale_after_claim = tokio::time::timeout(Duration::from_millis(380), rx2.recv()).await;
+    assert!(
+        stale_after_claim.is_err(),
+        "stale pending resize from previous leader must be canceled on ClaimSizeLeader: {stale_after_claim:?}"
+    );
+    let summary_after_claim = handle.summary().await.expect("summary after claim");
+    assert_eq!(
+        (summary_after_claim.cols, summary_after_claim.rows),
+        (90, 24)
+    );
+
+    // Likewise, if Leader B queues a debounced resize and then detaches before the deadline,
+    // the detached leader's pending resize MUST NOT fire after detach.
+    handle
+        .resize(
+            slot2,
+            ResizePayload {
+                cols: 92,
+                rows: 25,
+                pixel_w: 736,
+                pixel_h: 400,
+            },
+        )
+        .await;
+    let _ = tokio::time::timeout(Duration::from_millis(150), rx2.recv())
+        .await
+        .expect("leader B leading-edge resize");
+    handle
+        .resize(
+            slot2,
+            ResizePayload {
+                cols: 82,
+                rows: 19,
+                pixel_w: 656,
+                pixel_h: 304,
+            },
+        )
+        .await;
+    handle.detach(slot2).await;
+    tokio::time::sleep(Duration::from_millis(380)).await;
+    let summary_after_detach = handle.summary().await.expect("summary after detach");
+    assert_eq!(
+        (summary_after_detach.cols, summary_after_detach.rows),
+        (92, 25),
+        "detached leader's pending 82x19 resize must not commit after detach"
+    );
+
     let _ = handle.terminate().await;
 }

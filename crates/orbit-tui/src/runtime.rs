@@ -185,9 +185,13 @@ impl TermDrawScheduler {
             self.clear_hold_until = None;
         }
         if batch.saw_data_out && batch.saw_screen_clear {
+            // Honor the first screen-clear deadline even if an earlier bulk DataOut armed an
+            // almost-expired `pending_draw_at` (otherwise the timer would fire ~1 ms after
+            // `ESC[2J` and paint the blank frame). Subsequent clears while `clear_hold_until`
+            // is active stay bounded by the earlier `if let Some(until) = self.clear_hold_until`.
             let until = now + TERM_COALESCE_INTERVAL;
             self.clear_hold_until = Some(until);
-            self.pending_draw_at = Some(self.pending_draw_at.map_or(until, |d| d.min(until)));
+            self.pending_draw_at = Some(until);
             return true;
         }
 
@@ -1284,6 +1288,65 @@ mod tests {
         // Once the clear hold expires (+17 ms), drawing proceeds cleanly.
         let t4 = t1 + TERM_COALESCE_INTERVAL;
         assert!(!sched.decide(t4, &BatchSignals::default(), live_ctx(false, false)));
+        assert_eq!(sched.pending_draw_at, None);
+    }
+
+    #[test]
+    fn bulk_before_screen_clear_uses_first_clear_deadline_and_stays_bounded() {
+        let mut sched = TermDrawScheduler::default();
+        let t0 = Instant::now();
+
+        // t0: bulk DataOut arms pending draw at t0 + 16 ms.
+        assert!(sched.decide(
+            t0,
+            &BatchSignals {
+                saw_data_out: true,
+                saw_selected_data_out: true,
+                total_data_out_bytes: 512,
+                ..Default::default()
+            },
+            live_ctx(false, false)
+        ));
+        assert_eq!(sched.pending_draw_at, Some(t0 + TERM_COALESCE_INTERVAL));
+
+        // t0 + 15 ms: ESC[2J arrives 1 ms before the earlier bulk deadline -> MUST use the
+        // first clear deadline (t0 + 31 ms) instead of keeping t0 + 16 ms!
+        let t1 = t0 + Duration::from_millis(15);
+        assert!(sched.decide(
+            t1,
+            &BatchSignals {
+                saw_data_out: true,
+                saw_selected_data_out: true,
+                total_data_out_bytes: 4,
+                saw_screen_clear: true,
+                ..Default::default()
+            },
+            live_ctx(false, false)
+        ));
+        assert_eq!(sched.pending_draw_at, Some(t1 + TERM_COALESCE_INTERVAL));
+
+        // t0 + 20 ms: a second ESC[2J chunk MUST NOT extend clear_hold_until past t1 + 16 ms
+        // (wait remains strictly bounded by the first clear deadline).
+        let t2 = t0 + Duration::from_millis(20);
+        assert!(sched.decide(
+            t2,
+            &BatchSignals {
+                saw_data_out: true,
+                saw_selected_data_out: true,
+                total_data_out_bytes: 4,
+                saw_screen_clear: true,
+                ..Default::default()
+            },
+            live_ctx(false, false)
+        ));
+        assert_eq!(sched.pending_draw_at, Some(t1 + TERM_COALESCE_INTERVAL));
+
+        // At t1 + 16 ms: clear hold expires and allows drawing.
+        assert!(!sched.decide(
+            t1 + TERM_COALESCE_INTERVAL,
+            &BatchSignals::default(),
+            live_ctx(false, false)
+        ));
         assert_eq!(sched.pending_draw_at, None);
     }
 }

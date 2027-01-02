@@ -602,7 +602,7 @@ struct SeatActor {
     resync_pending_slots: BTreeSet<ClientSlotKey>,
     resync_credit_notified: BTreeSet<ClientSlotKey>,
     resync_retry_at: Option<Instant>,
-    pending_resize: Option<(u16, u16, Instant)>,
+    pending_resize: Option<(ClientSlotKey, u16, u16, Instant)>,
     last_pty_resize_at: Option<Instant>,
     auto_txn: Option<ActiveAutoInputTxn>,
     config: SeatRuntimeConfig,
@@ -620,7 +620,7 @@ impl SeatActor {
         let mut child_exited = false;
 
         loop {
-            let resize_deadline = self.pending_resize.map(|(_, _, when)| when);
+            let resize_deadline = self.pending_resize.map(|(_, _, _, when)| when);
             let sync_deadline = self.vt.sync_deadline();
             let resync_retry_deadline = self.resync_retry_at;
             let auto_timer_deadline = self.auto_txn.as_ref().map(|txn| match txn.phase {
@@ -665,7 +665,9 @@ impl SeatActor {
                     self.handle_auto_timer_expired();
                 }
                 _ = sleep_until_opt(resize_deadline), if resize_deadline.is_some() => {
-                    if let Some((cols, rows, _)) = self.pending_resize.take() {
+                    if let Some((owner, cols, rows, _)) = self.pending_resize.take()
+                        && self.arb.leader_slot() == Some(owner)
+                    {
                         self.apply_pty_resize(cols, rows);
                     }
                 }
@@ -767,6 +769,7 @@ impl SeatActor {
                         if prev_leader != self.arb.leader_client_id {
                             self.broadcast_leader_changed(&size_control);
                         }
+                        self.invalidate_stale_pending_resize();
                         let _ = reply.send(Ok(AttachOutcome {
                             result,
                             initial_snapshot,
@@ -785,10 +788,12 @@ impl SeatActor {
                     self.resync_retry_at = None;
                 }
                 let existed = if let Some(size_ctrl) = self.arb.detach_slot(slot) {
+                    self.invalidate_stale_pending_resize();
                     self.broadcast_size_control(&size_ctrl);
                     self.broadcast_leader_changed(&size_ctrl);
                     true
                 } else {
+                    self.invalidate_stale_pending_resize();
                     true
                 };
                 let _ = reply.send(existed);
@@ -809,6 +814,7 @@ impl SeatActor {
                         self.broadcast_leader_changed(&size_ctrl);
                     }
                 }
+                self.invalidate_stale_pending_resize();
                 if self.resync_pending_slots.is_empty() {
                     self.resync_retry_at = None;
                 }
@@ -816,6 +822,7 @@ impl SeatActor {
             SeatCommand::ClaimSizeLeader { slot, reply } => {
                 match self.arb.claim_size_leader_slot(slot) {
                     Ok(size_ctrl) => {
+                        self.invalidate_stale_pending_resize();
                         self.broadcast_size_control(&size_ctrl);
                         self.broadcast_leader_changed(&size_ctrl);
                         let _ = reply.send(Ok(size_ctrl));
@@ -855,6 +862,7 @@ impl SeatActor {
                             self.apply_pty_resize(clamped_cols, clamped_rows);
                         } else {
                             self.pending_resize = Some((
+                                slot,
                                 clamped_cols,
                                 clamped_rows,
                                 Instant::now() + self.config.resize_coalesce,
@@ -1571,6 +1579,14 @@ impl SeatActor {
         self.arb.facts.extra = Some(Value::Object(extra));
         self.arb.facts.updated_at_ms = now_epoch_ms();
         self.broadcast_facts();
+    }
+
+    fn invalidate_stale_pending_resize(&mut self) {
+        if let Some((owner, _, _, _)) = self.pending_resize
+            && self.arb.leader_slot() != Some(owner)
+        {
+            self.pending_resize = None;
+        }
     }
 
     fn apply_pty_resize(&mut self, cols: u16, rows: u16) {
