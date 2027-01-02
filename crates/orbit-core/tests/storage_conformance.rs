@@ -2676,7 +2676,7 @@ fn conformance_initializes_readme_scaffold_and_plan_projection() {
     let fresh = store
         .create_task(create_req("fresh_task", "Fresh records scaffold"))
         .unwrap();
-    assert_eq!(fresh.max_hops, 10);
+    assert_eq!(fresh.max_hops, 50);
     assert_eq!(fresh.record_path, ".orbit/tasks/fresh_task/records.md");
     let records = fs::read_to_string(root.join(".orbit/tasks/fresh_task/records.md")).unwrap();
     assert!(records.contains("# Task: fresh_task"));

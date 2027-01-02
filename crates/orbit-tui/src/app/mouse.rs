@@ -1134,7 +1134,10 @@ impl AppState {
                 Vec::new()
             }
             ModalState::DaemonHealthCheck {
+                orbitd_running,
                 stale_pid,
+                termd_running,
+                offer_termd,
                 always_on_tasks,
                 queued_wakes,
                 deferred_wakes,
@@ -1144,12 +1147,25 @@ impl AppState {
                 let first_opt_y = inner
                     .y
                     .saturating_add(crate::views::modals::DAEMON_HEALTH_FIRST_OPT_ROW);
-                if row >= first_opt_y && row < first_opt_y.saturating_add(3) {
+                let opt_count: u16 = if !orbitd_running && offer_termd && !termd_running {
+                    4
+                } else {
+                    3
+                };
+                if row >= first_opt_y && row < first_opt_y.saturating_add(opt_count) {
                     let choice = (row - first_opt_y) as usize;
-                    return self.apply_daemon_health_choice(choice);
+                    return self.apply_daemon_health_choice(
+                        choice,
+                        orbitd_running,
+                        termd_running,
+                        offer_termd,
+                    );
                 }
                 self.modal = Some(ModalState::DaemonHealthCheck {
+                    orbitd_running,
                     stale_pid,
+                    termd_running,
+                    offer_termd,
                     always_on_tasks,
                     queued_wakes,
                     deferred_wakes,

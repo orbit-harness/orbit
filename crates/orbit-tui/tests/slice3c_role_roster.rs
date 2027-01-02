@@ -446,7 +446,7 @@ fn scenario_02_mode_key_refused_untrusted_and_toggles_when_trusted() {
         ExecutionMode::AlwaysOn
     );
     let trusted_screen = render_screen(&state, 160, 50);
-    assert!(trusted_screen.contains("auto-wake 0/10"));
+    assert!(trusted_screen.contains("auto-wake 0/50"));
     assert!(!trusted_screen.contains("untrusted"));
 
     // Toggle back to manual.

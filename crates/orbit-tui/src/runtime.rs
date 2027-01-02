@@ -13,7 +13,7 @@ use crate::app::{AppAction, AppEvent, AppState, MutationOutcome, SpawnAgentActio
 use crate::graphics::{GraphicsConfig, detect_protocol};
 use crate::symbols::detect_ascii_mode;
 use crate::termd_client::{
-    TermdClientEvent, TermdClientHandle, create_session_oneshot, ensure_termd_running,
+    TermdClientEvent, TermdClientHandle, create_session_oneshot, ensure_termd_running, probe_termd,
     resolve_endpoint, stop_termd_oneshot, terminate_session_oneshot,
 };
 use crate::terminal::{TerminalGuard, write_osc52};
@@ -57,12 +57,6 @@ async fn run_async(opts: TuiOptions) -> Result<(), OrbitError> {
     state.inline = opts.inline;
     state.mouse_capture = !opts.inline;
     state.last_watch_sig = compute_watch_signature(&opts.root);
-    let startup_actions = if state.check_startup_workspace_init() {
-        Vec::new()
-    } else {
-        state.check_startup_daemon_health()
-    };
-
     let (tx, mut rx) = mpsc::unbounded_channel::<AppEvent>();
     let settings_socket =
         orbit_core::install::resolve_effective_transport_settings(Some(&opts.root))
@@ -70,6 +64,16 @@ async fn run_async(opts: TuiOptions) -> Result<(), OrbitError> {
             .get("native_termd")
             .and_then(|b| b.socket.clone());
     let termd_endpoint = resolve_endpoint(settings_socket).ok();
+    let termd_running = match termd_endpoint.as_ref() {
+        Some(ep) => probe_termd(ep).await,
+        None => false,
+    };
+    let startup_actions = if state.check_startup_workspace_init() {
+        Vec::new()
+    } else {
+        state.check_startup_daemon_health_with_termd(termd_running)
+    };
+
     let termd_client = termd_endpoint.as_ref().map(|ep| {
         let (termd_ev_tx, mut termd_ev_rx) = mpsc::unbounded_channel::<TermdClientEvent>();
         let tx_termd = tx.clone();
@@ -88,13 +92,54 @@ async fn run_async(opts: TuiOptions) -> Result<(), OrbitError> {
         TermdClientHandle::spawn(ep.clone(), role, termd_ev_tx)
     });
     for action in startup_actions {
-        if matches!(action, AppAction::StartDaemon) {
-            let root = opts.root.clone();
-            let tx_mut = tx.clone();
-            tokio::task::spawn_blocking(move || {
-                let outcome = execute_start_daemon(&root);
-                let _ = tx_mut.send(AppEvent::MutationDone(outcome));
-            });
+        match action {
+            AppAction::StartDaemon => {
+                let root = opts.root.clone();
+                let tx_mut = tx.clone();
+                tokio::task::spawn_blocking(move || {
+                    let outcome = execute_start_daemon(&root);
+                    let _ = tx_mut.send(AppEvent::MutationDone(outcome));
+                });
+            }
+            AppAction::StartTermd => {
+                let ep = termd_endpoint.clone();
+                let client_wake = termd_client.clone();
+                let tx_mut = tx.clone();
+                tokio::spawn(async move {
+                    let outcome = match ep {
+                        Some(endpoint) => match ensure_termd_running(&endpoint).await {
+                            Ok(()) => {
+                                if let Some(c) = client_wake {
+                                    c.wake_connect();
+                                }
+                                MutationOutcome {
+                                    ok: true,
+                                    exit_code: 0,
+                                    label: "termd_start".to_string(),
+                                    message: format!(
+                                        "orbit-termd running ({})",
+                                        endpoint.display_path()
+                                    ),
+                                }
+                            }
+                            Err(e) => MutationOutcome {
+                                ok: false,
+                                exit_code: 1,
+                                label: "termd_start".to_string(),
+                                message: e,
+                            },
+                        },
+                        None => MutationOutcome {
+                            ok: false,
+                            exit_code: 2,
+                            label: "termd_start".to_string(),
+                            message: "failed to resolve native termd endpoint".to_string(),
+                        },
+                    };
+                    let _ = tx_mut.send(AppEvent::MutationDone(outcome));
+                });
+            }
+            _ => {}
         }
     }
     let input_paused = Arc::new(AtomicBool::new(false));

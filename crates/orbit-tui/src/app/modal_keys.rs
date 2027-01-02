@@ -869,12 +869,19 @@ impl AppState {
                 Vec::new()
             }
             ModalState::DaemonHealthCheck {
+                orbitd_running,
                 stale_pid,
+                termd_running,
+                offer_termd,
                 always_on_tasks,
                 queued_wakes,
                 deferred_wakes,
                 mut selected_idx,
             } => {
+                let start_both = !orbitd_running && offer_termd && !termd_running;
+                let opt_count = if start_both { 4 } else { 3 };
+                let always_idx = if start_both { 2 } else { 1 };
+                let never_idx = if start_both { 3 } else { 2 };
                 match key.code {
                     KeyCode::Esc => {
                         return Vec::new();
@@ -888,31 +895,77 @@ impl AppState {
                     | KeyCode::Char('S')
                     | KeyCode::Char('y')
                     | KeyCode::Char('Y') => {
-                        return self.apply_daemon_health_choice(0);
+                        return self.apply_daemon_health_choice(
+                            0,
+                            orbitd_running,
+                            termd_running,
+                            offer_termd,
+                        );
                     }
-                    KeyCode::Char('2') | KeyCode::Char('a') | KeyCode::Char('A') => {
-                        return self.apply_daemon_health_choice(1);
+                    KeyCode::Char('2') => {
+                        return self.apply_daemon_health_choice(
+                            1,
+                            orbitd_running,
+                            termd_running,
+                            offer_termd,
+                        );
                     }
-                    KeyCode::Char('3')
-                    | KeyCode::Char('d')
+                    KeyCode::Char('3') => {
+                        return self.apply_daemon_health_choice(
+                            2,
+                            orbitd_running,
+                            termd_running,
+                            offer_termd,
+                        );
+                    }
+                    KeyCode::Char('4') if start_both => {
+                        return self.apply_daemon_health_choice(
+                            3,
+                            orbitd_running,
+                            termd_running,
+                            offer_termd,
+                        );
+                    }
+                    KeyCode::Char('a') | KeyCode::Char('A') => {
+                        return self.apply_daemon_health_choice(
+                            always_idx,
+                            orbitd_running,
+                            termd_running,
+                            offer_termd,
+                        );
+                    }
+                    KeyCode::Char('d')
                     | KeyCode::Char('D')
                     | KeyCode::Char('n')
                     | KeyCode::Char('N') => {
-                        return self.apply_daemon_health_choice(2);
+                        return self.apply_daemon_health_choice(
+                            never_idx,
+                            orbitd_running,
+                            termd_running,
+                            offer_termd,
+                        );
                     }
                     KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab => {
-                        selected_idx = (selected_idx + 2) % 3;
+                        selected_idx = (selected_idx + opt_count - 1) % opt_count;
                     }
                     KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => {
-                        selected_idx = (selected_idx + 1) % 3;
+                        selected_idx = (selected_idx + 1) % opt_count;
                     }
                     KeyCode::Enter => {
-                        return self.apply_daemon_health_choice(selected_idx);
+                        return self.apply_daemon_health_choice(
+                            selected_idx,
+                            orbitd_running,
+                            termd_running,
+                            offer_termd,
+                        );
                     }
                     _ => {}
                 }
                 self.modal = Some(ModalState::DaemonHealthCheck {
+                    orbitd_running,
                     stale_pid,
+                    termd_running,
+                    offer_termd,
                     always_on_tasks,
                     queued_wakes,
                     deferred_wakes,

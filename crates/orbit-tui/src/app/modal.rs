@@ -233,11 +233,13 @@ pub enum ModalState {
         error: Option<String>,
     },
     DaemonHealthCheck {
+        orbitd_running: bool,
         stale_pid: Option<u32>,
+        termd_running: bool,
+        offer_termd: bool,
         always_on_tasks: usize,
         queued_wakes: usize,
         deferred_wakes: usize,
-        /// `0` = Start orbitd now, `1` = Always start automatically, `2` = Don't ask again for this project.
         selected_idx: usize,
     },
     SpawnAgent {

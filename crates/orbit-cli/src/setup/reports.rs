@@ -56,7 +56,7 @@ pub(crate) fn print_bare_orbit_overview(explicit_root: Option<&Path>) {
             println!();
             println!("常用命令：");
             println!(
-                "  orbit tui                     打开 4 标签终端驾驶舱（看板 / 实时 / 文件 / 差异）"
+                "  orbit tui                     打开 4 标签终端驾驶舱（看板 / 智能体 / 文件 / 差异）"
             );
             println!("  orbit status --format text    查看当前任务状态与资源锁");
             println!("  orbit doctor --format text    只读健康体检");
@@ -78,7 +78,7 @@ pub(crate) fn print_bare_orbit_overview(explicit_root: Option<&Path>) {
             println!();
             println!("Quick commands:");
             println!(
-                "  orbit tui                       Open the 4-tab terminal cockpit (Board / Live / Files / Diff)"
+                "  orbit tui                       Open the 4-tab terminal cockpit (Board / Agents / Files / Diff)"
             );
             println!("  orbit status --format text      View active tasks and resource claims");
             println!("  orbit doctor --format text      Run read-only workspace health check");

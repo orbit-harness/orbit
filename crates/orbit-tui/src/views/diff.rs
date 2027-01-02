@@ -108,6 +108,8 @@ pub struct DiffPanelEntry {
 pub struct DiffState {
     pub workspace_dir: PathBuf,
     pub scope: DiffScope,
+    pub branch_base: Option<String>,
+    pub branch_head: Option<String>,
     pub side_by_side: bool,
     pub side_by_side_auto: bool,
     pub wrap_lines: bool,
@@ -135,6 +137,8 @@ impl Default for DiffState {
         Self {
             workspace_dir: PathBuf::new(),
             scope: DiffScope::Unstaged,
+            branch_base: None,
+            branch_head: None,
             side_by_side: false,
             side_by_side_auto: true,
             wrap_lines: true,
@@ -260,6 +264,15 @@ impl DiffState {
         // terminal width is synchronized by AppState; this keeps direct callers safe.
     }
 
+    pub fn branch_range_label(&self) -> Option<String> {
+        if self.scope != DiffScope::Branch {
+            return None;
+        }
+        let base = self.branch_base.as_deref()?;
+        let head = self.branch_head.as_deref().unwrap_or("HEAD");
+        Some(format!("{base}...{head}"))
+    }
+
     pub fn reload_current(&mut self) {
         let ws = self.workspace_dir.clone();
         self.load(ws);
@@ -267,6 +280,8 @@ impl DiffState {
 
     fn try_load_scope(&mut self, workspace: &Path, scope: DiffScope) -> Result<(), String> {
         self.scope = scope;
+        self.branch_base = None;
+        self.branch_head = None;
         self.notice = None;
         self.visual_anchor = None;
         self.cursor = 0;
@@ -358,6 +373,12 @@ impl DiffState {
                 ));
             }
             return Ok(());
+        }
+
+        if scope == DiffScope::Branch {
+            let base = resolve_branch_base(workspace)?;
+            self.branch_base = Some(base.to_string());
+            self.branch_head = Some(resolve_head_branch(workspace));
         }
 
         let rev_args = scope_rev_args(workspace, scope)?;
@@ -484,10 +505,14 @@ impl DiffState {
         self.all_rows = rows;
         self.apply_filter();
         if self.all_rows.is_empty() {
-            self.notice = Some(format!(
-                "No {} changes (press g to cycle scopes · H history)",
-                self.scope.label()
-            ));
+            self.notice = Some(if let Some(range) = self.branch_range_label() {
+                format!("No Branch changes ({range}) (press g to cycle scopes · H history)")
+            } else {
+                format!(
+                    "No {} changes (press g to cycle scopes · H history)",
+                    self.scope.label()
+                )
+            });
         }
         Ok(())
     }
@@ -675,6 +700,32 @@ fn git_ok(workspace: &Path, args: &[&str]) -> bool {
         .is_ok_and(|o| o.status.success())
 }
 
+fn resolve_branch_base(workspace: &Path) -> Result<&'static str, String> {
+    if git_ok(workspace, &["rev-parse", "--verify", "--quiet", "main"]) {
+        Ok("main")
+    } else if git_ok(workspace, &["rev-parse", "--verify", "--quiet", "master"]) {
+        Ok("master")
+    } else {
+        Err("No main/master branch for Branch diff".to_string())
+    }
+}
+
+fn resolve_head_branch(workspace: &Path) -> String {
+    if let Ok(branch) = git_output(workspace, &["symbolic-ref", "--quiet", "--short", "HEAD"]) {
+        let trimmed = branch.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    if let Ok(sha) = git_output(workspace, &["rev-parse", "--short", "HEAD"]) {
+        let trimmed = sha.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    "HEAD".to_string()
+}
+
 fn scope_rev_args(workspace: &Path, scope: DiffScope) -> Result<Vec<String>, String> {
     match scope {
         DiffScope::Unstaged => Ok(Vec::new()),
@@ -688,13 +739,7 @@ fn scope_rev_args(workspace: &Path, scope: DiffScope) -> Result<Vec<String>, Str
             }
         }
         DiffScope::Branch => {
-            let base = if git_ok(workspace, &["rev-parse", "--verify", "--quiet", "main"]) {
-                "main"
-            } else if git_ok(workspace, &["rev-parse", "--verify", "--quiet", "master"]) {
-                "master"
-            } else {
-                return Err("No main/master branch for Branch diff".to_string());
-            };
+            let base = resolve_branch_base(workspace)?;
             Ok(vec![format!("{base}...HEAD")])
         }
         DiffScope::History => Ok(Vec::new()),
@@ -1275,14 +1320,24 @@ fn render_viewer(state: &AppState, frame: &mut Frame, area: Rect) {
                 d,
             )
         };
-        let mut left_spans = vec![
-            Span::styled(
-                format!(" {path_label}"),
+        let mut left_spans = vec![Span::styled(
+            format!(" {path_label}"),
+            Style::default()
+                .fg(theme.fg)
+                .bg(theme.surface_1)
+                .add_modifier(Modifier::BOLD),
+        )];
+        if let Some(range) = state.diff.branch_range_label() {
+            let badge = truncate_display(&range, 36, state.ascii);
+            left_spans.push(Span::styled(
+                format!(" [{badge}]"),
                 Style::default()
-                    .fg(theme.fg)
+                    .fg(theme.info)
                     .bg(theme.surface_1)
                     .add_modifier(Modifier::BOLD),
-            ),
+            ));
+        }
+        left_spans.extend([
             Span::styled(
                 format!("  +{added}"),
                 Style::default()
@@ -1301,7 +1356,7 @@ fn render_viewer(state: &AppState, frame: &mut Frame, area: Rect) {
                 format!("{sep}{} hunks", state.diff.hunk_indices.len()),
                 Style::default().fg(theme.muted).bg(theme.surface_1),
             ),
-        ];
+        ]);
         if state.diff.visual_anchor.is_some() {
             left_spans.push(Span::styled(
                 format!("{sep}VISUAL"),
@@ -1311,7 +1366,8 @@ fn render_viewer(state: &AppState, frame: &mut Frame, area: Rect) {
                     .add_modifier(Modifier::BOLD),
             ));
         }
-        let pills = diff_header_scope_pills(hdr.width, state.diff.scope);
+        let branch_range = state.diff.branch_range_label();
+        let pills = diff_header_scope_pills(hdr.width, state.diff.scope, branch_range.as_deref());
         let single_pill = pills.len() == 1;
         let mut right_spans: Vec<Span<'static>> = Vec::with_capacity(pills.len() + 1);
         for (scope, lbl) in pills {

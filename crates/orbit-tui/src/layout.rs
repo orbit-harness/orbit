@@ -764,17 +764,19 @@ fn compute_diff_sublayout(state: &AppState, ui: &mut UiLayout) {
     // cycling badge on narrow panes — keeping zero vertical jump across all 4 tabs.
     let main_inner = pane_inner_rect(ui.main_area, bordered);
     if main_inner.height > 0 && main_inner.width >= 16 {
-        let pills = diff_header_scope_pills(main_inner.width, state.diff.scope);
+        let branch_range = state.diff.branch_range_label();
+        let pills =
+            diff_header_scope_pills(main_inner.width, state.diff.scope, branch_range.as_deref());
         let total_w: u16 = pills
             .iter()
-            .map(|(_, lbl)| UnicodeWidthStr::width(*lbl) as u16 + 2)
+            .map(|(_, lbl)| UnicodeWidthStr::width(lbl.as_str()) as u16 + 2)
             .sum::<u16>()
             .saturating_add(1);
         if total_w <= main_inner.width {
             let mut x = main_inner.right().saturating_sub(total_w);
             ui.diff_mode_badge = Some(Rect::new(x, main_inner.y, total_w.saturating_sub(1), 1));
             for (scope, lbl) in pills {
-                let w = UnicodeWidthStr::width(lbl) as u16 + 2;
+                let w = UnicodeWidthStr::width(lbl.as_str()) as u16 + 2;
                 let rect = Rect::new(x, main_inner.y, w, 1);
                 ui.diff_scope_tabs.push((rect, scope));
                 x = x.saturating_add(w);
@@ -785,27 +787,39 @@ fn compute_diff_sublayout(state: &AppState, ui: &mut UiLayout) {
 
 /// Ordered clickable diff condition pills rendered right-aligned inside Diff's 1-line header.
 /// Returns `(target_scope_on_click, label)` pairs shared identically between `layout.rs` and `views/diff.rs`.
-pub fn diff_header_scope_pills(header_w: u16, active: DiffScope) -> Vec<(DiffScope, &'static str)> {
+pub fn diff_header_scope_pills(
+    header_w: u16,
+    active: DiffScope,
+    branch_range: Option<&str>,
+) -> Vec<(DiffScope, String)> {
     if header_w >= 76 {
         vec![
-            (DiffScope::Unstaged, "Unstaged"),
-            (DiffScope::Staged, "Staged"),
-            (DiffScope::Head, "HEAD"),
-            (DiffScope::Unpushed, "Unpushed"),
-            (DiffScope::Branch, "Branch"),
-            (DiffScope::History, "History"),
+            (DiffScope::Unstaged, "Unstaged".to_string()),
+            (DiffScope::Staged, "Staged".to_string()),
+            (DiffScope::Head, "HEAD".to_string()),
+            (DiffScope::Unpushed, "Unpushed".to_string()),
+            (DiffScope::Branch, "Branch".to_string()),
+            (DiffScope::History, "History".to_string()),
         ]
     } else if header_w >= 50 {
         vec![
-            (DiffScope::Unstaged, "Work"),
-            (DiffScope::Staged, "Stg"),
-            (DiffScope::Head, "HEAD"),
-            (DiffScope::Unpushed, "Unp"),
-            (DiffScope::Branch, "Br"),
-            (DiffScope::History, "Hist"),
+            (DiffScope::Unstaged, "Work".to_string()),
+            (DiffScope::Staged, "Stg".to_string()),
+            (DiffScope::Head, "HEAD".to_string()),
+            (DiffScope::Unpushed, "Unp".to_string()),
+            (DiffScope::Branch, "Br".to_string()),
+            (DiffScope::History, "Hist".to_string()),
         ]
     } else {
-        vec![(active.next(), diff_header_scope_badge(active))]
+        let lbl = if active == DiffScope::Branch
+            && let Some(range) = branch_range
+        {
+            let clipped: String = range.chars().take(24).collect();
+            format!("[m] {clipped}")
+        } else {
+            diff_header_scope_badge(active).to_string()
+        };
+        vec![(active.next(), lbl)]
     }
 }
 
@@ -963,7 +977,18 @@ pub fn modal_preferred_dims(modal: &ModalState) -> (u16, u16) {
         ModalState::ConfirmUnbind { .. } => (68, 12),
         ModalState::WorkspaceInit { .. } => (68, 13),
         ModalState::CreateTask { .. } => (74, 15),
-        ModalState::DaemonHealthCheck { .. } => (68, 13),
+        ModalState::DaemonHealthCheck {
+            orbitd_running,
+            termd_running,
+            offer_termd,
+            ..
+        } => {
+            if !*orbitd_running && *offer_termd && !*termd_running {
+                (68, 14)
+            } else {
+                (68, 13)
+            }
+        }
         ModalState::SpawnAgent { .. } => (76, 19),
         ModalState::SeatDetail { .. } => (72, 20),
     }

@@ -22,7 +22,7 @@ fn is_zero_usize(v: &usize) -> bool {
 }
 
 pub fn default_max_hops() -> u32 {
-    10
+    50
 }
 
 pub fn default_restart_limit() -> u32 {

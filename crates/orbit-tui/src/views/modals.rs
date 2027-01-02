@@ -754,25 +754,58 @@ pub fn render(state: &AppState, modal: &ModalState, frame: &mut Frame, area: Rec
             frame.render_widget(p, popup);
         }
         ModalState::DaemonHealthCheck {
+            orbitd_running,
             stale_pid,
+            termd_running,
+            offer_termd,
             always_on_tasks,
             queued_wakes,
             deferred_wakes,
             selected_idx,
         } => {
-            let popup = centered_rect(68, 13, area);
+            let start_both = !*orbitd_running && *offer_termd && !*termd_running;
+            let termd_only = *orbitd_running && *offer_termd && !*termd_running;
+            let popup_h = if start_both { 14 } else { 13 };
+            let popup = centered_rect(68, popup_h, area);
             frame.render_widget(Clear, popup);
             let modal_bg = theme.modal_surface_style().bg.unwrap_or(theme.surface_bg);
-            let headline = match stale_pid {
-                Some(pid) => format!("{} orbitd is stale (dead PID {pid})", sym.blocked),
-                None => format!("{} orbitd daemon is stopped", sym.blocked),
-            };
             let sep = if state.ascii { " | " } else { " · " };
-            let options = [
-                ("[1] Start orbitd (background)", true),
-                ("[2] Always start automatically", false),
-                ("[3] Don't ask again for this project", false),
-            ];
+            let headline = if termd_only {
+                format!("{} orbitd running{sep}orbit-termd is stopped", sym.blocked)
+            } else if start_both {
+                match stale_pid {
+                    Some(pid) => format!(
+                        "{} orbitd is stale (dead PID {pid}){sep}termd is stopped",
+                        sym.blocked
+                    ),
+                    None => format!("{} orbitd & orbit-termd are stopped", sym.blocked),
+                }
+            } else {
+                match stale_pid {
+                    Some(pid) => format!("{} orbitd is stale (dead PID {pid})", sym.blocked),
+                    None => format!("{} orbitd daemon is stopped", sym.blocked),
+                }
+            };
+            let options: Vec<(&str, bool)> = if start_both {
+                vec![
+                    ("[1] Start orbitd + termd (background)", true),
+                    ("[2] Start orbitd only (background)", false),
+                    ("[3] Always start automatically", false),
+                    ("[4] Don't ask again for this project", false),
+                ]
+            } else if termd_only {
+                vec![
+                    ("[1] Start orbit-termd (background)", true),
+                    ("[2] Always start automatically", false),
+                    ("[3] Don't ask again for this project", false),
+                ]
+            } else {
+                vec![
+                    ("[1] Start orbitd (background)", true),
+                    ("[2] Always start automatically", false),
+                    ("[3] Don't ask again for this project", false),
+                ]
+            };
             let mut lines = vec![
                 Line::styled(
                     format!("  {headline}"),
@@ -830,20 +863,33 @@ pub fn render(state: &AppState, modal: &ModalState, frame: &mut Frame, area: Rec
                 };
                 lines.push(Line::from(vec![
                     Span::styled("  ", Style::default().bg(modal_bg)),
-                    Span::styled(format!(" {marker} {label:<42}"), style),
+                    Span::styled(format!(" {marker} {label:<44}"), style),
                 ]));
             }
             lines.push(Line::default());
+            let footer_note = if termd_only {
+                "  Native termd agent sessions require orbit-termd running."
+            } else if start_both {
+                "  Auto-wake uses orbitd; Agents tab terminals use orbit-termd."
+            } else {
+                "  Auto-wake handoffs require orbitd running."
+            };
             lines.push(Line::styled(
-                "  Auto-wake handoffs require orbitd running.",
+                footer_note,
                 Style::default().fg(theme.muted).bg(modal_bg),
             ));
+            let key_range = if start_both { "1-4" } else { "1-3" };
             lines.push(Line::styled(
-                format!("  Up/Down or 1-3 select{sep}Enter confirm{sep}Esc keep stopped"),
+                format!("  Up/Down or {key_range} select{sep}Enter confirm{sep}Esc keep stopped"),
                 Style::default().fg(theme.accent).bg(modal_bg),
             ));
+            let title = if start_both || termd_only {
+                " orbitd & termd Health Check "
+            } else {
+                " orbitd Health Check "
+            };
             let p = Paragraph::new(lines).block(modal_block(
-                " orbitd Health Check ".to_string(),
+                title.to_string(),
                 Style::default().fg(theme.warning),
                 theme,
                 &sym,

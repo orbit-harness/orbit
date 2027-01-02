@@ -474,8 +474,25 @@ fn diff_clickable_multi_layer_bar_switches_all_six_scopes() {
     // Pressing `m` still quick-toggles Working Tree <-> Branch, and `g` cycles all 6 scopes.
     assert!(state.reduce(key(KeyCode::Char('m'))).is_empty());
     assert_eq!(state.diff.scope, DiffScope::Branch);
+    let base = state
+        .diff
+        .branch_base
+        .clone()
+        .expect("resolved base branch");
+    assert!(base == "main" || base == "master", "unexpected base {base}");
+    assert_eq!(state.diff.branch_head.as_deref(), Some(base.as_str()));
+    assert_eq!(
+        state.diff.branch_range_label().as_deref(),
+        Some(format!("{base}...{base}").as_str())
+    );
+    let branch_screen = render_screen(&state, 140, 36);
+    assert!(
+        branch_screen.contains(&format!("[{base}...{base}]")),
+        "Branch diff header must display <base>...<head>: {branch_screen}"
+    );
     assert!(state.reduce(key(KeyCode::Char('m'))).is_empty());
     assert_eq!(state.diff.scope, DiffScope::Unstaged);
+    assert!(state.diff.branch_range_label().is_none());
     for expected_scope in [
         DiffScope::Staged,
         DiffScope::Head,
@@ -487,4 +504,37 @@ fn diff_clickable_multi_layer_bar_switches_all_six_scopes() {
         assert_eq!(state.diff.scope, expected_scope);
     }
     assert_eq!(state.diff.scope, DiffScope::History);
+
+    // Feature branch displays `<base>...feat/branch-badge` in Diff header; detached HEAD falls back to short SHA.
+    git_ok(&repo, &["checkout", "-b", "feat/branch-badge"]);
+    write_file(&repo, "src/feat.rs", "pub fn feat() -> u32 { 42 }\n");
+    commit_all(&repo, "add feat");
+    state.diff.scope = DiffScope::Branch;
+    state.reload_diff();
+    assert_eq!(
+        state.diff.branch_range_label().as_deref(),
+        Some(format!("{base}...feat/branch-badge").as_str())
+    );
+    let feat_screen = render_screen(&state, 140, 36);
+    assert!(
+        feat_screen.contains(&format!("[{base}...feat/branch-badge]")),
+        "Feature branch diff header must show [{base}...feat/branch-badge]: {feat_screen}"
+    );
+    git_ok(&repo, &["checkout", "--detach", "HEAD"]);
+    state.reload_diff();
+    let detached_head = state
+        .diff
+        .branch_head
+        .clone()
+        .expect("detached head short sha");
+    assert_ne!(detached_head, "feat/branch-badge");
+    assert!(
+        detached_head.len() >= 7 && detached_head.chars().all(|c| c.is_ascii_hexdigit()),
+        "detached HEAD should resolve to short SHA, got {detached_head}"
+    );
+    let detached_screen = render_screen(&state, 140, 36);
+    assert!(
+        detached_screen.contains(&format!("[{base}...{detached_head}]")),
+        "Detached HEAD diff header must show [{base}...<sha>]: {detached_screen}"
+    );
 }

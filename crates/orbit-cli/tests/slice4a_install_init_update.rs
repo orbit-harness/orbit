@@ -86,6 +86,14 @@ fn apply_isolation(cmd: &mut Command, area: &TempArea) {
     cmd.env_remove("ORBIT_TMUX_BIN");
     cmd.env_remove("PI_CODING_AGENT_DIR");
     cmd.env_remove("ORBIT_HOOK_DEBUG_LOG");
+    cmd.env_remove("ORBIT_TERMD_TERM_ID");
+    cmd.env_remove("ORBIT_TERMD_GENERATION");
+    cmd.env_remove("ORBIT_TASK_ID");
+    cmd.env_remove("ORBIT_SEAT_KEY");
+    cmd.env_remove("ORBIT_SESSION_ID");
+    cmd.env_remove("HERDR_PANE_ID");
+    cmd.env_remove("REX_BLOCK");
+    cmd.env_remove("TMUX_PANE");
 }
 
 fn orbit_in(area: &TempArea, cwd: &Path, args: &[&str]) -> Output {

@@ -73,7 +73,7 @@ pub(crate) fn dispatch(cli: &Cli, command: Commands) -> Result<i32, OrbitError> 
                                 || seat.liveness != orbit_core::v5::schema::LivenessState::Live
                             {
                                 warnings.push(format!(
-                                    "seat '{}' ({}, {}) cannot auto-wake; rebind with herdr_pane/rex_block/tmux_pane/acp/pi_rpc or expect Human Attention Cards",
+                                    "seat '{}' ({}, {}) cannot auto-wake; rebind with native_termd/herdr_pane/rex_block/tmux_pane/acp/pi_rpc or expect Human Attention Cards",
                                     seat.role,
                                     seat.transport.as_str(),
                                     seat.liveness.as_str()

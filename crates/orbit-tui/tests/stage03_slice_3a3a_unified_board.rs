@@ -822,14 +822,14 @@ fn startup_daemon_health_check_modal_handles_healthy_stopped_stale_readonly_and_
 
     seed_v5_task(root, "ao_task");
 
-    // 1. Stopped daemon with active `auto-wake` task -> opens 3-option Health Check modal.
+    // 1. Stopped daemon + stopped termd with active `auto-wake` task -> opens 4-option Health Check modal.
     let mut state = new_state(root, "ao_task", false, 140, 34);
     assert!(state.check_startup_daemon_health().is_empty());
     assert!(state.modal.is_some());
     let modal_buf = render_buf(&state, 140, 34);
     let modal_screen = buf_text(&modal_buf);
     assert!(
-        modal_screen.contains("orbitd Health Check"),
+        modal_screen.contains("orbitd & termd Health Check"),
         "{modal_screen}"
     );
     assert!(
@@ -837,15 +837,19 @@ fn startup_daemon_health_check_modal_handles_healthy_stopped_stale_readonly_and_
         "{modal_screen}"
     );
     assert!(
-        modal_screen.contains("[1] Start orbitd (background)"),
+        modal_screen.contains("[1] Start orbitd + termd (background)"),
         "{modal_screen}"
     );
     assert!(
-        modal_screen.contains("[2] Always start automatically"),
+        modal_screen.contains("[2] Start orbitd only (background)"),
         "{modal_screen}"
     );
     assert!(
-        modal_screen.contains("[3] Don't ask again for this project"),
+        modal_screen.contains("[3] Always start automatically"),
+        "{modal_screen}"
+    );
+    assert!(
+        modal_screen.contains("[4] Don't ask again for this project"),
         "{modal_screen}"
     );
     // Backdrop outside popup must be dimmed for clear foreground/background separation.
@@ -857,9 +861,36 @@ fn startup_daemon_health_check_modal_handles_healthy_stopped_stale_readonly_and_
     );
     // Rounded border frames modal cleanly over dimmed backdrop.
     assert!(modal_screen.contains('╭'), "{modal_screen}");
-    // Pressing Enter on option 1 starts orbitd and closes the modal.
+    // Pressing Enter on option 1 starts both orbitd + termd and closes the modal.
     let actions = state.reduce(key(KeyCode::Enter));
-    assert_eq!(actions, vec![AppAction::StartDaemon]);
+    assert_eq!(actions, vec![AppAction::StartDaemon, AppAction::StartTermd]);
+    assert!(state.modal.is_none());
+
+    // Choosing option [2] starts orbitd only without termd.
+    assert!(state.check_startup_daemon_health().is_empty());
+    assert!(state.modal.is_some());
+    let orbitd_only_actions = state.reduce(key(KeyCode::Char('2')));
+    assert_eq!(orbitd_only_actions, vec![AppAction::StartDaemon]);
+    assert!(state.modal.is_none());
+
+    // When termd is already running, falls back to clean 3-option orbitd Health Check.
+    assert!(
+        state
+            .check_startup_daemon_health_with_termd(true)
+            .is_empty()
+    );
+    assert!(state.modal.is_some());
+    let termd_up_screen = buf_text(&render_buf(&state, 140, 34));
+    assert!(
+        termd_up_screen.contains("orbitd Health Check"),
+        "{termd_up_screen}"
+    );
+    assert!(
+        termd_up_screen.contains("[1] Start orbitd (background)"),
+        "{termd_up_screen}"
+    );
+    let termd_up_actions = state.reduce(key(KeyCode::Enter));
+    assert_eq!(termd_up_actions, vec![AppAction::StartDaemon]);
     assert!(state.modal.is_none());
 
     // Pressing Esc dismisses cleanly without starting or persisting preference.
@@ -875,7 +906,7 @@ fn startup_daemon_health_check_modal_handles_healthy_stopped_stale_readonly_and_
     assert!(ro_state.check_startup_daemon_health().is_empty());
     assert!(ro_state.modal.is_none());
 
-    // 3. Running daemon -> healthy, never opens modal.
+    // 3. Running daemon (without bound native_termd seats) -> healthy, never opens modal even if termd is off.
     fs::create_dir_all(root.join(".orbit/daemon")).unwrap();
     fs::write(
         root.join(".orbit/daemon/pid.json"),
@@ -885,6 +916,62 @@ fn startup_daemon_health_check_modal_handles_healthy_stopped_stale_readonly_and_
     let mut healthy = new_state(root, "ao_task", false, 140, 34);
     assert!(healthy.check_startup_daemon_health().is_empty());
     assert!(healthy.modal.is_none());
+
+    // 3b. Running daemon WITH a bound native_termd seat and stopped termd -> offers 3-option Start orbit-termd modal.
+    orbit_core::v5::sessions::bind_role(
+        root,
+        orbit_core::v5::sessions::BindRoleRequest {
+            task_id: "ao_task".to_string(),
+            role: "executor".to_string(),
+            session_id: "executor/termd-1".to_string(),
+            transport: orbit_core::v5::sessions::TransportKind::NativeTermd,
+            harness: Some("pi".to_string()),
+            pid: Some(std::process::id()),
+            cwd: Some(root.display().to_string()),
+            handle: Some("termd://term_test_1".to_string()),
+            host: None,
+            acp_session_id: None,
+            model: None,
+            thinking: None,
+            replace: true,
+            liveness_override: None,
+        },
+        5.0,
+    )
+    .unwrap();
+    let mut termd_needed = new_state(root, "ao_task", false, 140, 34);
+    assert!(
+        termd_needed
+            .check_startup_daemon_health_with_termd(false)
+            .is_empty()
+    );
+    assert!(termd_needed.modal.is_some());
+    let termd_only_screen = buf_text(&render_buf(&termd_needed, 140, 34));
+    assert!(
+        termd_only_screen.contains("[1] Start orbit-termd (background)"),
+        "{termd_only_screen}"
+    );
+    let termd_start_actions = termd_needed.reduce(key(KeyCode::Enter));
+    assert_eq!(termd_start_actions, vec![AppAction::StartTermd]);
+    assert!(termd_needed.modal.is_none());
+    // When termd IS running, no modal opens.
+    assert!(
+        termd_needed
+            .check_startup_daemon_health_with_termd(true)
+            .is_empty()
+    );
+    assert!(termd_needed.modal.is_none());
+    orbit_core::v5::sessions::unbind_role(
+        root,
+        orbit_core::v5::sessions::UnbindRoleRequest {
+            task_id: "ao_task".to_string(),
+            role: "executor".to_string(),
+            session_id: Some("executor/termd-1".to_string()),
+            force: true,
+        },
+        5.0,
+    )
+    .unwrap();
 
     // 4. Pure `manual` repo with cleanly stopped daemon -> never nags.
     fs::remove_file(root.join(".orbit/daemon/pid.json")).unwrap();
@@ -937,25 +1024,28 @@ fn startup_daemon_health_check_modal_handles_healthy_stopped_stale_readonly_and_
         "{stale_screen}"
     );
 
-    // 6. Choosing option [2] ("Always start automatically") saves global consent and auto-starts on next launch.
-    let auto_actions = stale_state.reduce(key(KeyCode::Char('2')));
-    assert_eq!(auto_actions, vec![AppAction::StartDaemon]);
+    // 6. Choosing option [3] ("Always start automatically") saves global consent and auto-starts on next launch.
+    let auto_actions = stale_state.reduce(key(KeyCode::Char('3')));
+    assert_eq!(
+        auto_actions,
+        vec![AppAction::StartDaemon, AppAction::StartTermd]
+    );
     assert!(stale_state.modal.is_none());
     let mut auto_next = new_state(root, "ao_task", false, 140, 34);
     assert_eq!(
         auto_next.check_startup_daemon_health(),
-        vec![AppAction::StartDaemon]
+        vec![AppAction::StartDaemon, AppAction::StartTermd]
     );
     assert!(auto_next.modal.is_none());
 
-    // 7. Resetting global auto-start and choosing option [3] ("Don't ask again for this project")
+    // 7. Resetting global auto-start and choosing option [4] ("Don't ask again for this project")
     //    writes per-repo `daemon_prompt: "never"` so future launches stay quiet.
     orbit_core::install::save_global_daemon_auto_start(false).unwrap();
     let mut never_state = new_state(root, "ao_task", false, 140, 34);
     assert!(never_state.check_startup_daemon_health().is_empty());
     assert!(never_state.modal.is_some());
-    let opt3_actions = never_state.reduce(key(KeyCode::Char('3')));
-    assert!(opt3_actions.is_empty());
+    let opt4_actions = never_state.reduce(key(KeyCode::Char('4')));
+    assert!(opt4_actions.is_empty());
     let mut after_never = new_state(root, "ao_task", false, 140, 34);
     assert!(after_never.check_startup_daemon_health().is_empty());
     assert!(after_never.modal.is_none());

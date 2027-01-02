@@ -432,7 +432,7 @@ where
     Ok((reader.into_inner(), decoder, hello))
 }
 
-async fn probe_termd(endpoint: &TermdEndpoint) -> bool {
+pub async fn probe_termd(endpoint: &TermdEndpoint) -> bool {
     let fut = async {
         let stream = connect_platform(endpoint).await.ok()?;
         let (mut stream, mut decoder, _hello) =
