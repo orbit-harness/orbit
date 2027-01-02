@@ -688,7 +688,7 @@ impl AppState {
                 self.open_create_task_modal();
                 Vec::new()
             }
-            KeyCode::Char('M') => self.trigger_toggle_mode(),
+            KeyCode::Char('M') if self.active_mode == ViewMode::Board => self.trigger_toggle_mode(),
             KeyCode::Char('W') => {
                 self.open_confirm_wake_modal();
                 Vec::new()

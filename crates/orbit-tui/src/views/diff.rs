@@ -1,7 +1,15 @@
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+const GIT_CMD_TIMEOUT: Duration = Duration::from_secs(4);
+const GIT_MAX_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
+const GIT_META_MAX_BYTES: usize = 2 * 1024 * 1024;
+const MAX_WORD_DIFF_COMBINED_BYTES: usize = 1024;
+const MAX_HIGHLIGHT_LINE_BYTES: usize = 1024;
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -349,7 +357,7 @@ impl DiffState {
                 .position(|e| e.commit.as_deref() == Some(selected_sha.as_str()))
                 .unwrap_or(0);
             let context = self.context_arg();
-            let raw = git_output(
+            let (raw, show_truncated) = git_output_bounded(
                 workspace,
                 &[
                     "show",
@@ -360,8 +368,20 @@ impl DiffState {
                     &context,
                     &selected_sha,
                 ],
+                GIT_CMD_TIMEOUT,
+                GIT_MAX_OUTPUT_BYTES,
             )?;
-            let (rows, _) = parse_unified_diff(&raw);
+            let (mut rows, _) = parse_unified_diff(&raw);
+            if show_truncated {
+                rows.push(DiffRow {
+                    kind: DiffRowKind::HunkHeader,
+                    file_path: String::new(),
+                    old_line: None,
+                    new_line: None,
+                    old_text: "@@ Commit diff truncated at 8 MiB to keep TUI responsive — run git show for full patch @@".to_string(),
+                    new_text: "@@ Commit diff truncated at 8 MiB to keep TUI responsive — run git show for full patch @@".to_string(),
+                });
+            }
             self.changed_files = stats_from_rows(&rows);
             self.all_rows = rows;
             self.selected_file = None;
@@ -389,8 +409,23 @@ impl DiffState {
             self.context_arg(),
         ];
         diff_args.extend(rev_args.clone());
-        let raw = git_output_strings(workspace, &diff_args)?;
+        let (raw, diff_truncated) = git_output_strings_bounded(
+            workspace,
+            &diff_args,
+            GIT_CMD_TIMEOUT,
+            GIT_MAX_OUTPUT_BYTES,
+        )?;
         let (mut rows, _) = parse_unified_diff(&raw);
+        if diff_truncated {
+            rows.push(DiffRow {
+                kind: DiffRowKind::HunkHeader,
+                file_path: String::new(),
+                old_line: None,
+                new_line: None,
+                old_text: "@@ Diff output truncated at 8 MiB to keep TUI responsive — select a file or run git diff @@".to_string(),
+                new_text: "@@ Diff output truncated at 8 MiB to keep TUI responsive — select a file or run git diff @@".to_string(),
+            });
+        }
 
         // Gather per-file stats + status glyphs.
         let mut status_map: BTreeMap<String, char> = BTreeMap::new();
@@ -667,17 +702,97 @@ impl DiffState {
     }
 }
 
-fn git_output(workspace: &Path, args: &[&str]) -> Result<String, String> {
-    let output = Command::new("git")
+fn read_bounded<R: Read>(mut reader: R, max_bytes: usize) -> (Vec<u8>, bool) {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 8192];
+    let mut truncated = false;
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                if buf.len() < max_bytes {
+                    let take = (max_bytes - buf.len()).min(n);
+                    buf.extend_from_slice(&chunk[..take]);
+                    if take < n {
+                        truncated = true;
+                        break;
+                    }
+                } else {
+                    truncated = true;
+                    break;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    (buf, truncated)
+}
+
+fn git_output_bounded(
+    workspace: &Path,
+    args: &[&str],
+    timeout: Duration,
+    max_bytes: usize,
+) -> Result<(String, bool), String> {
+    let mut child = Command::new("git")
         .arg("-C")
         .arg(workspace)
         .args(args)
-        .output()
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(|e| format!("failed to invoke git: {e}"))?;
-    if output.status.success() {
-        Ok(String::from_utf8_lossy(&output.stdout).to_string())
+
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let stdout_handle = std::thread::spawn(move || match stdout_pipe {
+        Some(r) => read_bounded(r, max_bytes),
+        None => (Vec::new(), false),
+    });
+    let stderr_handle = std::thread::spawn(move || match stderr_pipe {
+        Some(r) => read_bounded(r, 64 * 1024).0,
+        None => Vec::new(),
+    });
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break Ok(st),
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break Err(format!(
+                        "git {} timed out after {}s",
+                        args.first().copied().unwrap_or("command"),
+                        timeout.as_secs()
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break Err(format!("failed waiting on git: {e}"));
+            }
+        }
+    };
+
+    let (stdout_bytes, truncated) = stdout_handle.join().unwrap_or_else(|_| (Vec::new(), false));
+    let stderr_bytes = stderr_handle.join().unwrap_or_default();
+
+    let st = status?;
+    if st.success() || truncated {
+        let mut text = String::from_utf8_lossy(&stdout_bytes).to_string();
+        if truncated && let Some(last_nl) = text.rfind('\n') {
+            text.truncate(last_nl);
+        }
+        Ok((text, truncated))
     } else {
-        let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let err = String::from_utf8_lossy(&stderr_bytes).trim().to_string();
         Err(if err.is_empty() {
             format!("git {} failed", args.join(" "))
         } else {
@@ -686,18 +801,27 @@ fn git_output(workspace: &Path, args: &[&str]) -> Result<String, String> {
     }
 }
 
+fn git_output(workspace: &Path, args: &[&str]) -> Result<String, String> {
+    git_output_bounded(workspace, args, GIT_CMD_TIMEOUT, GIT_META_MAX_BYTES).map(|(s, _)| s)
+}
+
 fn git_output_strings(workspace: &Path, args: &[String]) -> Result<String, String> {
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     git_output(workspace, &refs)
 }
 
+fn git_output_strings_bounded(
+    workspace: &Path,
+    args: &[String],
+    timeout: Duration,
+    max_bytes: usize,
+) -> Result<(String, bool), String> {
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    git_output_bounded(workspace, &refs, timeout, max_bytes)
+}
+
 fn git_ok(workspace: &Path, args: &[&str]) -> bool {
-    Command::new("git")
-        .arg("-C")
-        .arg(workspace)
-        .args(args)
-        .output()
-        .is_ok_and(|o| o.status.success())
+    git_output_bounded(workspace, args, GIT_CMD_TIMEOUT, 64 * 1024).is_ok()
 }
 
 fn resolve_branch_base(workspace: &Path) -> Result<&'static str, String> {
@@ -970,6 +1094,17 @@ fn word_diff_spans(
     theme: &Theme,
     line_bg: Color,
 ) -> Vec<Span<'static>> {
+    if old.len().saturating_add(new.len()) > MAX_WORD_DIFF_COMBINED_BYTES {
+        let (text, fg) = if for_new {
+            (new, theme.diff_add_fg)
+        } else {
+            (old, theme.diff_del_fg)
+        };
+        return vec![Span::styled(
+            text.to_string(),
+            Style::default().fg(fg).bg(line_bg),
+        )];
+    }
     let diff = TextDiff::from_words(old, new);
     let mut spans = Vec::new();
     for change in diff.iter_all_changes() {
@@ -1013,6 +1148,12 @@ fn word_diff_spans(
 fn highlighted_line_spans(path_hint: &str, text: &str, fallback_fg: Color) -> Vec<Span<'static>> {
     if text.is_empty() {
         return Vec::new();
+    }
+    if text.len() > MAX_HIGHLIGHT_LINE_BYTES {
+        return vec![Span::styled(
+            text.to_string(),
+            Style::default().fg(fallback_fg),
+        )];
     }
     let lines = highlight::highlight_lines_if_ready(path_hint, text);
     if let Some(line) = lines.first()
@@ -1827,5 +1968,32 @@ mod tests {
         assert_eq!(DiffScope::Unpushed.next(), DiffScope::Branch);
         assert_eq!(DiffScope::Branch.next(), DiffScope::History);
         assert_eq!(DiffScope::History.next(), DiffScope::Unstaged);
+    }
+
+    #[test]
+    fn long_lines_bypass_word_diff_and_syntect_guards() {
+        let theme = Theme::default();
+        let long_old = "a ".repeat(MAX_WORD_DIFF_COMBINED_BYTES);
+        let long_new = "b ".repeat(MAX_WORD_DIFF_COMBINED_BYTES);
+        let del_spans =
+            word_diff_spans(&long_old, &long_new, false, &theme, theme.diff_del_line_bg);
+        assert_eq!(del_spans.len(), 1);
+        assert_eq!(del_spans[0].content.as_ref(), long_old);
+        let add_spans = word_diff_spans(&long_old, &long_new, true, &theme, theme.diff_add_line_bg);
+        assert_eq!(add_spans.len(), 1);
+        assert_eq!(add_spans[0].content.as_ref(), long_new);
+
+        let long_code = "let x = 1; ".repeat(MAX_HIGHLIGHT_LINE_BYTES);
+        let hl_spans = highlighted_line_spans("main.rs", &long_code, theme.fg);
+        assert_eq!(hl_spans.len(), 1);
+        assert_eq!(hl_spans[0].content.as_ref(), long_code);
+    }
+
+    #[test]
+    fn read_bounded_truncates_cleanly_at_limit() {
+        let payload = b"line1\nline2\nline3\n";
+        let (buf, truncated) = read_bounded(&payload[..], 10);
+        assert!(truncated);
+        assert_eq!(buf, b"line1\nline");
     }
 }

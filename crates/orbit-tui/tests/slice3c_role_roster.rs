@@ -449,6 +449,24 @@ fn scenario_02_mode_key_refused_untrusted_and_toggles_when_trusted() {
     assert!(trusted_screen.contains("auto-wake 0/50"));
     assert!(!trusted_screen.contains("untrusted"));
 
+    // Guard: pressing 'M' in Agents/Files/Diff NAV mode must NOT silently toggle execution mode
+    // (prevents accidental flips when typing uppercase text like 'LGTM' before entering TERMINAL).
+    for mode in [
+        orbit_tui::app::ViewMode::Live,
+        orbit_tui::app::ViewMode::Files,
+        orbit_tui::app::ViewMode::Diff,
+    ] {
+        state.active_mode = mode;
+        let blocked = press(&mut state, KeyCode::Char('M'));
+        assert!(
+            !blocked
+                .iter()
+                .any(|a| matches!(a, AppAction::RunToggleMode(_))),
+            "M must not toggle execution mode in {mode:?}"
+        );
+    }
+    state.active_mode = orbit_tui::app::ViewMode::Board;
+
     // Toggle back to manual.
     let actions = press(&mut state, KeyCode::Char('M'));
     let back_req = take_toggle(actions);
