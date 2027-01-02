@@ -4,6 +4,7 @@ import { spawn } from "node:child_process";
 
 const ORBIT_BIN = __ORBIT_BIN_JSON__;
 const REPORT_TIMEOUT_MS = 1500;
+const CONTEXT_TIMEOUT_MS = 3000;
 const HEARTBEAT_INTERVAL_MS = 12_000;
 let rootActive = false;
 let lastHeartbeatAt = 0;
@@ -64,7 +65,7 @@ function queryBoundSeatContext(cwd, sessionID) {
           // ignore
         }
         finish(undefined);
-      }, REPORT_TIMEOUT_MS);
+      }, CONTEXT_TIMEOUT_MS);
       if (typeof timer.unref === "function") timer.unref();
       child.stdout?.setEncoding("utf8");
       child.stdout?.on("data", (chunk) => {

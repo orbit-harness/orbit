@@ -511,7 +511,6 @@ fn verify_bound_seat_for_context(
     active_tasks: &HashSet<String>,
     seat: &SessionRecord,
     rank: u8,
-    revived_on_session_start: bool,
     explicit_generation: Option<u64>,
     env_get: &dyn Fn(&str) -> Option<String>,
 ) -> Option<VerifiedBoundSeat> {
@@ -535,9 +534,7 @@ fn verify_bound_seat_for_context(
     if SeatKey::parse(&seat_key).is_err() || !is_valid_session(&seat.session_id) {
         return None;
     }
-    let live_or_revived = seat.liveness == LivenessState::Live
-        || (seat.transport != TransportKind::NativeTermd && revived_on_session_start);
-    if !live_or_revived {
+    if seat.liveness != LivenessState::Live {
         return None;
     }
     if let Some(expected_gen) = seat.termd_generation
@@ -697,15 +694,34 @@ fn report_with_env(
         false
     };
     let verified_context = if session_start {
-        verify_bound_seat_for_context(
-            &root,
-            &active_tasks,
-            &seat,
-            rank,
-            runtime_updated,
-            args.generation,
-            env_get,
-        )
+        let confirmed_live_seat: Option<SessionRecord> = if seat.liveness == LivenessState::Live {
+            Some((*seat).clone())
+        } else if runtime_updated && seat.transport != TransportKind::NativeTermd {
+            // Confirm `refresh_seat_runtime` actually revived this exact seat to Live rather
+            // than only mutating metadata (e.g. `cwd` or `harness`) on an still-exited seat.
+            list_sessions(&root, Some(&seat.task_id))
+                .ok()
+                .and_then(|rows| {
+                    rows.into_iter().find(|s| {
+                        s.task_id == seat.task_id
+                            && s.seat_key() == seat.seat_key()
+                            && s.session_id == seat.session_id
+                            && s.liveness == LivenessState::Live
+                    })
+                })
+        } else {
+            None
+        };
+        confirmed_live_seat.as_ref().and_then(|live_seat| {
+            verify_bound_seat_for_context(
+                &root,
+                &active_tasks,
+                live_seat,
+                rank,
+                args.generation,
+                env_get,
+            )
+        })
     } else {
         None
     };
@@ -839,7 +855,6 @@ fn resolve_verified_context(
         &lookup.active_tasks,
         &seat,
         rank,
-        false,
         args.generation,
         env_get,
     ))
@@ -1749,16 +1764,8 @@ mod tests {
         bad_seat.session_id = "arbitrary bad text".to_string();
         let active_a = load_active_tasks(&root_a).unwrap();
         assert!(
-            verify_bound_seat_for_context(
-                &root_a,
-                &active_a,
-                &bad_seat,
-                4,
-                false,
-                Some(7),
-                &|_| { None }
-            )
-            .is_none(),
+            verify_bound_seat_for_context(&root_a, &active_a, &bad_seat, 4, Some(7), &|_| None)
+                .is_none(),
             "non-is_valid_session seat.session_id must be rejected"
         );
 

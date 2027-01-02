@@ -6,6 +6,7 @@ const ORBIT_BIN = __ORBIT_BIN_JSON__;
 const HEARTBEAT_INTERVAL_MS = 12_000;
 const HEARTBEAT_TIMER_MS = 180_000;
 const REPORT_TIMEOUT_MS = 1500;
+const CONTEXT_TIMEOUT_MS = 3000;
 const IDLE_DEBOUNCE_MS = 250;
 const RETRY_GRACE_MS = 2500;
 const RETRYABLE_ERROR_RE =
@@ -67,7 +68,7 @@ function queryBoundSeatContext(cwd: string, sessionId?: string): Promise<string 
           // ignore
         }
         finish(undefined);
-      }, REPORT_TIMEOUT_MS);
+      }, CONTEXT_TIMEOUT_MS);
       timer.unref?.();
       child.stdout?.setEncoding("utf8");
       child.stdout?.on("data", (chunk: string) => {

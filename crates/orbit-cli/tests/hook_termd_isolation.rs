@@ -12,7 +12,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use orbit_core::storage::{CreateTaskRequest, JsonlDirStorage, OpenMode, Storage};
 use orbit_core::v5::schema::{LivenessState, TaskMode};
 use orbit_core::v5::seat_status::{SeatRuntimeState, SeatStatusSource, read_seat_status};
-use orbit_core::v5::sessions::{BindRoleRequest, TransportKind, bind_role_with_generation};
+use orbit_core::v5::sessions::{
+    BindRoleRequest, TransportKind, bind_role_with_generation, list_sessions,
+};
 use serde_json::Value;
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
@@ -1217,4 +1219,84 @@ if (mode === "pi") {
     ];
     run_node("pi", &pi_path, root_a, "", &pi_bad_gen);
     run_node("opencode", &oc_path, root_a, "", &oc_bad_gen);
+}
+
+#[test]
+fn exited_seat_metadata_update_does_not_inject_until_revived_live() {
+    let area = TempArea::new("exited-revive");
+    let root = area.root();
+    create_task(root, "revive_demo");
+    let sub = root.join("sub");
+    fs::create_dir_all(&sub).unwrap();
+    let sub_str = sub.display().to_string();
+
+    // Bind a non-termd Rex seat with a dead PID so its evaluated liveness is Exited.
+    bind_role_with_generation(
+        root,
+        BindRoleRequest {
+            task_id: "revive_demo".to_string(),
+            role: "planner".to_string(),
+            session_id: "planner/test".to_string(),
+            harness: Some("codex".to_string()),
+            transport: TransportKind::RexBlock,
+            handle: Some("rex://block:revive123".to_string()),
+            acp_session_id: None,
+            cwd: Some(root.display().to_string()),
+            model: None,
+            thinking: None,
+            host: None,
+            pid: Some(999_999),
+            replace: false,
+            liveness_override: Some(LivenessState::Exited),
+        },
+        None,
+        2.0,
+    )
+    .unwrap();
+    assert_eq!(
+        list_sessions(root, Some("revive_demo")).unwrap()[0].liveness,
+        LivenessState::Exited
+    );
+
+    // 1. Metadata-only SessionStart (cwd changed to root/sub, NO live pid):
+    //    refresh_seat_runtime returns true for cwd, but the seat remains Exited -> MUST NOT inject.
+    let no_pid = run_hook_raw(
+        &area.config_dir,
+        &area.base.join("trust.json"),
+        &sub,
+        "report",
+        &["--harness", "codex", "--cwd", &sub_str],
+        &[("REX_BLOCK", "block:revive123")],
+        Some(r#"{"hook_event_name":"SessionStart"}"#),
+    );
+    assert_ok(&no_pid);
+    assert_eq!(
+        list_sessions(root, Some("revive_demo")).unwrap()[0].liveness,
+        LivenessState::Exited,
+        "cwd-only update without live PID must keep seat Exited"
+    );
+
+    // 2. Control: SessionStart WITH a live PID actually revives the seat to Live -> MUST inject.
+    let live_pid = std::process::id().to_string();
+    let revived = run_hook_raw(
+        &area.config_dir,
+        &area.base.join("trust.json"),
+        &sub,
+        "report",
+        &["--harness", "codex", "--cwd", &sub_str, "--pid", &live_pid],
+        &[("REX_BLOCK", "block:revive123")],
+        Some(r#"{"hook_event_name":"SessionStart"}"#),
+    );
+    assert_eq!(revived.status.code(), Some(0));
+    assert_eq!(
+        list_sessions(root, Some("revive_demo")).unwrap()[0].liveness,
+        LivenessState::Live,
+        "live PID SessionStart must revive non-termd seat to Live"
+    );
+    let val: Value = serde_json::from_slice(&revived.stdout).expect("codex JSON stdout");
+    assert_eq!(val["hookSpecificOutput"]["hookEventName"], "SessionStart");
+    let ctx = val["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .expect("additionalContext");
+    assert!(ctx.contains("task=revive_demo role=planner session=planner/test"));
 }
