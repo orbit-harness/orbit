@@ -137,14 +137,33 @@ pub fn parse_board_timestamp_epoch_ms(raw: &str) -> Option<i64> {
     Some(local_dt.with_timezone(&Utc).timestamp_millis())
 }
 
-/// Parse Pi's filename ISO timestamp prefix (`YYYY-MM-DDTHH-MM-SS-mmmZ`) into UTC epoch ms.
+/// Parse Pi's strict filename ISO timestamp prefix (`YYYY-MM-DDTHH-MM-SS-mmmZ` or
+/// `YYYY-MM-DDTHH-MM-SSZ`) into UTC epoch ms.
 fn parse_pi_filename_timestamp_ms(prefix: &str) -> Option<i64> {
     let (date_part, time_raw) = prefix.split_once('T')?;
+    if !is_strict_iso_date(date_part) {
+        return None;
+    }
     let time_no_z = time_raw.strip_suffix('Z')?;
     let parts: Vec<&str> = time_no_z.split('-').collect();
     let iso = match parts.as_slice() {
-        [hh, mm, ss, ms] => format!("{date_part}T{hh}:{mm}:{ss}.{ms}Z"),
-        [hh, mm, ss] => format!("{date_part}T{hh}:{mm}:{ss}Z"),
+        [hh, mm, ss, ms]
+            if hh.len() == 2
+                && mm.len() == 2
+                && ss.len() == 2
+                && ms.len() == 3
+                && parts.iter().all(|p| p.bytes().all(|b| b.is_ascii_digit())) =>
+        {
+            format!("{date_part}T{hh}:{mm}:{ss}.{ms}Z")
+        }
+        [hh, mm, ss]
+            if hh.len() == 2
+                && mm.len() == 2
+                && ss.len() == 2
+                && parts.iter().all(|p| p.bytes().all(|b| b.is_ascii_digit())) =>
+        {
+            format!("{date_part}T{hh}:{mm}:{ss}Z")
+        }
         _ => return None,
     };
     DateTime::parse_from_rfc3339(&iso)
@@ -152,10 +171,16 @@ fn parse_pi_filename_timestamp_ms(prefix: &str) -> Option<i64> {
         .map(|dt| dt.timestamp_millis())
 }
 
+fn is_strict_iso_date(raw: &str) -> bool {
+    raw.len() == 10
+        && NaiveDate::parse_from_str(raw, "%Y-%m-%d")
+            .is_ok_and(|d| d.format("%Y-%m-%d").to_string() == raw)
+}
+
 /// Extract `(filename_timestamp_ms, fallback_session_id)` from a Pi `.jsonl` file name.
-/// Only strips a `<prefix>_` when `prefix` is a recognizable Pi ISO timestamp or legacy
-/// `YYYY-MM-DD` date prefix so bare session IDs containing underscores (e.g. `team_alpha.jsonl`)
-/// keep their full stem intact.
+/// Only strips a `<prefix>_` when `prefix` is a recognizable strict Pi ISO timestamp or legacy
+/// `YYYY-MM-DD` date prefix so bare session IDs containing underscores (e.g. `team_alpha.jsonl`,
+/// `1-2-3_team_alpha.jsonl`) keep their full stem intact.
 fn parse_pi_filename(name: &str) -> Option<(Option<i64>, String)> {
     let stem = name.strip_suffix(".jsonl")?;
     if stem.is_empty() {
@@ -167,7 +192,7 @@ fn parse_pi_filename(name: &str) -> Option<(Option<i64>, String)> {
         if let Some(ts_ms) = parse_pi_filename_timestamp_ms(prefix) {
             return Some((Some(ts_ms), sid.to_string()));
         }
-        if NaiveDate::parse_from_str(prefix, "%Y-%m-%d").is_ok() {
+        if is_strict_iso_date(prefix) {
             return Some((None, sid.to_string()));
         }
     }
@@ -301,6 +326,15 @@ mod tests {
         let meta4 = read_pi_session_meta(&legacy_date).expect("meta4");
         assert_eq!(meta4.session_id, "pi-bugfix");
         assert_eq!(meta4.created_at_epoch_ms, None);
+
+        // Variable-width numeric prefixes MUST NOT be stripped as YYYY-MM-DD dates.
+        for bare in ["1-2-3_team_alpha", "2026-1-2_team_alpha"] {
+            let p = dir.join(format!("{bare}.jsonl"));
+            fs::write(&p, "{\"type\":\"message\"}\n").unwrap();
+            let m = read_pi_session_meta(&p).expect("numeric bare meta");
+            assert_eq!(m.session_id, bare);
+            assert_eq!(m.created_at_epoch_ms, None);
+        }
 
         let _ = fs::remove_dir_all(&dir);
     }
