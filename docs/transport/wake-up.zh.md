@@ -15,8 +15,8 @@ Orbit 在 `orbit transport doctor`、`orbit install` 与 `orbit watch` 中严格
 
 | 席位模型 | 传输后端 | 同会话实时观看（`orbit watch`） | 唤醒投递方式 |
 | --- | --- | --- | --- |
-| **交互式终端席位** | `rex_block`、`herdr_pane`、`tmux_pane`、`native_termd` *（规划中）* | **支持** — 跳转聚焦或附着到同一个实时终端窗格/块 | 通过就绪门禁后，向 Agent 的实时终端输入框注入单行唤醒指令 |
-| **无头 ACP / RPC 席位** | `acp`、`pi_rpc` | **不支持**（`WatchTarget::NotSupported`）— 在 `orbit tui` 的 `Live` 标签页实时观察 | 通过 stdio JSON-RPC 调用 `session/resume`（或 `session/load`）+ `session/prompt`，无终端输入框 |
+| **交互式终端席位** | `native_termd` *（内置推荐）*、`herdr_pane`、`rex_block`、`tmux_pane` | **支持** — 直接内嵌在 `orbit tui`「智能体」标签页（`native_termd`），或跳转/附着到外部终端窗格 | 通过就绪门禁后，向 Agent 的实时终端输入框注入单行唤醒指令 |
+| **无头 ACP / RPC 席位** | `acp`、`pi_rpc` | **不支持**（`WatchTarget::NotSupported`）— 在 `orbit tui` 的 `2 智能体` 标签页实时观察 | 通过 stdio JSON-RPC 调用 `session/resume`（或 `session/load`）+ `session/prompt`，无终端输入框 |
 | **托管 / 兜底席位** | `orbit_pty`、`cold_resume`、`external_card` | **不支持** | 进程内 PTY、有界冷恢复或人工决策卡兜底 |
 
 默认传输选择与回退顺序（`fallback_order`）：
@@ -36,7 +36,7 @@ orbit handoff / orbit wake
   │
   ▼  1. 策略校验与入队（.orbit/inbox/<role>.jsonl）
   │     • task.execution_mode == always_on
-  │     • hop_count < max_hops（默认 10）且 !confirm_wake
+  │     • hop_count < max_hops（默认 50）且 !confirm_wake
   │     • 目标席位已绑定且存活（否则生成 Decision Card）
   │     • 记录 target_seat（席位/会话 ID）、origin_event_id 与 force 标志
   │
@@ -105,7 +105,7 @@ orbit handoff / orbit wake
 
 ## 3. 各终端 / 传输后端唤醒条件对比矩阵
 
-| 场景 / 判定信号 | `rex_block`（Rex `1.0.1`, API `>= 31`） | `herdr_pane`（Herdr `0.7.4`, proto `>= 16`） | `tmux_pane` | `native_termd` *（规划中，RFC 0004）* | `acp`（无头 JSON-RPC） |
+| 场景 / 判定信号 | `rex_block`（Rex `1.0.1`, API `>= 31`） | `herdr_pane`（Herdr `0.7.4`, proto `>= 16`） | `tmux_pane` | `native_termd` *（内置 `orbit termd`，推荐）* | `acp`（无头 JSON-RPC） |
 | --- | --- | --- | --- | --- | --- |
 | **席位模型** | 交互式终端 | 交互式终端 | 交互式终端 | 交互式终端 | 无头 ACP |
 | **Handle 格式** | `rex://block:<uuid>[@<server>]` | `herdr://[<session>/]<pane_id>` | `%<pane_id>`（如 `%42`） | `termd://<term_id>` | `acp_session_id`（+ 可选 `cmd:...`） |

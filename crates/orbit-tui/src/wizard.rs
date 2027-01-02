@@ -613,10 +613,10 @@ pub fn build_transport_picker(lang: UiLang, default_transport: &str) -> SingleSe
     let norm = default_transport.trim().to_ascii_lowercase();
     let default_idx = match norm.as_str() {
         "auto" => 0,
-        "herdr_pane" | "herdr" => 1,
-        "rex_block" | "rex" => 2,
-        "tmux_pane" | "tmux" => 3,
-        "native_termd" | "native" | "termd" => 4,
+        "native_termd" | "native" | "termd" => 1,
+        "herdr_pane" | "herdr" => 2,
+        "rex_block" | "rex" => 3,
+        "tmux_pane" | "tmux" => 4,
         "acp" => 5,
         "external_card" | "card" => 6,
         _ => 0,
@@ -635,9 +635,18 @@ pub fn build_transport_picker(lang: UiLang, default_transport: &str) -> SingleSe
                     ),
                 },
                 ChoiceItem {
+                    id: "native_termd".into(),
+                    label: "Orbit Native termd (native_termd)".into(),
+                    badge: Some("Native · Recommended for orbit tui".into()),
+                    description: Some(
+                        "Zero-dependency built-in PTY runtime; embeds interactive agents directly in `orbit tui` Agents tab"
+                            .into(),
+                    ),
+                },
+                ChoiceItem {
                     id: "herdr_pane".into(),
                     label: "Herdr (herdr_pane)".into(),
-                    badge: Some("Interactive Terminal seat".into()),
+                    badge: Some("External terminal seat".into()),
                     description: Some(
                         "Live same-session watching in Herdr; native agent_status & scrollback guards"
                             .into(),
@@ -646,7 +655,7 @@ pub fn build_transport_picker(lang: UiLang, default_transport: &str) -> SingleSe
                 ChoiceItem {
                     id: "rex_block".into(),
                     label: "Rex (rex_block)".into(),
-                    badge: Some("Interactive Terminal seat".into()),
+                    badge: Some("External terminal seat".into()),
                     description: Some(
                         "Live same-session watching in Rex app/CLI; native OSC 7501 program_status"
                             .into(),
@@ -655,18 +664,9 @@ pub fn build_transport_picker(lang: UiLang, default_transport: &str) -> SingleSe
                 ChoiceItem {
                     id: "tmux_pane".into(),
                     label: "tmux (tmux_pane)".into(),
-                    badge: Some("Interactive Terminal seat".into()),
+                    badge: Some("External terminal seat".into()),
                     description: Some(
                         "Live same-session attach/switch in tmux; hardened draft_wait & copy-mode guards"
-                            .into(),
-                    ),
-                },
-                ChoiceItem {
-                    id: "native_termd".into(),
-                    label: "Orbit Native termd (native_termd)".into(),
-                    badge: Some("Interactive Terminal seat".into()),
-                    description: Some(
-                        "Native orbit-protocol endpoint for Orbit TUI & future Orbit-App"
                             .into(),
                     ),
                 },
@@ -675,7 +675,7 @@ pub fn build_transport_picker(lang: UiLang, default_transport: &str) -> SingleSe
                     label: "ACP v1 stdio (acp)".into(),
                     badge: Some("Headless ACP seat".into()),
                     description: Some(
-                        "Headless JSON-RPC — cannot attach a terminal window; monitor in `orbit tui` Live"
+                        "Headless JSON-RPC — cannot attach a terminal window; monitor in `orbit tui` Agents"
                             .into(),
                     ),
                 },
@@ -703,9 +703,18 @@ pub fn build_transport_picker(lang: UiLang, default_transport: &str) -> SingleSe
                     ),
                 },
                 ChoiceItem {
+                    id: "native_termd".into(),
+                    label: "Orbit 原生 termd (native_termd)".into(),
+                    badge: Some("原生 · orbit tui 推荐".into()),
+                    description: Some(
+                        "零外部依赖的内置 PTY 运行时；在 `orbit tui` 智能体标签页直接内嵌交互式 Agent 终端"
+                            .into(),
+                    ),
+                },
+                ChoiceItem {
                     id: "herdr_pane".into(),
                     label: "Herdr (herdr_pane)".into(),
-                    badge: Some("交互式终端 seat".into()),
+                    badge: Some("外部终端 seat".into()),
                     description: Some(
                         "支持在 Herdr 同会话实时查看；内置 agent_status 与滚屏保护".into(),
                     ),
@@ -713,7 +722,7 @@ pub fn build_transport_picker(lang: UiLang, default_transport: &str) -> SingleSe
                 ChoiceItem {
                     id: "rex_block".into(),
                     label: "Rex (rex_block)".into(),
-                    badge: Some("交互式终端 seat".into()),
+                    badge: Some("外部终端 seat".into()),
                     description: Some(
                         "支持在 Rex 客户端/CLI 同会话实时查看；原生 OSC 7501 状态识别".into(),
                     ),
@@ -721,17 +730,9 @@ pub fn build_transport_picker(lang: UiLang, default_transport: &str) -> SingleSe
                 ChoiceItem {
                     id: "tmux_pane".into(),
                     label: "tmux (tmux_pane)".into(),
-                    badge: Some("交互式终端 seat".into()),
+                    badge: Some("外部终端 seat".into()),
                     description: Some(
                         "支持在 tmux 同会话 attach/切换查看；支持草稿等待与复制模式保护".into(),
-                    ),
-                },
-                ChoiceItem {
-                    id: "native_termd".into(),
-                    label: "Orbit 原生 termd (native_termd)".into(),
-                    badge: Some("交互式终端 seat".into()),
-                    description: Some(
-                        "面向 Orbit TUI 与未来 Orbit-App 的原生 orbit-protocol 协议端点".into(),
                     ),
                 },
                 ChoiceItem {
@@ -739,7 +740,7 @@ pub fn build_transport_picker(lang: UiLang, default_transport: &str) -> SingleSe
                     label: "ACP v1 stdio (acp)".into(),
                     badge: Some("Headless ACP seat".into()),
                     description: Some(
-                        "无终端窗口（不可直接 attach 终端）；在 `orbit tui` Live 页实时监控"
+                        "无终端窗口（不可直接 attach 终端）；在 `orbit tui` 智能体页实时监控"
                             .into(),
                     ),
                 },
@@ -1621,6 +1622,12 @@ mod tests {
     fn transport_picker_distinguishes_interactive_terminal_vs_headless_acp() {
         let p_en = build_transport_picker(UiLang::En, "rex_block");
         assert_eq!(p_en.selected_id(), Some("rex_block"));
+        assert_eq!(p_en.items[0].id, "auto");
+        assert_eq!(p_en.items[1].id, "native_termd");
+        assert_eq!(
+            p_en.items[1].badge.as_deref(),
+            Some("Native · Recommended for orbit tui")
+        );
         let acp_en = p_en
             .items
             .iter()
@@ -1638,10 +1645,15 @@ mod tests {
             .iter()
             .find(|i| i.id == "rex_block")
             .expect("rex option");
-        assert_eq!(rex_en.badge.as_deref(), Some("Interactive Terminal seat"));
+        assert_eq!(rex_en.badge.as_deref(), Some("External terminal seat"));
 
         let p_zh = build_transport_picker(UiLang::Zh, "auto");
         assert_eq!(p_zh.selected_id(), Some("auto"));
+        assert_eq!(p_zh.items[1].id, "native_termd");
+        assert_eq!(
+            p_zh.items[1].badge.as_deref(),
+            Some("原生 · orbit tui 推荐")
+        );
         let acp_zh = p_zh
             .items
             .iter()

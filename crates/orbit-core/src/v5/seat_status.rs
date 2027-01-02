@@ -29,6 +29,7 @@ pub enum SeatRuntimeState {
 pub enum SeatStatusSource {
     Acp,
     Hook,
+    Termd,
     Probe,
     Daemon,
 }
@@ -36,8 +37,9 @@ pub enum SeatStatusSource {
 impl SeatStatusSource {
     pub fn priority(self) -> u8 {
         match self {
-            Self::Acp => 3,
-            Self::Hook => 2,
+            Self::Acp => 4,
+            Self::Hook => 3,
+            Self::Termd => 2,
             Self::Probe => 1,
             Self::Daemon => 0,
         }

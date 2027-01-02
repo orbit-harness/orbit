@@ -59,9 +59,10 @@ fn normalize<'a>(args: &'a HookReport, data: &'a Value) -> Option<(SeatRuntimeSt
         "PreInvocation" | "UserPromptSubmit" | "PreToolUse" | "PostToolUse" | "agent_start"
         | "working" => (Working, event),
         "Notification" => match field(data, "notification_type").or_else(|| field(data, "type")) {
-            Some("permission_prompt" | "elicitation_dialog") | None => (Blocked, event),
+            Some("permission_prompt" | "elicitation_dialog") => (Blocked, event),
             Some("idle_prompt") => (Idle, event),
-            Some(_) => return None,
+            None if canonical(&args.harness) == "claude-code" => (Blocked, event),
+            Some(_) | None => return None,
         },
         "PermissionRequest" | "Elicitation" | "blocked" => (Blocked, event),
         "idle" => (Idle, event),
@@ -86,7 +87,12 @@ fn push_handle_variants(result: &mut Vec<String>, raw: &str) {
             result.push(val);
         }
     };
-    if let Some(rest) = raw.strip_prefix("rex://") {
+    if let Some(rest) = raw.strip_prefix("termd://") {
+        push(raw.to_owned());
+        if !rest.is_empty() {
+            push(rest.to_owned());
+        }
+    } else if let Some(rest) = raw.strip_prefix("rex://") {
         push(raw.to_owned());
         push(rest.to_owned());
     } else if raw.starts_with("block:") {
@@ -108,6 +114,22 @@ fn handles(explicit: Option<&str>, get: impl Fn(&str) -> Option<String>) -> Vec<
     let mut result = Vec::new();
     if let Some(h) = explicit {
         push_handle_variants(&mut result, h);
+        // When an explicit `termd://` handle is supplied, never mix in outer mux env vars.
+        if h.trim().starts_with("termd://") {
+            return result;
+        }
+    }
+    // `ORBIT_TERMD_TERM_ID` short-circuits inherited outer-mux env vars so launching `termd`
+    // from inside tmux/Herdr/Rex never triggers `SelectOutcome::Ambiguous`.
+    if let Some(t) = get("ORBIT_TERMD_TERM_ID") {
+        let prefixed = if t.starts_with("termd://") {
+            t
+        } else {
+            format!("termd://{t}")
+        };
+        result.clear();
+        push_handle_variants(&mut result, &prefixed);
+        return result;
     }
     if let Some(p) = get("TMUX_PANE") {
         push_handle_variants(&mut result, &p);
@@ -214,6 +236,10 @@ fn select<'a>(
 ) -> SelectOutcome<'a> {
     let cwd = cwd.canonicalize().ok();
     let target_harness = canonical(harness);
+    // When the hook identifies a native `termd://` session, require an exact handle match
+    // (rank 4) only: never fall back to agent/PID/cwd ranking and hijack an outer mux seat
+    // during startup before bind or after unbind.
+    let native_termd_only = handles.iter().any(|h| h.starts_with("termd://"));
     // Keep ties ambiguous until a strictly stronger identifier resolves them.
     // Prefer Live seats over Exited seats at the same rank so a stale Exited seat on
     // another active task sharing the same pane handle cannot shadow a Live seat.
@@ -259,6 +285,8 @@ fn select<'a>(
             && !should_preserve_pane_pid(s.pid, pid, s.host.as_deref());
         let rank: u8 = if s.handle.as_ref().is_some_and(|h| handles.contains(h)) {
             4
+        } else if native_termd_only {
+            continue;
         } else if agent.is_some() && (s.acp_session_id.as_deref() == agent || known_agent == agent)
         {
             3
@@ -400,6 +428,29 @@ fn report(
             return Ok(());
         }
     };
+    // Generation-pinned seats (`seat.termd_generation = Some(expected_gen)`) fail closed
+    // whenever the reported generation is missing, malformed, or mismatched; legacy unpinned
+    // seats (`None`) keep existing behavior.
+    if let Some(expected_gen) = seat.termd_generation {
+        let reported_generation = args.generation.or_else(|| {
+            std::env::var("ORBIT_TERMD_GENERATION")
+                .ok()
+                .and_then(|v| v.trim().parse::<u64>().ok())
+        });
+        if reported_generation != Some(expected_gen) {
+            log_drop(
+                Some(&root),
+                "generation_mismatch",
+                &args.harness,
+                event,
+                handles,
+                agent,
+                pid,
+                &cwd,
+            );
+            return Ok(());
+        }
+    }
     let canonical_harness = canonical(&args.harness);
     let cwd_str = cwd.to_str().filter(|s| !s.trim().is_empty());
     let effective_pid = if should_preserve_pane_pid(seat.pid, pid, seat.host.as_deref()) {
@@ -519,6 +570,7 @@ mod tests {
             agent_session_id: None,
             cwd: None,
             handle: None,
+            generation: None,
             no_stdin: false,
         }
     }

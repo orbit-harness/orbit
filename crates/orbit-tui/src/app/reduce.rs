@@ -16,7 +16,7 @@ impl AppState {
                 }
                 let ui = compute_layout(self, Rect::new(0, 0, cols, rows));
                 if let Some(code_area) = ui.files_code_area {
-                    let inner = pane_inner_rect(code_area, ui.bordered);
+                    let inner = main_body_rect(code_area, ui.bordered);
                     let search_h = if self.search.open
                         && self.search.pane == Some(SearchPane::Files)
                         && inner.height > 1
@@ -32,16 +32,72 @@ impl AppState {
                     );
                 }
                 self.dirty = true;
+                if !self.readonly
+                    && !self.inline
+                    && let Some(term_id) = self.selected_native_term_id()
+                    && self.is_native_term_ready(&term_id)
+                    && let Some((w, h)) = self.native_terminal_viewport_dims()
+                    && self
+                        .term_mirrors
+                        .get(&term_id)
+                        .and_then(|m| m.last_sent_resize)
+                        != Some((w, h))
+                {
+                    if let Some(m) = self.term_mirrors.get_mut(&term_id) {
+                        m.last_sent_resize = Some((w, h));
+                    }
+                    return vec![AppAction::TermdResize {
+                        term_id,
+                        cols: w,
+                        rows: h,
+                    }];
+                }
                 Vec::new()
             }
             AppEvent::FocusLost => {
                 self.focused = false;
+                if let Some(term_id) = self.attached_term_id.clone() {
+                    return vec![AppAction::TermdFocus {
+                        term_id,
+                        focused: false,
+                    }];
+                }
                 Vec::new()
             }
             AppEvent::FocusGained => {
                 self.focused = true;
                 self.dirty = true;
-                vec![AppAction::FetchStatus]
+                let mut actions = vec![AppAction::FetchStatus];
+                if let Some(term_id) = self.attached_term_id.clone() {
+                    actions.push(AppAction::TermdFocus {
+                        term_id,
+                        focused: self.term_input.mode
+                            == crate::input_router::TerminalInputMode::Passthrough,
+                    });
+                }
+                actions
+            }
+            AppEvent::Paste(text) => {
+                self.dirty = true;
+                if self.modal.is_none()
+                    && self.term_input.mode == crate::input_router::TerminalInputMode::Passthrough
+                    && let Some(term_id) = self.selected_native_term_id()
+                {
+                    let modes = self
+                        .term_mirrors
+                        .get(&term_id)
+                        .map(|m| m.modes)
+                        .unwrap_or_default();
+                    let bytes = crate::input_router::encode_paste(&text, modes);
+                    if !bytes.is_empty() {
+                        return vec![AppAction::TermdDataIn { term_id, bytes }];
+                    }
+                }
+                Vec::new()
+            }
+            AppEvent::Termd(ev) => {
+                self.dirty = true;
+                self.handle_termd_event(ev)
             }
             AppEvent::TickWatch => {
                 if let Some(ref mut toast) = self.toast {
@@ -89,9 +145,15 @@ impl AppState {
                     self.anim_frame = self.anim_frame.wrapping_add(1);
                     self.dirty = true;
                 }
+                if self.poll_terminal_sync_timeouts(std::time::Instant::now()) {
+                    self.dirty = true;
+                }
                 Vec::new()
             }
             AppEvent::TickLog => {
+                if self.poll_terminal_sync_timeouts(std::time::Instant::now()) {
+                    self.dirty = true;
+                }
                 if self.logs.visible {
                     let prev_len = self.logs.lines.len();
                     let prev_off = self.logs.offset;
@@ -171,7 +233,94 @@ impl AppState {
                     *expected_rev = t.board_revision.clone();
                 }
                 self.reload_active_doc();
-                Vec::new()
+                let mut actions = Vec::new();
+                if self.active_mode != ViewMode::Live {
+                    self.pending_spawn_after_create = None;
+                }
+                if self.active_mode == ViewMode::Live || self.pending_spawn_select.is_some() {
+                    self.refresh_live_state();
+                    if let Some((tid, role, term_id)) = self.pending_spawn_select.take() {
+                        self.active_mode = ViewMode::Live;
+                        self.focus = FocusPane::Main;
+                        self.live.focus = LiveFocus::Transcript;
+                        let target_handle = format!("termd://{term_id}");
+                        let base_role = role.split(':').next().unwrap_or(&role);
+                        let seat_key =
+                            self.live
+                                .tasks
+                                .iter()
+                                .find(|t| t.task_id == tid)
+                                .and_then(|t| {
+                                    t.roles
+                                        .iter()
+                                        .flat_map(|rg| rg.seats.iter())
+                                        .find(|s| {
+                                            s.handle.as_deref() == Some(target_handle.as_str())
+                                        })
+                                        .or_else(|| {
+                                            t.roles
+                                                .iter()
+                                                .flat_map(|rg| rg.seats.iter())
+                                                .find(|s| s.role == base_role)
+                                        })
+                                        .map(crate::views::live::LiveRoleEntry::seat_key)
+                                });
+                        if let Some(sk) = seat_key {
+                            self.live.select_seat(&tid, base_role, &sk);
+                        } else {
+                            self.live.select_role(base_role);
+                        }
+                        self.sync_live_viewport_scroll();
+                        actions.extend(self.sync_native_term_attachment());
+                        if !self.inline
+                            && !self.readonly
+                            && self.selected_native_term_id().is_some()
+                        {
+                            if self.is_native_term_ready(&term_id) {
+                                self.term_input
+                                    .enter_passthrough(self.inline, self.readonly);
+                                actions.push(AppAction::TermdFocus {
+                                    term_id,
+                                    focused: true,
+                                });
+                            } else {
+                                self.pending_auto_passthrough = Some(term_id);
+                            }
+                        }
+                    } else {
+                        actions.extend(self.sync_native_term_attachment());
+                    }
+                    if self.active_mode == ViewMode::Live
+                        && let Some((created_tid, retries_left)) =
+                            self.pending_spawn_after_create.clone()
+                    {
+                        match self.status.tasks.iter().find(|t| t.task == created_tid) {
+                            Some(t)
+                                if !t.archived_only.unwrap_or(false)
+                                    && !matches!(t.state.as_str(), "done" | "cancelled") =>
+                            {
+                                self.pending_spawn_after_create = None;
+                                self.selected_task = Some(created_tid.clone());
+                                self.live.selected_task_id = Some(created_tid);
+                                self.open_spawn_agent_modal();
+                            }
+                            Some(_) => {
+                                // Confirmed ineligible (archived/done/cancelled): clear without refetching.
+                                self.pending_spawn_after_create = None;
+                            }
+                            None => {
+                                // Snapshot predates creation; bound immediate retries to avoid
+                                // tight disk/CPU loops if the task is persistently absent.
+                                if retries_left > 0 {
+                                    self.pending_spawn_after_create =
+                                        Some((created_tid, retries_left - 1));
+                                    actions.push(AppAction::FetchStatus);
+                                }
+                            }
+                        }
+                    }
+                }
+                actions
             }
             AppEvent::RefreshDone(Err(msg)) => {
                 self.dirty = true;
@@ -193,9 +342,31 @@ impl AppState {
                         .label
                         .strip_prefix("create_task:")
                         .map(str::to_string);
+                    if let Some(rest) = outcome
+                        .label
+                        .strip_prefix("spawn_agent|")
+                        .or_else(|| outcome.label.strip_prefix("spawn_agent:"))
+                    {
+                        let sep = if outcome.label.starts_with("spawn_agent|") {
+                            '|'
+                        } else {
+                            ':'
+                        };
+                        let mut parts = rest.splitn(3, sep);
+                        if let (Some(t), Some(r), Some(tid)) =
+                            (parts.next(), parts.next(), parts.next())
+                        {
+                            self.pending_spawn_select =
+                                Some((t.to_string(), r.to_string(), tid.to_string()));
+                            self.selected_task = Some(t.to_string());
+                        }
+                    }
                     self.set_toast(ToastLevel::Info, outcome.message);
                     if let Some(tid) = created_task_id {
-                        self.selected_task = Some(tid);
+                        self.selected_task = Some(tid.clone());
+                        if self.active_mode == ViewMode::Live {
+                            self.pending_spawn_after_create = Some((tid, 2));
+                        }
                     }
                     let mut actions = vec![AppAction::FetchStatus];
                     if was_init {
@@ -231,13 +402,73 @@ impl AppState {
             }
             AppEvent::Mouse(m) => {
                 self.dirty = true;
-                self.handle_mouse(m)
+                let mut actions = self.handle_mouse(m);
+                if self.active_mode != ViewMode::Live {
+                    self.pending_spawn_after_create = None;
+                }
+                if self.active_mode == ViewMode::Live || self.attached_term_id.is_some() {
+                    actions.extend(self.sync_native_term_attachment());
+                }
+                actions
             }
             AppEvent::Key(key) => {
                 if key.kind == KeyEventKind::Release {
                     return Vec::new();
                 }
                 self.dirty = true;
+                if self.modal.is_none()
+                    && let Some(term_id) = self.selected_native_term_id()
+                {
+                    let modes = self
+                        .term_mirrors
+                        .get(&term_id)
+                        .map(|m| m.modes)
+                        .unwrap_or_default();
+                    match self
+                        .term_input
+                        .route_key(key, modes, self.inline, self.readonly)
+                    {
+                        crate::input_router::KeyRouteDecision::SendToPty(bytes) => {
+                            return vec![AppAction::TermdDataIn { term_id, bytes }];
+                        }
+                        crate::input_router::KeyRouteDecision::PrefixArmed => {
+                            return Vec::new();
+                        }
+                        crate::input_router::KeyRouteDecision::ModeChanged(mode) => {
+                            if mode == crate::input_router::TerminalInputMode::Passthrough
+                                && !self.is_native_term_ready(&term_id)
+                            {
+                                self.term_input.exit_to_navigation();
+                                self.set_toast(
+                                    ToastLevel::Warn,
+                                    "Waiting for native termd attach before typing",
+                                );
+                                return Vec::new();
+                            }
+                            return vec![AppAction::TermdFocus {
+                                term_id,
+                                focused: mode
+                                    == crate::input_router::TerminalInputMode::Passthrough,
+                            }];
+                        }
+                        crate::input_router::KeyRouteDecision::ToggleSidebar => {
+                            return self.toggle_active_sidebar();
+                        }
+                        crate::input_router::KeyRouteDecision::CopyScroll(act) => {
+                            return self.apply_copy_scroll_action(&term_id, act);
+                        }
+                        crate::input_router::KeyRouteDecision::BlockedNotice(msg) => {
+                            self.set_toast(ToastLevel::Warn, msg);
+                            return Vec::new();
+                        }
+                        crate::input_router::KeyRouteDecision::ExitAndPassToChrome(k) => {
+                            let mut actions = self.reduce_normal_key(k);
+                            actions.extend(self.sync_native_term_attachment());
+                            return actions;
+                        }
+                        crate::input_router::KeyRouteDecision::PassToChrome => {}
+                    }
+                }
                 if key.modifiers.contains(KeyModifiers::CONTROL)
                     && matches!(key.code, KeyCode::Char('q') | KeyCode::Char('c'))
                 {
@@ -247,7 +478,14 @@ impl AppState {
                 if self.modal.is_some() {
                     return self.reduce_modal_key(key);
                 }
-                self.reduce_normal_key(key)
+                let mut actions = self.reduce_normal_key(key);
+                if self.active_mode != ViewMode::Live {
+                    self.pending_spawn_after_create = None;
+                }
+                if self.active_mode == ViewMode::Live || self.attached_term_id.is_some() {
+                    actions.extend(self.sync_native_term_attachment());
+                }
+                actions
             }
         }
     }
@@ -258,7 +496,8 @@ impl AppState {
                 ModalState::Handoff { error, .. }
                 | ModalState::Decide { error, .. }
                 | ModalState::SetState { error, .. }
-                | ModalState::CreateTask { error, .. } => {
+                | ModalState::CreateTask { error, .. }
+                | ModalState::SpawnAgent { error, .. } => {
                     *error = Some(msg.to_string());
                 }
                 ModalState::AnswerCard(card_modal) => {
@@ -288,8 +527,6 @@ impl AppState {
                 ViewMode::Live => {
                     if self.live.focus == LiveFocus::Roles {
                         self.live.step_nav(if delta >= 0 { 1 } else { -1 });
-                        self.refresh_live_state();
-                        self.sync_live_viewport_scroll();
                     } else {
                         self.scroll_live_transcript_by(delta);
                     }

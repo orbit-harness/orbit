@@ -21,8 +21,9 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::graphics::GraphicsProtocol;
 use crate::layout::{
-    Divider, LOGS_LIMITS, RAIL_LIMITS, UiLayout, compute_layout, inner_rect, pane_inner_rect,
-    rect_contains, scrollbar_click_to_offset,
+    Divider, LOGS_LIMITS, RAIL_LIMITS, UiLayout, compute_layout, inner_rect, main_body_rect,
+    pane_inner_rect, rect_contains, scrollbar_click_to_offset, shell_sidebar_default_width,
+    sidebar_body_rect,
 };
 use crate::theme::{BorderMode, Theme, ThemeKind};
 use crate::v5_adapter::{
@@ -89,10 +90,19 @@ pub struct AppState {
     pub files: FilesState,
     pub diff: DiffState,
     pub live: LiveState,
+    pub term_input: crate::input_router::InputRouter,
+    pub term_mirrors: BTreeMap<String, crate::terminal_view::TerminalMirror>,
+    pub attached_term_id: Option<String>,
+    pub termd_connected: bool,
+    pub pending_spawn_select: Option<(String, String, String)>,
+    /// `(task_id, remaining_immediate_refetches)` armed when creating a task from `Agents` mode.
+    pub pending_spawn_after_create: Option<(String, u8)>,
+    pub pending_auto_passthrough: Option<String>,
     pub search: PaneSearch,
     pub pending_bracket: Option<char>,
     pub modal: Option<ModalState>,
     pub readonly: bool,
+    pub inline: bool,
     pub ascii: bool,
     pub lang: crate::i18n::UiLang,
     pub theme: Theme,
@@ -129,6 +139,7 @@ impl AppState {
         let repo_trusted = load_repo_trusted(&root);
         let lang = crate::i18n::UiLang::resolve(Some(&root));
         let worktrees = load_worktree_summaries(&root, &status.tasks);
+        let term_prefix = orbit_core::settings::resolve_tui_terminal_prefix(Some(&root));
         let mut app = Self {
             root,
             status,
@@ -166,10 +177,18 @@ impl AppState {
             files: FilesState::default(),
             diff: DiffState::default(),
             live: LiveState::default(),
+            term_input: crate::input_router::InputRouter::new(&term_prefix),
+            term_mirrors: BTreeMap::new(),
+            attached_term_id: None,
+            termd_connected: false,
+            pending_spawn_select: None,
+            pending_spawn_after_create: None,
+            pending_auto_passthrough: None,
             search: PaneSearch::default(),
             pending_bracket: None,
             modal: None,
             readonly,
+            inline: false,
             ascii,
             lang,
             theme: Theme::default(),
@@ -320,7 +339,12 @@ impl AppState {
         let wrap_w = viewport_width.max(1) as usize;
         let mut wrapped = Vec::with_capacity(raw.lines.len());
         for line in raw.lines {
-            for chunk in crate::views::wrap_styled_spans(&line.spans, wrap_w) {
+            let chunks = if is_markdown {
+                crate::views::wrap_markdown_line_spans(&line.spans, wrap_w)
+            } else {
+                crate::views::wrap_styled_spans(&line.spans, wrap_w)
+            };
+            for chunk in chunks {
                 wrapped.push(ratatui::text::Line::from(chunk));
             }
         }

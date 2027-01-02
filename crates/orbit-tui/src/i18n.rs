@@ -43,8 +43,8 @@ impl UiLang {
 
     pub fn tab_live(self) -> &'static str {
         match self {
-            Self::En => "Live",
-            Self::Zh => "实时",
+            Self::En => "Agents",
+            Self::Zh => "智能体",
         }
     }
 

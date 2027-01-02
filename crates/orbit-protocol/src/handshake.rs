@@ -63,6 +63,12 @@ pub const CAP_OBSERVER_MODE: &str = "observer_mode";
 pub const CAP_AUTOMATIC_INPUT: &str = "automatic_input";
 pub const CAP_CREDIT_FLOW_CONTROL: &str = "credit_flow_control";
 pub const CAP_REMOTE_PTY: &str = "remote_pty";
+pub const CAP_SEAT_STATUS_GUARD: &str = "seat_status_guard";
+pub const CAP_SCROLL_VIEW: &str = "scroll_view";
+pub const CAP_TERM_MODES: &str = "term_modes";
+pub const CAP_RESYNC_BARRIER_V1: &str = "resync_barrier_v1";
+pub const CAP_INPUT_OWNER: &str = "input_owner";
+pub const CAP_GRID_DELTA: &str = "grid_delta";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -108,6 +114,10 @@ impl Default for ProtocolCapabilities {
                 CAP_OBSERVER_MODE.to_string(),
                 CAP_AUTOMATIC_INPUT.to_string(),
                 CAP_CREDIT_FLOW_CONTROL.to_string(),
+                CAP_SEAT_STATUS_GUARD.to_string(),
+                CAP_SCROLL_VIEW.to_string(),
+                CAP_TERM_MODES.to_string(),
+                CAP_RESYNC_BARRIER_V1.to_string(),
             ],
         }
     }

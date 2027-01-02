@@ -239,9 +239,9 @@ impl AppState {
             return 0;
         }
         let cols = self.terminal_size.0;
-        if cols >= 120 {
-            34
-        } else if cols >= 90 {
+        if cols >= 88 {
+            27
+        } else if cols >= 72 {
             26
         } else {
             20
@@ -662,7 +662,7 @@ impl AppState {
             },
             PaletteItem {
                 id: "act:tab_live".into(),
-                label: "Switch tab: Live".into(),
+                label: "Switch tab: Agents".into(),
                 hint: "2".into(),
             },
             PaletteItem {
@@ -714,6 +714,24 @@ impl AppState {
                 id: "act:editor".into(),
                 label: "Open active doc in $EDITOR".into(),
                 hint: "e".into(),
+            },
+            if self.termd_connected {
+                PaletteItem {
+                    id: "act:termd_stop".into(),
+                    label: "Stop orbit-termd runtime".into(),
+                    hint: "termd".into(),
+                }
+            } else {
+                PaletteItem {
+                    id: "act:termd_start".into(),
+                    label: "Start orbit-termd runtime (background)".into(),
+                    hint: "termd".into(),
+                }
+            },
+            PaletteItem {
+                id: "act:spawn_agent".into(),
+                label: "Spawn & Bind native agent".into(),
+                hint: "n (Agents)".into(),
             },
             PaletteItem {
                 id: "act:refresh".into(),

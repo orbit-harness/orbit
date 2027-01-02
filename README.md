@@ -23,7 +23,7 @@ A lightweight, local-first multi-agent and human-in-the-loop workflow across **A
 
 ## Try Orbit in 3 steps
 
-Works in any Git repository **or** plain empty folder. **`orbit tui` runs alongside your coding-agent CLIs** (Antigravity / Pi / Codex / Claude Code) — it does **not** replace their native TUIs. Full walkthrough, TUI guide, CLI workflow guide, multi-role teams, wake transports, and config docs live at **[orbit-harness.github.io/orbit](https://orbit-harness.github.io/orbit/)**.
+Works in any Git repository **or** plain empty folder. **`orbit tui` works both as an all-in-one native cockpit** (embedding your real Antigravity / Pi / Codex / Claude Code / OpenCode TUIs in Tab `2` `Agents` via built-in **`native_termd`** with zero external multiplexer) **and as a side-pane companion** in Rex / Herdr / tmux. Full walkthrough, TUI guide, CLI workflow guide, multi-role teams, wake transports, and config docs live at **[orbit-harness.github.io/orbit](https://orbit-harness.github.io/orbit/)**.
 
 **1. Install `orbit`** *(verifies `SHA256SUMS`, detects your OS language, opens a 1-confirm Recommended Setup wizard, and installs non-destructive agent seat-status hooks for your selected harnesses; re-run anytime via `orbit install --global`)*:
 
@@ -49,9 +49,15 @@ $env:ORBIT_VERSION="v0.3.7-rc.5"; irm https://raw.githubusercontent.com/orbit-ha
 cd /path/to/your-repo && orbit tui
 ```
 
-`orbit tui` pops up a native **Workspace Init** dialog if the folder is not initialized yet (`Enter` runs `orbit init`), checks `orbitd` health (`Enter` starts it in the background), and on an empty board lets you press **`n`** to create your first task.
+`orbit tui` pops up a native **Workspace Init** dialog if the folder is not initialized yet (`Enter` runs `orbit init`), checks **`orbitd` & `termd`** health (`Enter` starts both in the background), and lets you press **`n`** on an empty board to create your first task — or press **`2`** (`Agents`) → **`n`** to spawn and bind a live interactive agent right inside `orbit tui`.
 
-**3. Create or bind tasks from your Agent CLI or shell:**
+**3. Create a task & bind agents — right inside `orbit tui` (`native_termd`), or via legacy skills / CLI:**
+
+- **Inside `orbit tui` (`native_termd`, Recommended — zero external multiplexer):**
+  - Press **`n`** on an empty `1 Board` (or **`N`** in **`2 Agents`**, or **`Ctrl+P` → `New task`**) to create a task.
+  - Press **`2`** (`Agents`) → **`n`** (`Spawn & Bind Agent`) to pick **Task**, **Role** (`planner`/`executor`/`reviewer`), and **Harness** (`agy`/`pi`/`codex`/`claude`/`opencode`) and launch it embedded inside `orbit tui`.
+  - Key shortcuts in `2 Agents`: **`Enter`** / click to type (`TERMINAL` mode) · **`Ctrl+]` `Esc`** back to `NAV` · **`Ctrl+]` `b`** collapse sidebar · **`Ctrl+]` `[`** scrollback/copy · **`i`** seat details · **`1`–`4`** switch tabs.
+- **External multiplexer / Legacy (if you don't use `native_termd`, e.g. Rex / Herdr / tmux / ACP / manual):**
 
 ```bash
 # Inside your agent chat (Antigravity / Pi / Codex / Claude Code):
@@ -60,7 +66,7 @@ cd /path/to/your-repo && orbit tui
 
 # Or from any interactive terminal (no flags to memorize — guided pickers):
 orbit init-task    # guided goal -> task ID -> cowork/solo -> auto-wake -> optional bind
-orbit bind         # auto-discovers live Rex / Herdr / tmux panes, ACP, or manual seats
+orbit bind         # auto-discovers live native_termd, Rex / Herdr / tmux panes, ACP, or manual seats
 ```
 
 **Update or uninstall** *(`orbit update` refreshes the binary, global skills, and Orbit-managed hooks; existing `.orbit/tasks/` boards stay untouched. `orbit uninstall` prints every path first, then removes the binary, Orbit skills, and Orbit hooks while preserving `~/.config/orbit/` and repo task history unless you pass `--purge` or `--repo --purge-tasks`. Reconfigure later with `orbit install --global`. Details: [Update & Uninstall](docs/getting-started/update-uninstall.md).)*:
@@ -70,7 +76,7 @@ orbit update --dry-run && orbit update --apply   # latest stable; use --pre or -
 orbit uninstall --dry-run                        # preview paths, then: orbit uninstall
 ```
 
-> **Wake transports & safety model:** Explicitly choosing `auto-wake` is your automation consent (`trust.json` has been sunset), while executable/socket path overrides stay global-only in `~/.config/orbit/settings.json` (never read from repo checkouts; Orbit is **not an OS kernel sandbox** — see [SECURITY.md](SECURITY.md)). Roles inside one task wake each other automatically via **Rex (`rex_block`), Herdr (`herdr_pane`), or tmux (`tmux_pane`)** with **real-time watching** in your open panes, or headlessly via **ACP v1** *(ACP does not currently support real-time terminal pane watching — observe turns in `orbit tui` `Live` and resume the agent CLI to chat directly)*.
+> **Wake transports & safety model:** Explicitly choosing `auto-wake` (default circuit breaker: `50` consecutive wakes) is your automation consent (`trust.json` has been sunset), while executable/socket path overrides stay global-only in `~/.config/orbit/settings.json` (never read from repo checkouts; Orbit is **not an OS kernel sandbox** — see [SECURITY.md](SECURITY.md)). Roles inside one task wake each other automatically via **Orbit's built-in `native_termd`** *(Recommended — zero external multiplexer, embedded inside `orbit tui` `Agents`)*, external multiplexers (**Rex `rex_block`, Herdr `herdr_pane`, tmux `tmux_pane`**), or headlessly via **ACP v1** *(observe ACP turns in `orbit tui` `Agents` and resume the agent CLI to chat directly)*.
 
 ## Positioning: Orbit vs. Native Subagents
 
@@ -86,8 +92,8 @@ orbit uninstall --dry-run                        # preview paths, then: orbit un
 ## Features
 
 - **One `task` as the working unit (Model-tiered Cowork & Solo):** Every task lives in `.orbit/tasks/<id>/` (`state.md`, `README.md`, `stages/`, `assets/`, `runs/`). Run one agent (`solo`) or pair a high-reasoning **Planner** with faster **Executors** (`cowork`) across harnesses with zero sibling-task leakage.
-- **Native 4-tab Terminal Cockpit (`orbit tui`):** `1 Board` (focused task pill, `NEEDS YOU` / `ACTIVE` rail with live `working` spinner & automatic `review` approval alerts, stage progress, Role Seat Roster, Decision Cards), `2 Live` (real-time ACP transcript, `Single`/`Merged`, `v` thought rail, inline `[PERM]` `a/y/n`), `3 Files` (folded Git tree + rendered Markdown), and `4 Diff` (Side-by-Side + 6-layer bar), with `terminal`/`gray`/`dark`/`light` themes, mouse, `--ascii`, and EN/ZH UI.
-- **Live Terminal & ACP Auto-Wake (`orbitd` + `orbit transport`):** New tasks default to `auto-wake` (switch anytime with `orbit mode --task <id> --execution manual|auto-wake` or click `auto-wake` in `orbit tui`). Wake bound sessions live inside your open terminal panes via **`herdr_pane`**, **`rex_block`**, or **`tmux_pane`** (`orbit watch` / `orbit transport doctor`), or run headless JSON-RPC wakes across 14 **ACP v1** harnesses (`orbit acp models`, `supervised` / `workspace_auto`, `max_hops` circuit breakers).
+- **Native 4-tab Terminal Cockpit (`orbit tui`):** `1 Board` (card-based Role Seat Roster, Pending Decision Cards, Active Slices, Recent Coordination, `NEEDS YOU`/`ACTIVE` live rail), `2 Agents` (embedded `native_termd` interactive agent terminals with `Ctrl+]` Passthrough/Navigation/CopyScrollback + real-time ACP `Single`/`Merged` streams & inline `[PERM]` `a/y/n`), `3 Files` (folded Git tree + rendered Markdown + `[d]` diff jump), and `4 Diff` (Side-by-Side + 6 clickable scope pills + `[<base>...<head>]` Branch indicator), with `obsidian`/`slate`/`light`/`terminal` themes, mouse, `--ascii`, and EN/ZH UI.
+- **Native `termd`, External Terminal & ACP Auto-Wake (`orbitd` + `orbit termd` + `orbit transport`):** New tasks default to `auto-wake` (default `max_hops=50`; switch anytime with `orbit mode --task <id> --execution manual|auto-wake` or click `auto-wake` in `orbit tui`). Wake bound sessions over Orbit's built-in **`native_termd`** (recommended, zero external multiplexer), external panes via **`herdr_pane`** / **`rex_block`** / **`tmux_pane`** (`orbit watch` / `orbit transport doctor`), or headless JSON-RPC across 14 **ACP v1** harnesses (`orbit acp models`, `supervised` / `workspace_auto`, `max_hops` circuit breakers).
 - **Opt-in Explicit Skills:** `create-task`, `bind-task`, `fork-task`, `task-cleaner`, `learn-from-target`, `dream-reflect`, `report-issue`, and `pre-pr-review` — flexible natural-language inputs, never invoked implicitly.
 
 ## Modular architecture — pick only what you need
@@ -97,8 +103,6 @@ orbit uninstall --dry-run                        # preview paths, then: orbit un
 | **`orbit` CLI + `orbit/`** *(Core)* | `≤110`-word router (`AGENTS.md`), `WORKFLOW.md`, templates, Rust `orbit` + `orbitd`, optional vendored `coord.py`, and harness adapters ([orbit/PROTOCOL.md](orbit/PROTOCOL.md)) |
 | **`skills/`** *(Opt-in plug-ins)* | 8 explicit skills (`create-task`, `bind-task`, `fork-task`, `task-cleaner`, `learn-from-target`, `dream-reflect`, `report-issue`, `pre-pr-review`) |
 | **Native `orbit tui`** *(Cockpit)* | Bundled Ratatui 4-tab cockpit (zero Neovim/plugin dependencies, works alongside `agy`/`pi`/`codex`/`claude`) |
-
-![Orbit architecture overview](assets/orbit-arch.jpg)
 
 ## Design philosophy
 

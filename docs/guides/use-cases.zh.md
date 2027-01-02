@@ -32,12 +32,14 @@ Orbit 随任务规模按需伸缩——从 30 秒单会话 Solo 起步，升级�
 
 ### 3 步搭好实时协同
 
-1. **窗格 A（Planner）：** 运行 `/create-task <目标>` → 确认 **`cowork`**、**`auto-wake`**、**`planner`** 以及当前终端传输协议（**`herdr_pane`**、**`rex_block`** 或 **`tmux_pane`**）。
-2. **窗格 B（Executor）：** 运行 `/bind-task` → 选定该任务、**`executor`** 及对应的终端传输协议（`herdr_pane` / `rex_block` / `tmux_pane`）。
-3. **窗格 C（驾驶舱）：** 直接打开 `orbit tui`，并在启动弹出的 `orbitd Health Check` 对话框按 **`Enter`** 后台启动 `orbitd`*（无需单独手动执行 `orbit daemon start`）*：
-   ```bash
-   orbit tui
-   ```
+- **原生一体化模式（`native_termd`，推荐）：** 打开 `orbit tui` 并在启动弹窗按 **`Enter`** 启动 `orbitd + termd`，按 **`2`** 进入「智能体」，按 **`N`** 新建 `cowork` + `auto-wake` 任务，再连按两次 **`n`** 直接在 `orbit tui` 内拉起并绑定 `planner` 与 `executor`（`Enter` 输入，`Ctrl+]` `Esc` 返回导航）。
+- **外部复用器伴随模式（Rex / Herdr / tmux）：**
+  1. **窗格 A（Planner）：** 运行 `/create-task <目标>` → 确认 **`cowork`**、**`auto-wake`**、**`planner`** 以及当前终端传输协议（**`herdr_pane`**、**`rex_block`** 或 **`tmux_pane`**）。
+  2. **窗格 B（Executor）：** 运行 `/bind-task` → 选定该任务、**`executor`** 及对应的终端传输协议（`herdr_pane` / `rex_block` / `tmux_pane`）。
+  3. **窗格 C（驾驶舱）：** 直接打开 `orbit tui`，并在启动弹出的 `orbitd Health Check` 对话框按 **`Enter`** 后台启动 `orbitd`*（无需单独手动执行 `orbit daemon start`）*：
+     ```bash
+     orbit tui
+     ```
 
 ### 实时体验亮点
 

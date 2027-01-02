@@ -1,105 +1,120 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 390" width="960" height="390" role="img" aria-label="Orbit TUI Files tab annotated with Folded Git Tree, Fast Search, Rendered Markdown, and Quote to Handoff">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 410" width="960" height="410" role="img" aria-label="Orbit TUI Files tab in Obsidian Teal theme annotated with Folded Git Tree, Fast Search, Rendered Markdown, and Quote to Handoff">
   <defs>
     <style>
-      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 12.5px; }
-      .mono-sm { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 11px; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 12px; }
+      .mono-sm { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 10.8px; }
       .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; font-size: 12.5px; font-weight: 600; }
       .sans-sm { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; font-size: 11px; }
     </style>
   </defs>
 
   <!-- Outer canvas -->
-  <rect x="0" y="0" width="960" height="390" rx="12" fill="#0d1117"/>
+  <rect x="0" y="0" width="960" height="410" rx="12" fill="#080b0a"/>
 
   <!-- Terminal window frame -->
-  <rect x="24" y="20" width="700" height="350" rx="10" fill="#131822" stroke="#2a3444" stroke-width="1.5"/>
+  <rect x="24" y="18" width="700" height="374" rx="10" fill="#0b0f0e" stroke="#222e2a" stroke-width="1.5"/>
 
   <!-- Top Bar -->
-  <rect x="24" y="20" width="700" height="38" rx="10" fill="#18202c"/>
-  <rect x="24" y="46" width="700" height="12" fill="#18202c"/>
-  <rect x="36" y="28" width="92" height="22" rx="4" fill="#38bdf8"/>
-  <text x="46" y="43" class="mono" fill="#0d1117" font-weight="700">◐ hello</text>
+  <rect x="24" y="18" width="700" height="36" rx="10" fill="#0e1312"/>
+  <rect x="24" y="42" width="700" height="12" fill="#0e1312"/>
+  <text x="38" y="41" class="mono" fill="#3ecf8e" font-weight="700">◈ orbit</text>
+  <text x="95" y="41" class="mono" fill="#768c86">/</text>
+  <rect x="108" y="26" width="84" height="21" rx="4" fill="#1a2421" stroke="#3ecf8e" stroke-width="1"/>
+  <text x="118" y="40" class="mono-sm" fill="#3ecf8e" font-weight="700">◐ hello</text>
 
-  <text x="454" y="43" class="mono" fill="#64748b">Board</text>
-  <text x="518" y="43" class="mono" fill="#64748b">Live</text>
-  <text x="574" y="43" class="mono" fill="#38bdf8" font-weight="700">Files</text>
-  <rect x="574" y="53" width="38" height="2.5" rx="1" fill="#38bdf8"/>
-  <text x="638" y="43" class="mono" fill="#64748b">Diff</text>
-  <line x1="24" y1="58" x2="724" y2="58" stroke="#263042" stroke-width="1"/>
+  <text x="412" y="40" class="mono" fill="#768c86">1 Board</text>
+  <text x="484" y="40" class="mono" fill="#768c86">2 Agents</text>
+  <text x="564" y="40" class="mono" fill="#3ecf8e" font-weight="700">3 Files</text>
+  <rect x="564" y="50" width="50" height="2.5" rx="1" fill="#3ecf8e"/>
+  <text x="636" y="40" class="mono" fill="#768c86">4 Diff</text>
+  <line x1="24" y1="54" x2="724" y2="54" stroke="#222e2a" stroke-width="1"/>
 
-  <!-- Left Folded Git Tree (Callout 1 target) -->
-  <rect x="34" y="68" width="204" height="260" rx="6" fill="#161c28" stroke="#38bdf8" stroke-width="1.3"/>
-  <text x="44" y="88" class="mono-sm" fill="#94a3b8">▸ crates/</text>
-  <text x="44" y="110" class="mono-sm" fill="#e2e8f0" font-weight="700">▾ docs/</text>
-  <rect x="40" y="118" width="192" height="24" rx="4" fill="#1e3a5f"/>
-  <text x="52" y="134" class="mono-sm" fill="#f8fafc" font-weight="700">M  index.md</text>
-  <text x="52" y="156" class="mono-sm" fill="#94a3b8">   mkdocs.yml</text>
-  <text x="44" y="178" class="mono-sm" fill="#94a3b8">▸ scripts/</text>
-  <text x="44" y="200" class="mono-sm" fill="#fbbf24">M  README.md</text>
-  <text x="44" y="222" class="mono-sm" fill="#34d399">?  update-uninstall.md</text>
-  <rect x="42" y="294" width="188" height="24" rx="4" fill="#1e2736" stroke="#a78bfa" stroke-width="1"/>
-  <text x="50" y="310" class="mono-sm" fill="#c4b5fd">/ find: index  [f / F]</text>
+  <!-- Left Folded Git Tree (Callout 1) -->
+  <rect x="34" y="64" width="204" height="284" rx="8" fill="#111716" stroke="#56ccf2" stroke-width="1.2"/>
+  <text x="46" y="83" class="mono-sm" fill="#768c86" font-weight="700">FILES</text>
+  <text x="172" y="83" class="mono-sm" fill="#768c86">E / C</text>
+  <line x1="34" y1="91" x2="238" y2="91" stroke="#222e2a" stroke-width="1"/>
 
-  <!-- Right File Preview -->
-  <rect x="248" y="68" width="466" height="260" rx="6" fill="#161c28"/>
-  <rect x="248" y="68" width="3" height="260" rx="1" fill="#38bdf8"/>
+  <text x="46" y="112" class="mono-sm" fill="#9fb5ae">▸ crates/</text>
+  <text x="46" y="134" class="mono-sm" fill="#e2ece8" font-weight="700">▾ docs/</text>
+  <rect x="40" y="142" width="192" height="24" rx="4" fill="#1a2421"/>
+  <rect x="40" y="142" width="3" height="24" rx="1" fill="#3ecf8e"/>
+  <text x="52" y="158" class="mono-sm" fill="#f5fcf9" font-weight="700">M  index.md</text>
+  <text x="70" y="180" class="mono-sm" fill="#768c86">mkdocs.yml</text>
+  <text x="46" y="202" class="mono-sm" fill="#9fb5ae">▸ scripts/</text>
+  <text x="46" y="224" class="mono-sm" fill="#f2bc5c">M  README.md</text>
+  <text x="46" y="246" class="mono-sm" fill="#3ecf8e">?  termd.md</text>
 
-  <!-- Rendered Markdown section (Callout 3 target) -->
-  <rect x="258" y="76" width="448" height="148" rx="5" fill="#13292b" stroke="#34d399" stroke-width="1.2"/>
-  <text x="268" y="94" class="mono-sm" fill="#34d399" font-weight="700">docs/index.md  (rendered Markdown · press r for raw)</text>
-  <text x="268" y="118" class="mono" fill="#f8fafc" font-weight="700"># Orbit — Try Orbit in 4 Steps</text>
-  <text x="268" y="140" class="mono-sm" fill="#cbd5e1">Run /create-task in your coding agent, open orbit tui,</text>
-  <text x="268" y="158" class="mono-sm" fill="#cbd5e1">and watch live state, seats &amp; diffs alongside your CLI.</text>
-  <rect x="268" y="172" width="426" height="40" rx="4" fill="#111620"/>
-  <text x="278" y="190" class="mono-sm" fill="#34d399">orbit init</text>
-  <text x="278" y="205" class="mono-sm" fill="#34d399">orbit tui</text>
+  <rect x="44" y="312" width="184" height="24" rx="4" fill="#0e1312" stroke="#b794f4" stroke-width="1"/>
+  <text x="54" y="328" class="mono-sm" fill="#b794f4">/ find: index  [f / F]</text>
 
-  <!-- Visual Quote Selection (Callout 4 target) -->
-  <rect x="258" y="236" width="448" height="82" rx="5" fill="#2c2416" stroke="#fbbf24" stroke-width="1.3"/>
-  <text x="268" y="256" class="mono-sm" fill="#fbbf24" font-weight="700">VISUAL QUOTE  docs/index.md:L18-L24</text>
-  <text x="268" y="276" class="mono-sm" fill="#fef3c7">18 │ orbit init</text>
-  <text x="268" y="294" class="mono-sm" fill="#fef3c7">19 │ orbit tui</text>
-  <text x="268" y="310" class="mono-sm" fill="#fde68a">Press [h] to attach this citation directly to a handoff</text>
+  <!-- Right File Preview (surface_0 + emerald focus border) -->
+  <rect x="248" y="64" width="466" height="284" rx="8" fill="#0b0f0e" stroke="#3ecf8e" stroke-width="1.3"/>
+  <!-- 1-Line Main Header -->
+  <rect x="249" y="65" width="464" height="26" rx="7" fill="#111716"/>
+  <text x="260" y="82" class="mono-sm" fill="#f5fcf9" font-weight="700">docs/index.md</text>
+  <text x="356" y="82" class="mono-sm" fill="#768c86">· rendered [r] · [d] diff</text>
+  <line x1="249" y1="91" x2="713" y2="91" stroke="#222e2a" stroke-width="1"/>
+
+  <!-- Rendered Markdown section (Callout 3) -->
+  <rect x="260" y="101" width="442" height="142" rx="6" fill="#111716" stroke="#3ecf8e" stroke-width="1.1"/>
+  <text x="272" y="122" class="mono" fill="#56ccf2" font-weight="700"># Orbit — Try Orbit in 3 Steps</text>
+  <text x="272" y="144" class="mono-sm" fill="#e2ece8">Launch orbit tui, spawn embedded native_termd agents,</text>
+  <text x="272" y="162" class="mono-sm" fill="#e2ece8">and inspect live state, files &amp; diffs in one cockpit.</text>
+  <rect x="272" y="176" width="418" height="52" rx="5" fill="#151d1b" stroke="#222e2a" stroke-width="1"/>
+  <text x="284" y="196" class="mono-sm" fill="#3ecf8e">$ cd /path/to/repo &amp;&amp; orbit tui</text>
+  <text x="284" y="216" class="mono-sm" fill="#b794f4"># 2 Agents -&gt; n spawn &amp; bind · Enter to type</text>
+
+  <!-- Visual Quote Selection (Callout 4) -->
+  <rect x="260" y="254" width="442" height="82" rx="6" fill="#231f14" stroke="#f2bc5c" stroke-width="1.2"/>
+  <text x="272" y="274" class="mono-sm" fill="#f2bc5c" font-weight="700">VISUAL QUOTE  docs/index.md:L18-L24</text>
+  <text x="272" y="294" class="mono-sm" fill="#fcf098">18 │ cd /path/to/repo &amp;&amp; orbit tui</text>
+  <text x="272" y="311" class="mono-sm" fill="#fcf098">19 │ # Press [2] Agents -&gt; [n] Spawn &amp; Bind</text>
+  <text x="272" y="327" class="mono-sm" fill="#f2bc5c">Press [h] to attach this citation to a handoff · [d] view diff</text>
 
   <!-- Status Bar -->
-  <rect x="24" y="336" width="700" height="34" rx="8" fill="#18202c"/>
-  <text x="40" y="357" class="mono-sm" fill="#94a3b8">Files · folded by default · 2 modified</text>
-  <text x="394" y="357" class="mono-sm" fill="#64748b">f fuzzy · F grep · r raw/md · V+h quote</text>
+  <rect x="24" y="358" width="700" height="34" rx="8" fill="#0e1312" stroke="#222e2a" stroke-width="1"/>
+  <text x="38" y="379" class="mono-sm" fill="#3ecf8e" font-weight="700">● orbitd</text>
+  <text x="96" y="379" class="mono-sm" fill="#768c86">·</text>
+  <text x="106" y="379" class="mono-sm" fill="#3ecf8e" font-weight="700">● termd</text>
+  <text x="160" y="379" class="mono-sm" fill="#768c86">·</text>
+  <text x="170" y="379" class="mono-sm" fill="#56ccf2" font-weight="700">auto-wake 1/50</text>
+  <text x="390" y="379" class="mono-sm" fill="#768c86">f fuzzy · F grep · r raw/md · d diff · V+h</text>
 
   <!-- Callout 1: Folded Git Tree -->
-  <rect x="744" y="20" width="196" height="72" rx="8" fill="#0f2942" stroke="#38bdf8" stroke-width="1.5"/>
-  <circle cx="764" cy="40" r="10" fill="#38bdf8"/>
-  <text x="760.5" y="44" class="sans" fill="#0d1117">1</text>
-  <text x="782" y="44" class="sans" fill="#e0f2fe">Folded Git Tree</text>
-  <text x="758" y="64" class="sans-sm" fill="#bae6fd">Clean folders + M / ? badges</text>
-  <text x="758" y="80" class="sans-sm" fill="#93c5fd">Drag border to resize pane</text>
-  <path d="M 744 56 L 724 56" stroke="#38bdf8" stroke-width="1.5" stroke-dasharray="4 3" fill="none"/>
+  <rect x="744" y="18" width="196" height="76" rx="8" fill="#101d24" stroke="#56ccf2" stroke-width="1.4"/>
+  <circle cx="764" cy="38" r="10" fill="#56ccf2"/>
+  <text x="760.5" y="42" class="sans" fill="#0a100e">1</text>
+  <text x="782" y="42" class="sans" fill="#e0f2fe">Folded Git Tree</text>
+  <text x="758" y="62" class="sans-sm" fill="#bae6fd">Clean folders + M / ? badges</text>
+  <text x="758" y="78" class="sans-sm" fill="#93c5fd">Drag border or b to toggle</text>
+  <path d="M 744 56 L 724 56" stroke="#56ccf2" stroke-width="1.4" stroke-dasharray="4 3" fill="none"/>
 
   <!-- Callout 2: Fuzzy Find & Grep -->
-  <rect x="744" y="104" width="196" height="72" rx="8" fill="#201938" stroke="#a78bfa" stroke-width="1.5"/>
-  <circle cx="764" cy="124" r="10" fill="#a78bfa"/>
-  <text x="760.5" y="128" class="sans" fill="#0d1117">2</text>
-  <text x="782" y="128" class="sans" fill="#ede9fe">Jump &amp; Grep (f / F)</text>
-  <text x="758" y="148" class="sans-sm" fill="#ddd6fe">f: fuzzy jump to any file</text>
-  <text x="758" y="164" class="sans-sm" fill="#c4b5fd">F: live workspace text grep</text>
-  <path d="M 744 140 L 724 140" stroke="#a78bfa" stroke-width="1.5" stroke-dasharray="4 3" fill="none"/>
+  <rect x="744" y="106" width="196" height="76" rx="8" fill="#191624" stroke="#b794f4" stroke-width="1.4"/>
+  <circle cx="764" cy="126" r="10" fill="#b794f4"/>
+  <text x="760.5" y="130" class="sans" fill="#0a100e">2</text>
+  <text x="782" y="130" class="sans" fill="#ede9fe">Jump &amp; Grep (f / F)</text>
+  <text x="758" y="150" class="sans-sm" fill="#d8c8fb">f: fuzzy jump to any file</text>
+  <text x="758" y="166" class="sans-sm" fill="#c4b5fd">F: live workspace text grep</text>
+  <path d="M 744 144 L 724 144" stroke="#b794f4" stroke-width="1.4" stroke-dasharray="4 3" fill="none"/>
 
   <!-- Callout 3: Rendered Markdown -->
-  <rect x="744" y="188" width="196" height="78" rx="8" fill="#0f2a27" stroke="#34d399" stroke-width="1.5"/>
-  <circle cx="764" cy="208" r="10" fill="#34d399"/>
-  <text x="760.5" y="212" class="sans" fill="#0d1117">3</text>
-  <text x="782" y="212" class="sans" fill="#d1fae5">Rendered Markdown</text>
-  <text x="758" y="232" class="sans-sm" fill="#a7f3d0">Tables, headings &amp; syntax</text>
-  <text x="758" y="248" class="sans-sm" fill="#6ee7b7">Press r to toggle raw source</text>
-  <path d="M 706 164 L 744 218" stroke="#34d399" stroke-width="1.5" fill="none"/>
+  <rect x="744" y="194" width="196" height="80" rx="8" fill="#111f1b" stroke="#3ecf8e" stroke-width="1.4"/>
+  <circle cx="764" cy="214" r="10" fill="#3ecf8e"/>
+  <text x="760.5" y="218" class="sans" fill="#0a100e">3</text>
+  <text x="782" y="218" class="sans" fill="#d1fae5">Markdown &amp; Diff</text>
+  <text x="758" y="238" class="sans-sm" fill="#a7f3d0">Tables, headings &amp; syntax</text>
+  <text x="758" y="254" class="sans-sm" fill="#6ee7b7">r raw · d jump to Diff</text>
+  <path d="M 702 174 L 744 226" stroke="#3ecf8e" stroke-width="1.4" fill="none"/>
 
   <!-- Callout 4: Quote to Handoff -->
-  <rect x="744" y="278" width="196" height="82" rx="8" fill="#2c2212" stroke="#fbbf24" stroke-width="1.5"/>
-  <circle cx="764" cy="298" r="10" fill="#fbbf24"/>
-  <text x="760.5" y="302" class="sans" fill="#0d1117">4</text>
-  <text x="782" y="302" class="sans" fill="#fef3c7">Quote to Handoff</text>
-  <text x="758" y="322" class="sans-sm" fill="#fde68a">Select lines (V), press h to</text>
-  <text x="758" y="338" class="sans-sm" fill="#fde68a">cite exact file:line ranges</text>
-  <text x="758" y="352" class="sans-sm" fill="#fcd34d">in your next task handoff</text>
-  <path d="M 706 280 L 744 314" stroke="#fbbf24" stroke-width="1.5" fill="none"/>
+  <rect x="744" y="286" width="196" height="84" rx="8" fill="#231f14" stroke="#f2bc5c" stroke-width="1.4"/>
+  <circle cx="764" cy="306" r="10" fill="#f2bc5c"/>
+  <text x="760.5" y="310" class="sans" fill="#0a100e">4</text>
+  <text x="782" y="310" class="sans" fill="#fef3c7">Quote to Handoff</text>
+  <text x="758" y="330" class="sans-sm" fill="#fde68a">Select lines (V), press h to</text>
+  <text x="758" y="346" class="sans-sm" fill="#fde68a">cite exact file:line ranges</text>
+  <text x="758" y="361" class="sans-sm" fill="#f2bc5c">in your next task handoff</text>
+  <path d="M 702 296 L 744 326" stroke="#f2bc5c" stroke-width="1.4" fill="none"/>
 </svg>

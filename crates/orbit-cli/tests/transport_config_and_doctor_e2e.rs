@@ -363,7 +363,12 @@ exit 0
         &[],
     ));
 
-    let missing_socket = area.base.join("no-such-termd.sock");
+    #[cfg(unix)]
+    let missing_socket = PathBuf::from(format!("/tmp/orbit-doc-{}.sock", std::process::id()));
+    #[cfg(windows)]
+    let missing_socket = PathBuf::from(format!(r"\\.\pipe\orbit-doc-{}", std::process::id()));
+    #[cfg(unix)]
+    let _ = fs::remove_file(&missing_socket);
     let missing_socket_str = missing_socket.to_string_lossy().to_string();
 
     // Auto selection: native_termd and herdr_pane unavailable (skipped), rex_block wins.
@@ -453,18 +458,68 @@ exit 0
         "text doctor output must include the seat-model boundary guidance:\n{text}"
     );
 
-    // Now the native_termd socket exists -> first in fallback_order wins.
-    fs::write(&missing_socket, "dummy termd socket placeholder")
-        .expect("create dummy termd socket file");
-    let with_termd = success_json(&orbit_env(
+    // A stale dummy socket file must NOT fool live `hello`/`ping` probing.
+    #[cfg(unix)]
+    {
+        fs::write(&missing_socket, "stale dummy termd socket placeholder")
+            .expect("create stale dummy termd socket file");
+        let stale_probe = success_json(&orbit_env(
+            &area,
+            &["transport", "doctor", "--format", "json"],
+            &[("ORBIT_TERMD_SOCKET", missing_socket_str.as_str())],
+            &[],
+        ));
+        assert_eq!(
+            stale_probe["selected_transport"], "rex_block",
+            "stale dummy file must not mark native_termd available: {stale_probe}"
+        );
+    }
+
+    // Now start a live `orbit termd serve` listener -> first in fallback_order wins.
+    let mut termd_child = Command::new(env!("CARGO_BIN_EXE_orbit"))
+        .args(["termd", "serve", "--socket", missing_socket_str.as_str()])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn orbit termd serve");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut with_termd = json!({});
+    while std::time::Instant::now() < deadline {
+        with_termd = success_json(&orbit_env(
+            &area,
+            &["transport", "doctor", "--format", "json"],
+            &[("ORBIT_TERMD_SOCKET", missing_socket_str.as_str())],
+            &[],
+        ));
+        if with_termd["selected_transport"] == "native_termd" {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let stop_out = orbit_env(
         &area,
-        &["transport", "doctor", "--format", "json"],
-        &[("ORBIT_TERMD_SOCKET", missing_socket_str.as_str())],
+        &[
+            "termd",
+            "stop",
+            "--socket",
+            missing_socket_str.as_str(),
+            "--format",
+            "json",
+        ],
         &[],
-    ));
+        &[],
+    );
+    let _ = termd_child.wait();
+    #[cfg(unix)]
+    {
+        let _ = fs::remove_file(&missing_socket);
+        let _ = fs::remove_file(format!("{missing_socket_str}.lock"));
+        let _ = fs::remove_file(format!("{missing_socket_str}.pid"));
+    }
+    assert_exit(&stop_out, 0);
     assert_eq!(
         with_termd["selected_transport"], "native_termd",
-        "native_termd is first in fallback_order once its socket exists: {with_termd}"
+        "native_termd is first in fallback_order once live termd responds to ping: {with_termd}"
     );
     assert_eq!(with_termd["selected_seat_model"], "interactive_terminal");
 

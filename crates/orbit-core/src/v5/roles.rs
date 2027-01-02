@@ -1187,6 +1187,7 @@ mod tests {
                 host: None,
                 pid: None,
                 handle: None,
+                termd_generation: None,
                 acp_session_id: None,
                 cwd: None,
                 model: None,

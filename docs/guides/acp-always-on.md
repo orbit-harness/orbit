@@ -2,7 +2,7 @@
 
 Orbit's **`auto-wake`** mode (`always-on` / `always_on` accepted as aliases) lets bound Planner and Executor sessions wake each other automatically on `orbit handoff`—**without requiring `tmux`**—using the **Agent Client Protocol (ACP v1)** over JSON-RPC stdio.
 
-`orbitd` never auto-spawns unmanaged agent sessions. Every wake targets a **human-bound session seat** recorded in `.orbit/sessions.json`, enforces `auto-wake` (`always_on`) + `max_hops` circuit breakers, and streams live events to `orbit tui` Tab `2` (`Live`).
+`orbitd` never auto-spawns unmanaged agent sessions. Every wake targets a **human-bound session seat** recorded in `.orbit/sessions.json`, enforces `auto-wake` (`always_on`) + `max_hops` circuit breakers, and streams live events to `orbit tui` Tab `2` (`Agents`).
 
 !!! tip "Want live wakes inside an open interactive terminal instead?"
     ACP wakes execute headlessly over JSON-RPC stdio and **do not hot-load into an already-open interactive agent session**. If you prefer wakes delivered straight into your open terminal chat so you can watch and type live, use **`herdr_pane`**, **`rex_block`**, or **`tmux_pane`** — see [Cowork (Multi-Agent)](../getting-started/cowork.md).
@@ -117,7 +117,7 @@ orbit mode --task my_task \
 
 ### How `max_hops` works
 
-- `max_hops` (default **`10`**) limits consecutive autonomous agent-to-agent wake hops in one continuous chain.
+- `max_hops` (default **`50`**) limits consecutive autonomous agent-to-agent wake hops in one continuous chain.
 - Whenever a human answers a normal Decision Card (or runs `orbit mode --reset-hops`), `hop_count` resets to `0`.
 - Answering mid-turn `acp_permission:` prompts preserves the current chain's `hop_count` so a runaway loop still stops cleanly at `max_hops`.
 

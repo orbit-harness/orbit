@@ -301,7 +301,8 @@ class AssetTests(unittest.TestCase):
         self.assertIn("Low contextual aggressiveness", readme)
         self.assertNotIn("Low prompt intrusion", readme)
         self.assertNotIn("No ownership of a project's", readme)
-        self.assertIn("assets/orbit-arch.jpg", readme)
+        self.assertIn("docs/assets/tui-board-annotated.svg", readme)
+        self.assertNotIn("assets/orbit-arch.jpg", readme)
         self.assertTrue((ROOT / "assets/orbit-arch.jpg").is_file())
         self.assertFalse((ROOT / "assets/blueberry_v1.jpeg").exists())
         self.assertFalse((ROOT / "assets/orbit_v1.jpeg").exists())
@@ -541,13 +542,14 @@ class AssetTests(unittest.TestCase):
             "[English](README.md)",
             "examples/README.md",
             "https://github.com/orbit-harness/orbit/blob/main/INSTALL.md",
-            "assets/orbit-arch.jpg",
+            "docs/assets/tui-board-annotated.svg",
             "## 模块化架构",
             "## 核心特性",
             "## 设计理念",
             "## 低成本上下文开销与按需隔离实验结果",
         ):
             self.assertIn(required, zh)
+        self.assertNotIn("assets/orbit-arch.jpg", zh)
         self.assertEqual(zh.count("缺失或不明确"), 3, "Chinese README prompts must preserve ask-first guards")
         self.assertEqual(zh.count("全程使用简体中文回复"), 3, "Chinese README prompts must request Chinese replies")
 

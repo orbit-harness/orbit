@@ -1209,7 +1209,10 @@ async fn process_single_ticket(
     let gate = watchdog::readiness(&wake_ctx);
     let terminal = matches!(
         seat.transport,
-        TransportKind::TmuxPane | TransportKind::RexBlock | TransportKind::HerdrPane
+        TransportKind::NativeTermd
+            | TransportKind::TmuxPane
+            | TransportKind::RexBlock
+            | TransportKind::HerdrPane
     );
     let readiness = match gate {
         Some(r)
@@ -1475,6 +1478,37 @@ async fn process_single_ticket(
                 card_id: None,
             }
         }
+        DeliveryStatus::Aborted { reason, detail } => {
+            // Human input or modal preempted after text hit PTY: terminal without opening a
+            // failure Decision Card and NEVER auto-retried.
+            record_fail_closed(
+                cfg,
+                root,
+                ticket,
+                role,
+                Some(&seat.session_id),
+                seat.transport.as_str(),
+                &reason,
+                detail,
+                false,
+                local_effects,
+            )
+            .await
+        }
+        DeliveryStatus::Unverifiable { reason, detail } => {
+            record_unverifiable(
+                cfg,
+                root,
+                ticket,
+                role,
+                Some(&seat.session_id),
+                seat.transport.as_str(),
+                &reason,
+                detail,
+                local_effects,
+            )
+            .await
+        }
         DeliveryStatus::FailedClosed { reason, detail } => {
             record_fail_closed(
                 cfg,
@@ -1582,6 +1616,80 @@ async fn record_fail_closed(
         task_id: ticket.task_id.clone(),
         transport: transport.to_string(),
         status: EffectStatus::Failed,
+        detail,
+        card_id,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn record_unverifiable(
+    cfg: &LaneConfig,
+    root: &Path,
+    ticket: &InboxMessage,
+    role: &str,
+    session_id: Option<&str>,
+    transport: &str,
+    reason: &str,
+    detail: String,
+    local_effects: &mut Vec<EffectRecord>,
+) -> LaneOutcome {
+    let card_id = open_fail_closed_card(
+        root,
+        &ticket.task_id,
+        reason,
+        format!("Unverifiable wake ({reason}) for role '{role}'"),
+        detail.clone(),
+        cfg.timeout_secs,
+    )
+    .ok();
+
+    let attempt = EffectJournal::attempt_count_for_ticket(local_effects, &ticket.id).max(1);
+    let ts = now_board_timestamp();
+    let rec = EffectRecord {
+        seat_key: ticket.target_seat.clone().filter(|key| !key.contains('/')),
+        effect_id: EffectRecord::make_id(&ticket.id, EffectStatus::Unverifiable, attempt, &ts),
+        ticket_id: ticket.id.clone(),
+        task_id: ticket.task_id.clone(),
+        target_role: role.to_string(),
+        session_id: session_id.map(str::to_string),
+        transport: transport.to_string(),
+        status: EffectStatus::Unverifiable,
+        attempt,
+        detail: detail.clone(),
+        card_id: card_id.clone(),
+        ts,
+        defer_reason: None,
+        deferred_since_ms: None,
+        next_retry_at_ms: None,
+        consecutive_defers: None,
+    };
+    let _ = EffectJournal::append(root, &rec, cfg.timeout_secs);
+    local_effects.push(rec);
+
+    if card_id.is_some() {
+        let _ = run_transition_hooks(
+            root,
+            HookEvent::OnCard,
+            &ticket.task_id,
+            &json!({
+                "ticket_id": ticket.id,
+                "task_id": ticket.task_id,
+                "role": role,
+                "reason": reason,
+                "card_id": card_id,
+            }),
+            cfg.trust_file.as_deref(),
+            cfg.timeout_secs,
+        )
+        .await;
+    }
+
+    LaneOutcome {
+        role: role.to_string(),
+        ticket_id: ticket.id.clone(),
+        task_id: ticket.task_id.clone(),
+        transport: transport.to_string(),
+        status: EffectStatus::Unverifiable,
         detail,
         card_id,
     }

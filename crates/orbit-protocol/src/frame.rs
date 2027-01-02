@@ -32,6 +32,8 @@ pub enum FrameKind {
     Facts = 0x08,
     SizeControl = 0x09,
     Close = 0x0A,
+    /// Ordered resync barrier sent immediately before a fresh `DATA_OUT` VT snapshot.
+    Resync = 0x0B,
 }
 
 impl FrameKind {
@@ -47,6 +49,7 @@ impl FrameKind {
             0x08 => Ok(Self::Facts),
             0x09 => Ok(Self::SizeControl),
             0x0A => Ok(Self::Close),
+            0x0B => Ok(Self::Resync),
             other => Err(ProtocolError::UnknownFrameKind(other)),
         }
     }
@@ -147,6 +150,10 @@ impl Frame {
 
     pub fn close(channel_id: u32, close: &ClosePayload) -> Result<Self, ProtocolError> {
         Self::new(channel_id, FrameKind::Close, serde_json::to_vec(close)?)
+    }
+
+    pub fn resync(channel_id: u32, resync: &ResyncPayload) -> Result<Self, ProtocolError> {
+        Self::new(channel_id, FrameKind::Resync, serde_json::to_vec(resync)?)
     }
 
     /// Encode this frame into big-endian wire bytes (9-byte header + payload).
@@ -368,6 +375,89 @@ fn default_quiet_window_ms() -> u64 {
     DEFAULT_QUIET_WINDOW_MS
 }
 
+/// Wire-level terminal input/output mode snapshot (decoupled from `orbit-vt`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WireTermModes {
+    #[serde(default)]
+    pub alt_screen: bool,
+    #[serde(default)]
+    pub application_cursor: bool,
+    #[serde(default)]
+    pub application_keypad: bool,
+    #[serde(default)]
+    pub bracketed_paste: bool,
+    #[serde(default)]
+    pub focus_events: bool,
+    #[serde(default)]
+    pub mouse_report_click: bool,
+    #[serde(default)]
+    pub mouse_drag: bool,
+    #[serde(default)]
+    pub mouse_motion: bool,
+    #[serde(default)]
+    pub sgr_mouse: bool,
+    #[serde(default)]
+    pub kitty_keyboard_flags: u8,
+    #[serde(default)]
+    pub synchronized_output: bool,
+    #[serde(default = "default_true")]
+    pub show_cursor: bool,
+}
+
+impl Default for WireTermModes {
+    fn default() -> Self {
+        Self {
+            alt_screen: false,
+            application_cursor: false,
+            application_keypad: false,
+            bracketed_paste: false,
+            focus_events: false,
+            mouse_report_click: false,
+            mouse_drag: false,
+            mouse_motion: false,
+            sgr_mouse: false,
+            kitty_keyboard_flags: 0,
+            synchronized_output: false,
+            show_cursor: true,
+        }
+    }
+}
+
+/// Ordered `RESYNC` (`0x0B`) barrier payload emitted right before a fresh `DATA_OUT` snapshot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResyncPayload {
+    pub history_end_line: u64,
+    pub cols: u16,
+    pub rows: u16,
+    #[serde(default)]
+    pub modes: WireTermModes,
+    #[serde(default)]
+    pub generation: u64,
+    #[serde(default)]
+    pub snapshot_bytes: usize,
+}
+
+/// Authoritative external seat runtime state supplied by `orbitd` on `session.inject_wake`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExternalSeatStatus {
+    Idle,
+    Working,
+    Blocked,
+    Crashed,
+    Stalled,
+}
+
+/// Terminal recorded outcome for an `op_id` inside `termd`'s bounded dedup table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OpOutcome {
+    Written,
+    Aborted,
+    Uncertain,
+    CanceledBeforeWrite,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AutomaticInputPayload {
     pub ticket_id: String,
@@ -381,6 +471,8 @@ pub struct AutomaticInputPayload {
     pub require_empty_draft: bool,
     #[serde(default = "default_quiet_window_ms")]
     pub quiet_window_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seat_status: Option<ExternalSeatStatus>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

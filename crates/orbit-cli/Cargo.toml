@@ -12,9 +12,10 @@ name = "orbit"
 path = "src/main.rs"
 
 [features]
-default = ["tui", "daemon"]
+default = ["tui", "daemon", "termd"]
 tui = ["dep:orbit-tui"]
 daemon = ["dep:orbitd", "dep:tokio"]
+termd = ["dep:orbit-termd", "dep:orbit-protocol", "dep:tokio"]
 
 [package.metadata.binstall]
 pkg-url = "{ repo }/releases/download/v{ version }/orbit-v{ version }-{ target }{ archive-suffix }"
@@ -35,6 +36,8 @@ chrono.workspace = true
 clap.workspace = true
 orbit-actions = { path = "../orbit-actions" }
 orbit-core = { path = "../orbit-core" }
+orbit-protocol = { path = "../orbit-protocol", optional = true }
+orbit-termd = { path = "../orbit-termd", optional = true }
 orbit-tui = { path = "../orbit-tui", optional = true }
 orbitd = { path = "../orbitd", optional = true }
 serde.workspace = true

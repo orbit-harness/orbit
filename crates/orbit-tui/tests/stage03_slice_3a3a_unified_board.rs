@@ -23,7 +23,6 @@ use ratatui::crossterm::event::{
     KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use ratatui::layout::Rect;
-use ratatui::style::Modifier;
 
 mod common;
 
@@ -255,55 +254,65 @@ fn top_bar_adaptive_two_row_underline_and_border_mode_auto() {
     let mut state = new_state(tmp.path(), "modern_task", false, 120, 30);
     state.focus = FocusPane::Main;
 
-    // Normal height (>= 16): 2-row top bar with accent `━` underline on row 1, bracketless tabs.
+    // Unified 1-row top bar with breadcrumb on left and capsule tabs on right.
     let ui = compute_layout(&state, Rect::new(0, 0, 120, 30));
-    assert_eq!(ui.top_bar.height, 2);
+    assert_eq!(ui.top_bar.height, 1);
     let buf = render_buf(&state, 120, 30);
     let text = buf_text(&buf);
     let row0 = text.lines().next().unwrap();
-    let row1 = text.lines().nth(1).unwrap();
+    assert!(row0.contains("orbit"));
+    assert!(row0.contains("modern_task"));
     assert!(row0.contains("Board"));
     assert!(row0.contains("Files"));
     assert!(row0.contains("Diff"));
     assert!(!row0.contains("[1 Board]"));
-    assert!(row1.contains('━'));
 
-    // BorderMode::Auto defaults to borderless Terminal theme with 1-col `│` hairline + `▎` accent stripe.
-    assert_eq!(state.theme.kind, ThemeKind::Terminal);
+    // Active tab capsule uses `surface_2` bg + `border_focus` fg.
+    let mode_rect = ui.mode_pills[0].0;
+    assert_eq!(
+        buf[(mode_rect.x + 1, mode_rect.y)].bg,
+        Theme::obsidian().surface_2
+    );
+    assert_eq!(
+        buf[(mode_rect.x + 1, mode_rect.y)].fg,
+        Theme::obsidian().border_focus
+    );
+
+    // Default theme is Obsidian with BorderMode::Auto rendering rounded frames.
+    assert_eq!(state.theme.kind, ThemeKind::Obsidian);
     assert_eq!(state.border_mode, BorderMode::Auto);
-    assert_eq!(buf[(34, 2)].symbol(), "│");
-    assert_eq!(buf[(35, 2)].symbol(), "▎");
-    assert_eq!(buf[(35, 2)].fg, Theme::terminal().accent);
+    assert_eq!(buf[(ui.main_area.x, ui.main_area.y)].symbol(), "╭");
+    assert_eq!(
+        buf[(ui.main_area.x, ui.main_area.y)].fg,
+        Theme::obsidian().border_focus
+    );
 
-    // Switching to Dark uses surface-elevated `bg` gutter + `panel_bg` pane body.
-    state.set_theme_kind(ThemeKind::Dark);
-    let dark_buf = render_buf(&state, 120, 30);
-    assert_eq!(dark_buf[(34, 2)].bg, Theme::dark().bg);
-    assert_eq!(dark_buf[(35, 2)].symbol(), "▎");
-    assert_eq!(dark_buf[(35, 2)].fg, Theme::dark().accent);
-    state.set_theme_kind(ThemeKind::Terminal);
+    // Switching to Slate updates surface & focus palette cleanly.
+    state.set_theme_kind(ThemeKind::Slate);
+    let slate_buf = render_buf(&state, 120, 30);
+    assert_eq!(
+        slate_buf[(ui.main_area.x, ui.main_area.y)].fg,
+        Theme::slate().border_focus
+    );
+    state.set_theme_kind(ThemeKind::Obsidian);
 
-    // Live `B` toggle switches Auto -> Box -> None -> Auto.
-    state.reduce(key(KeyCode::Char('B')));
-    assert_eq!(state.border_mode, BorderMode::Box);
-    let box_buf = render_buf(&state, 120, 30);
-    assert_eq!(box_buf[(34, 2)].symbol(), "┌");
-
+    // Live `B` toggle switches Auto -> None -> Box -> Auto.
     state.reduce(key(KeyCode::Char('B')));
     assert_eq!(state.border_mode, BorderMode::None);
+    let borderless_buf = render_buf(&state, 120, 30);
+    assert_eq!(
+        borderless_buf[(ui.main_area.x, ui.main_area.y)].symbol(),
+        "▎"
+    );
+
+    state.reduce(key(KeyCode::Char('B')));
+    assert_eq!(state.border_mode, BorderMode::Box);
     state.reduce(key(KeyCode::Char('B')));
     assert_eq!(state.border_mode, BorderMode::Auto);
 
-    // Cramped height (< 16): adaptive 1-row top bar with UNDERLINED modifier instead of 2nd row.
+    // Compact height keeps 1-row top bar cleanly aligned.
     let small_ui = compute_layout(&state, Rect::new(0, 0, 120, 14));
     assert_eq!(small_ui.top_bar.height, 1);
-    let small_buf = render_buf(&state, 120, 14);
-    let mode_rect = small_ui.mode_pills[0].0;
-    assert!(
-        small_buf[(mode_rect.x, mode_rect.y)]
-            .modifier
-            .contains(Modifier::UNDERLINED)
-    );
 }
 
 #[test]
@@ -355,7 +364,8 @@ fn rail_explores_stages_and_assets_and_single_sidebar_hides_rail_in_files_and_di
     assert_eq!(state.active_mode, ViewMode::Files);
     let files_ui = compute_layout(&state, Rect::new(0, 0, 140, 36));
     assert!(files_ui.rail_area.is_none());
-    assert_eq!(files_ui.files_tree_area.expect("files tree").x, 0);
+    // Unified ShellLayout keeps 1-cell outer margin (`x == 1`) aligned across Board/Agents/Files/Diff.
+    assert_eq!(files_ui.files_tree_area.expect("files tree").x, 1);
     // `Tab` switches focus cleanly between Tree and Code inside Files mode.
     assert!(!state.files.focus_code);
     state.reduce(key(KeyCode::Tab));
@@ -363,12 +373,16 @@ fn rail_explores_stages_and_assets_and_single_sidebar_hides_rail_in_files_and_di
     state.reduce(key(KeyCode::Tab));
     assert!(!state.files.focus_code);
 
-    // `4 Diff` also hides Board rail for full width.
+    // `4 Diff` hides Board rail and aligns its Changes sidebar + Diff viewer identically to Board/Files.
     state.reduce(key(KeyCode::Char('4')));
     assert_eq!(state.active_mode, ViewMode::Diff);
     let diff_ui = compute_layout(&state, Rect::new(0, 0, 140, 36));
     assert!(diff_ui.rail_area.is_none());
-    assert_eq!(diff_ui.main_area.x, 0);
+    assert_eq!(
+        diff_ui.diff_files_area.expect("diff sidebar").x,
+        files_ui.files_tree_area.expect("files tree").x
+    );
+    assert_eq!(diff_ui.main_area, files_ui.main_area);
 
     // `1 Board` restores Board rail.
     state.reduce(key(KeyCode::Char('1')));
@@ -668,8 +682,8 @@ fn live_runtime_sync_tracks_orbitd_working_queued_idle_and_exited() {
         "ACP permission cards should stay in Live, not clutter Board:\n{perm_board}"
     );
     assert!(
-        perm_board.contains("[PERM · 2 Live]"),
-        "expected compact `[PERM · 2 Live]` badge on planner row:\n{perm_board}"
+        perm_board.contains("[PERM · 2 Agents]"),
+        "expected compact `[PERM · 2 Agents]` badge on planner row:\n{perm_board}"
     );
     // Dismissing the pending ACP permission card restores normal activity tracking for step 2.
     {
@@ -729,8 +743,8 @@ fn live_runtime_sync_tracks_orbitd_working_queued_idle_and_exited() {
     let off_screen = buf_text(&render_buf(&state, 180, 44));
     let off_last = off_screen.lines().last().unwrap_or("");
     assert!(
-        off_last.contains("⚠ orbitd off"),
-        "expected permanent `⚠ orbitd off` when pid.json removed, got: {off_last}"
+        off_last.contains("orbitd off"),
+        "expected permanent `orbitd off` when pid.json removed, got: {off_last}"
     );
 
     // Permanent `orbitd` indicator remains visible across Live, Files, and Diff tabs too.
@@ -744,8 +758,8 @@ fn live_runtime_sync_tracks_orbitd_working_queued_idle_and_exited() {
         let tab_screen = buf_text(&render_buf(&state, 180, 44));
         let tab_last = tab_screen.lines().last().unwrap_or("");
         assert!(
-            tab_last.contains("⚠ orbitd off"),
-            "expected permanent `⚠ orbitd off` in {mode:?} status bar, got: {tab_last}"
+            tab_last.contains("orbitd off"),
+            "expected permanent `orbitd off` in {mode:?} status bar, got: {tab_last}"
         );
     }
 
@@ -808,14 +822,14 @@ fn startup_daemon_health_check_modal_handles_healthy_stopped_stale_readonly_and_
 
     seed_v5_task(root, "ao_task");
 
-    // 1. Stopped daemon with active `auto-wake` task -> opens 3-option Health Check modal.
+    // 1. Stopped daemon + stopped termd with active `auto-wake` task -> opens 4-option Health Check modal.
     let mut state = new_state(root, "ao_task", false, 140, 34);
     assert!(state.check_startup_daemon_health().is_empty());
     assert!(state.modal.is_some());
     let modal_buf = render_buf(&state, 140, 34);
     let modal_screen = buf_text(&modal_buf);
     assert!(
-        modal_screen.contains("orbitd Health Check"),
+        modal_screen.contains("orbitd & termd Health Check"),
         "{modal_screen}"
     );
     assert!(
@@ -823,15 +837,19 @@ fn startup_daemon_health_check_modal_handles_healthy_stopped_stale_readonly_and_
         "{modal_screen}"
     );
     assert!(
-        modal_screen.contains("[1] Start orbitd (background)"),
+        modal_screen.contains("[1] Start orbitd + termd (background)"),
         "{modal_screen}"
     );
     assert!(
-        modal_screen.contains("[2] Always start automatically"),
+        modal_screen.contains("[2] Start orbitd only (background)"),
         "{modal_screen}"
     );
     assert!(
-        modal_screen.contains("[3] Don't ask again for this project"),
+        modal_screen.contains("[3] Always start automatically"),
+        "{modal_screen}"
+    );
+    assert!(
+        modal_screen.contains("[4] Don't ask again for this project"),
         "{modal_screen}"
     );
     // Backdrop outside popup must be dimmed for clear foreground/background separation.
@@ -841,11 +859,38 @@ fn startup_daemon_health_check_modal_handles_healthy_stopped_stale_readonly_and_
             .contains(ratatui::style::Modifier::DIM),
         "expected dimmed modal backdrop outside popup"
     );
-    // Double-line border distinguishes modal frame from pane borders.
-    assert!(modal_screen.contains('╔'), "{modal_screen}");
-    // Pressing Enter on option 1 starts orbitd and closes the modal.
+    // Rounded border frames modal cleanly over dimmed backdrop.
+    assert!(modal_screen.contains('╭'), "{modal_screen}");
+    // Pressing Enter on option 1 starts both orbitd + termd and closes the modal.
     let actions = state.reduce(key(KeyCode::Enter));
-    assert_eq!(actions, vec![AppAction::StartDaemon]);
+    assert_eq!(actions, vec![AppAction::StartDaemon, AppAction::StartTermd]);
+    assert!(state.modal.is_none());
+
+    // Choosing option [2] starts orbitd only without termd.
+    assert!(state.check_startup_daemon_health().is_empty());
+    assert!(state.modal.is_some());
+    let orbitd_only_actions = state.reduce(key(KeyCode::Char('2')));
+    assert_eq!(orbitd_only_actions, vec![AppAction::StartDaemon]);
+    assert!(state.modal.is_none());
+
+    // When termd is already running, falls back to clean 3-option orbitd Health Check.
+    assert!(
+        state
+            .check_startup_daemon_health_with_termd(true)
+            .is_empty()
+    );
+    assert!(state.modal.is_some());
+    let termd_up_screen = buf_text(&render_buf(&state, 140, 34));
+    assert!(
+        termd_up_screen.contains("orbitd Health Check"),
+        "{termd_up_screen}"
+    );
+    assert!(
+        termd_up_screen.contains("[1] Start orbitd (background)"),
+        "{termd_up_screen}"
+    );
+    let termd_up_actions = state.reduce(key(KeyCode::Enter));
+    assert_eq!(termd_up_actions, vec![AppAction::StartDaemon]);
     assert!(state.modal.is_none());
 
     // Pressing Esc dismisses cleanly without starting or persisting preference.
@@ -861,7 +906,7 @@ fn startup_daemon_health_check_modal_handles_healthy_stopped_stale_readonly_and_
     assert!(ro_state.check_startup_daemon_health().is_empty());
     assert!(ro_state.modal.is_none());
 
-    // 3. Running daemon -> healthy, never opens modal.
+    // 3. Running daemon (without bound native_termd seats) -> healthy, never opens modal even if termd is off.
     fs::create_dir_all(root.join(".orbit/daemon")).unwrap();
     fs::write(
         root.join(".orbit/daemon/pid.json"),
@@ -872,8 +917,140 @@ fn startup_daemon_health_check_modal_handles_healthy_stopped_stale_readonly_and_
     assert!(healthy.check_startup_daemon_health().is_empty());
     assert!(healthy.modal.is_none());
 
-    // 4. Pure `manual` repo with cleanly stopped daemon -> never nags.
+    // 3b. Running daemon WITH a bound native_termd seat and stopped termd -> offers 3-option Start orbit-termd modal.
+    orbit_core::v5::sessions::bind_role(
+        root,
+        orbit_core::v5::sessions::BindRoleRequest {
+            task_id: "ao_task".to_string(),
+            role: "executor".to_string(),
+            session_id: "executor/termd-1".to_string(),
+            transport: orbit_core::v5::sessions::TransportKind::NativeTermd,
+            harness: Some("pi".to_string()),
+            pid: Some(std::process::id()),
+            cwd: Some(root.display().to_string()),
+            handle: Some("termd://term_test_1".to_string()),
+            host: None,
+            acp_session_id: None,
+            model: None,
+            thinking: None,
+            replace: true,
+            liveness_override: None,
+        },
+        5.0,
+    )
+    .unwrap();
+    let mut termd_needed = new_state(root, "ao_task", false, 140, 34);
+    assert!(
+        termd_needed
+            .check_startup_daemon_health_with_termd(false)
+            .is_empty()
+    );
+    assert!(termd_needed.modal.is_some());
+    let termd_only_screen = buf_text(&render_buf(&termd_needed, 140, 34));
+    assert!(
+        termd_only_screen.contains("[1] Start orbit-termd (background)"),
+        "{termd_only_screen}"
+    );
+    let termd_start_actions = termd_needed.reduce(key(KeyCode::Enter));
+    assert_eq!(termd_start_actions, vec![AppAction::StartTermd]);
+    assert!(termd_needed.modal.is_none());
+    // When termd IS running, no modal opens.
+    assert!(
+        termd_needed
+            .check_startup_daemon_health_with_termd(true)
+            .is_empty()
+    );
+    assert!(termd_needed.modal.is_none());
+
+    // 3c. Running daemon WITH a bound native_termd seat on a `manual`-only task -> MUST NOT prompt or auto-start termd.
+    set_task_execution_policy(
+        root,
+        "ao_task",
+        "planner/p1",
+        ExecutionMode::Manual,
+        None,
+        None,
+        None,
+        false,
+        None,
+        5.0,
+    )
+    .unwrap();
+    let mut manual_with_native_seat = new_state(root, "ao_task", false, 140, 34);
+    assert!(
+        manual_with_native_seat
+            .check_startup_daemon_health_with_termd(false)
+            .is_empty()
+    );
+    assert!(
+        manual_with_native_seat.modal.is_none(),
+        "manual-only task with native_termd seat must not prompt for termd when orbitd is running"
+    );
+
+    // 3d. Explicit `backends.native_termd.enabled = false` under `transport.default = "auto"` ->
+    //     never offers or starts termd (falls back to 3-option orbitd-only modal).
+    set_task_execution_policy(
+        root,
+        "ao_task",
+        "planner/p1",
+        ExecutionMode::AlwaysOn,
+        None,
+        None,
+        None,
+        false,
+        None,
+        5.0,
+    )
+    .unwrap();
+    let repo_settings_path = root.join(".orbit/settings.json");
+    fs::write(
+        &repo_settings_path,
+        r#"{"schema_version":1,"transport":{"default":"auto","backends":{"native_termd":{"enabled":false}}}}"#,
+    )
+    .unwrap();
+    let mut disabled_termd_up_orbitd = new_state(root, "ao_task", false, 140, 34);
+    assert!(
+        disabled_termd_up_orbitd
+            .check_startup_daemon_health_with_termd(false)
+            .is_empty()
+    );
+    assert!(
+        disabled_termd_up_orbitd.modal.is_none(),
+        "disabled native_termd must not prompt for termd when orbitd is running"
+    );
     fs::remove_file(root.join(".orbit/daemon/pid.json")).unwrap();
+    let mut disabled_termd_down_orbitd = new_state(root, "ao_task", false, 140, 34);
+    assert!(
+        disabled_termd_down_orbitd
+            .check_startup_daemon_health_with_termd(false)
+            .is_empty()
+    );
+    assert!(disabled_termd_down_orbitd.modal.is_some());
+    let disabled_screen = buf_text(&render_buf(&disabled_termd_down_orbitd, 140, 34));
+    assert!(
+        disabled_screen.contains("[1] Start orbitd (background)")
+            && !disabled_screen.contains("Start orbitd + termd"),
+        "disabled native_termd must show 3-option orbitd-only modal: {disabled_screen}"
+    );
+    assert_eq!(
+        disabled_termd_down_orbitd.reduce(key(KeyCode::Enter)),
+        vec![AppAction::StartDaemon]
+    );
+    let _ = fs::remove_file(&repo_settings_path);
+
+    orbit_core::v5::sessions::unbind_role(
+        root,
+        orbit_core::v5::sessions::UnbindRoleRequest {
+            task_id: "ao_task".to_string(),
+            role: "executor".to_string(),
+            session_id: Some("executor/termd-1".to_string()),
+            force: true,
+        },
+        5.0,
+    )
+    .unwrap();
+
+    // 4. Pure `manual` repo with cleanly stopped daemon -> never nags.
     set_task_execution_policy(
         root,
         "ao_task",
@@ -923,25 +1100,28 @@ fn startup_daemon_health_check_modal_handles_healthy_stopped_stale_readonly_and_
         "{stale_screen}"
     );
 
-    // 6. Choosing option [2] ("Always start automatically") saves global consent and auto-starts on next launch.
-    let auto_actions = stale_state.reduce(key(KeyCode::Char('2')));
-    assert_eq!(auto_actions, vec![AppAction::StartDaemon]);
+    // 6. Choosing option [3] ("Always start automatically") saves global consent and auto-starts on next launch.
+    let auto_actions = stale_state.reduce(key(KeyCode::Char('3')));
+    assert_eq!(
+        auto_actions,
+        vec![AppAction::StartDaemon, AppAction::StartTermd]
+    );
     assert!(stale_state.modal.is_none());
     let mut auto_next = new_state(root, "ao_task", false, 140, 34);
     assert_eq!(
         auto_next.check_startup_daemon_health(),
-        vec![AppAction::StartDaemon]
+        vec![AppAction::StartDaemon, AppAction::StartTermd]
     );
     assert!(auto_next.modal.is_none());
 
-    // 7. Resetting global auto-start and choosing option [3] ("Don't ask again for this project")
+    // 7. Resetting global auto-start and choosing option [4] ("Don't ask again for this project")
     //    writes per-repo `daemon_prompt: "never"` so future launches stay quiet.
     orbit_core::install::save_global_daemon_auto_start(false).unwrap();
     let mut never_state = new_state(root, "ao_task", false, 140, 34);
     assert!(never_state.check_startup_daemon_health().is_empty());
     assert!(never_state.modal.is_some());
-    let opt3_actions = never_state.reduce(key(KeyCode::Char('3')));
-    assert!(opt3_actions.is_empty());
+    let opt4_actions = never_state.reduce(key(KeyCode::Char('4')));
+    assert!(opt4_actions.is_empty());
     let mut after_never = new_state(root, "ao_task", false, 140, 34);
     assert!(after_never.check_startup_daemon_health().is_empty());
     assert!(after_never.modal.is_none());
@@ -1001,7 +1181,7 @@ fn board_scroll_clamps_to_max_and_status_bar_chips_are_clickable() {
     let ui2 = compute_layout(&state, Rect::new(0, 0, 140, 30));
     let theme_chip2 = ui2.status_theme_chip.unwrap_or(theme_chip);
     state.reduce(click(theme_chip2.x + 1, theme_chip2.y));
-    assert_eq!(state.theme.kind, ThemeKind::Gray);
+    assert_eq!(state.theme.kind, ThemeKind::Slate);
 }
 
 #[test]
@@ -1010,13 +1190,13 @@ fn board_current_state_semantic_highlights_line_spacing_and_no_doc_tab_bar() {
     let tmp = TempRoot::new("state_highlights");
     seed_v5_task(tmp.path(), "color_task");
 
-    let mut state = new_state(tmp.path(), "color_task", false, 140, 48);
-    state.set_theme_kind(ThemeKind::Gray);
-    let ui = compute_layout(&state, Rect::new(0, 0, 140, 48));
+    let mut state = new_state(tmp.path(), "color_task", false, 140, 52);
+    state.set_theme_kind(ThemeKind::Slate);
+    let ui = compute_layout(&state, Rect::new(0, 0, 140, 52));
     // Redundant doc-tab bar is removed.
     assert!(ui.doc_tab_bar.is_none());
 
-    let buf = render_buf(&state, 140, 48);
+    let buf = render_buf(&state, 140, 52);
     let screen = buf_text(&buf);
     let theme = state.theme;
 
@@ -1349,8 +1529,8 @@ fn worktree_visibility_in_top_bar_board_header_and_readonly_rail_section() {
     let screen_expanded = buf_text(&render_buf(&state, 160, 44));
     assert!(
         screen_expanded.contains("fix/isolated")
-            && screen_expanded.contains("    task_wt")
-            && screen_expanded.contains("    task_m1")
+            && (screen_expanded.contains("   task_wt"))
+            && (screen_expanded.contains("   task_m1"))
             && screen_expanded.contains("    task_m2"),
         "expanded WORKTREES rail must render 2-level indented branch -> task rows: {screen_expanded}"
     );

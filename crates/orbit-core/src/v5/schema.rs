@@ -22,7 +22,7 @@ fn is_zero_usize(v: &usize) -> bool {
 }
 
 pub fn default_max_hops() -> u32 {
-    10
+    50
 }
 
 pub fn default_restart_limit() -> u32 {
@@ -214,6 +214,8 @@ pub struct RoleSeat {
     pub pid: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handle: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub termd_generation: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acp_session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

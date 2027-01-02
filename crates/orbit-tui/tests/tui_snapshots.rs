@@ -238,7 +238,7 @@ fn scenario_01_responsive_breakpoints_and_ascii_fallback() {
         "single_stage",
     );
 
-    for (width, height, expected_rail) in [(140, 40, 34), (100, 30, 26), (80, 24, 20)] {
+    for (width, height, expected_rail) in [(140, 40, 27), (100, 30, 27), (80, 24, 26)] {
         let state = fx.app(Some("needs_ok"), false, false, width, height);
         assert_eq!(state.rail_width(), expected_rail);
         let ui = orbit_tui::layout::compute_layout(
@@ -277,7 +277,7 @@ fn scenario_01_responsive_breakpoints_and_ascii_fallback() {
 
     let non_ascii = fx.app(Some("needs_ok"), false, false, 100, 30);
     let non_ascii_screen = render_screen(&non_ascii, 100, 30);
-    for glyph in ['▸', '▾', '●', '…', '━'] {
+    for glyph in ['▸', '▾', '●', '╭', '▎'] {
         assert!(
             non_ascii_screen.contains(glyph),
             "non-ASCII snapshot should contain {glyph}"

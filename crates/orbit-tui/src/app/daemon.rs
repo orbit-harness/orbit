@@ -105,45 +105,127 @@ impl AppState {
         }
     }
 
-    pub(super) fn apply_daemon_health_choice(&mut self, choice: usize) -> Vec<AppAction> {
-        match choice {
-            0 => self.trigger_start_daemon(),
-            1 => {
-                if let Err(e) = orbit_core::install::save_global_daemon_auto_start(true) {
-                    self.set_toast(
-                        ToastLevel::Warn,
-                        format!("Starting orbitd (could not save preference: {})", e.message),
-                    );
+    pub(super) fn apply_daemon_health_choice(
+        &mut self,
+        choice: usize,
+        orbitd_running: bool,
+        termd_running: bool,
+        offer_termd: bool,
+    ) -> Vec<AppAction> {
+        let start_both = !orbitd_running && offer_termd && !termd_running;
+        let termd_only = orbitd_running && offer_termd && !termd_running;
+        if start_both {
+            match choice {
+                0 => {
+                    let mut actions = self.trigger_start_daemon();
+                    actions.extend(self.trigger_start_termd());
+                    actions
                 }
-                self.trigger_start_daemon()
-            }
-            2 => {
-                match orbit_core::install::save_repo_daemon_prompt(&self.root, "never") {
-                    Ok(_) => self.set_toast(
-                        ToastLevel::Info,
-                        "Won't prompt to start orbitd for this project (click bottom bar anytime)",
-                    ),
-                    Err(e) => self.set_toast(
-                        ToastLevel::Warn,
-                        format!("Could not save project preference: {}", e.message),
-                    ),
+                1 => self.trigger_start_daemon(),
+                2 => {
+                    if let Err(e) = orbit_core::install::save_global_daemon_auto_start(true) {
+                        self.set_toast(
+                            ToastLevel::Warn,
+                            format!(
+                                "Starting daemons (could not save preference: {})",
+                                e.message
+                            ),
+                        );
+                    }
+                    let mut actions = self.trigger_start_daemon();
+                    actions.extend(self.trigger_start_termd());
+                    actions
                 }
-                Vec::new()
+                3 => {
+                    match orbit_core::install::save_repo_daemon_prompt(&self.root, "never") {
+                        Ok(_) => self.set_toast(
+                            ToastLevel::Info,
+                            "Won't prompt to start daemons for this project (click bottom bar anytime)",
+                        ),
+                        Err(e) => self.set_toast(
+                            ToastLevel::Warn,
+                            format!("Could not save project preference: {}", e.message),
+                        ),
+                    }
+                    Vec::new()
+                }
+                _ => Vec::new(),
             }
-            _ => Vec::new(),
+        } else if termd_only {
+            match choice {
+                0 => self.trigger_start_termd(),
+                1 => {
+                    if let Err(e) = orbit_core::install::save_global_daemon_auto_start(true) {
+                        self.set_toast(
+                            ToastLevel::Warn,
+                            format!("Starting termd (could not save preference: {})", e.message),
+                        );
+                    }
+                    self.trigger_start_termd()
+                }
+                2 => {
+                    match orbit_core::install::save_repo_daemon_prompt(&self.root, "never") {
+                        Ok(_) => self.set_toast(
+                            ToastLevel::Info,
+                            "Won't prompt to start daemons for this project (click bottom bar anytime)",
+                        ),
+                        Err(e) => self.set_toast(
+                            ToastLevel::Warn,
+                            format!("Could not save project preference: {}", e.message),
+                        ),
+                    }
+                    Vec::new()
+                }
+                _ => Vec::new(),
+            }
+        } else {
+            match choice {
+                0 => self.trigger_start_daemon(),
+                1 => {
+                    if let Err(e) = orbit_core::install::save_global_daemon_auto_start(true) {
+                        self.set_toast(
+                            ToastLevel::Warn,
+                            format!("Starting orbitd (could not save preference: {})", e.message),
+                        );
+                    }
+                    self.trigger_start_daemon()
+                }
+                2 => {
+                    match orbit_core::install::save_repo_daemon_prompt(&self.root, "never") {
+                        Ok(_) => self.set_toast(
+                            ToastLevel::Info,
+                            "Won't prompt to start orbitd for this project (click bottom bar anytime)",
+                        ),
+                        Err(e) => self.set_toast(
+                            ToastLevel::Warn,
+                            format!("Could not save project preference: {}", e.message),
+                        ),
+                    }
+                    Vec::new()
+                }
+                _ => Vec::new(),
+            }
         }
     }
 
-    /// Startup `<1ms` read-only `orbitd` health scan.
+    /// Startup `<1ms` read-only `orbitd` + `termd` health scan using current `self.termd_connected`.
+    pub fn check_startup_daemon_health(&mut self) -> Vec<AppAction> {
+        self.check_startup_daemon_health_with_termd(self.termd_connected)
+    }
+
+    /// Startup read-only `orbitd` + `termd` health scan with explicit `termd_running` probe.
     ///
     /// - Respects per-project `daemon_prompt` (`"never"` skips; `"always"` or global
     ///   `daemon_auto_start: true` auto-starts immediately after prior explicit consent).
-    /// - Otherwise opens the 3-option `DaemonHealthCheck` modal whenever `orbitd` is stopped/stale
-    ///   and either the initialized workspace's default mode is `auto-wake` (even at 0 tasks) or
-    ///   there are active `auto-wake` tasks, a stale PID, or pending/deferred wakes.
-    /// - Never auto-starts without explicit prior consent; never nags in `--readonly`, non-v5,
-    ///   healthy-daemon, or pure `manual` workspaces.
-    pub fn check_startup_daemon_health(&mut self) -> Vec<AppAction> {
+    /// - When `orbitd` is stopped/stale and auto-wake/pending/stale triggers fire, opens
+    ///   `DaemonHealthCheck` — also offering `Start orbitd + termd` when `termd` is stopped
+    ///   and the workspace uses `auto`/`native_termd` or has bound `native_termd` seats.
+    /// - When `orbitd` is running, only prompts for `termd` if active bound `native_termd`
+    ///   seats exist and `termd` is stopped (never nags external-mux or pure `manual` repos).
+    pub fn check_startup_daemon_health_with_termd(
+        &mut self,
+        termd_running: bool,
+    ) -> Vec<AppAction> {
         let workspace_initialized =
             self.root.join("ORBIT.md").exists() || self.root.join(".orbit").is_dir();
         let legacy_v4_only = !self.v5_active && !self.status.tasks.is_empty();
@@ -153,13 +235,47 @@ impl AppState {
         let snap = load_daemon_runtime_snapshot(&self.root);
         self.live_runtime.daemon_running = snap.daemon_running;
         self.live_runtime.daemon_pid = snap.daemon_pid;
-        if snap.daemon_running {
-            return Vec::new();
-        }
+
         let policy = orbit_core::install::resolve_daemon_startup_policy(&self.root);
         if policy == orbit_core::install::DaemonStartupPolicy::Never {
             return Vec::new();
         }
+
+        let transport_cfg =
+            orbit_core::install::resolve_effective_transport_settings(Some(&self.root));
+        let native_termd_enabled = transport_cfg
+            .backends
+            .get("native_termd")
+            .and_then(|b| b.enabled)
+            .unwrap_or(true);
+        let default_t = transport_cfg.default.trim().to_ascii_lowercase();
+        let prefers_native_termd = native_termd_enabled
+            && (default_t.is_empty()
+                || matches!(
+                    default_t.as_str(),
+                    "auto" | "native_termd" | "native" | "termd"
+                ));
+        let has_active_native_termd_seats = self.status.tasks.iter().any(|t| {
+            if t.archived_only.unwrap_or(false)
+                || matches!(t.state.as_str(), "done" | "cancelled" | "archived")
+            {
+                return false;
+            }
+            let Some(live) = self.task_live.get(&t.task) else {
+                return false;
+            };
+            let is_always_on = live
+                .v5
+                .as_ref()
+                .is_some_and(|v5| v5.execution_mode == ExecutionMode::AlwaysOn);
+            is_always_on
+                && live.sessions.iter().any(|rec| {
+                    rec.transport == orbit_core::v5::sessions::TransportKind::NativeTermd
+                })
+        });
+        let offer_termd = !termd_running
+            && native_termd_enabled
+            && (prefers_native_termd || has_active_native_termd_seats);
 
         let stale_pid = snap.daemon_pid;
         let queued_wakes: usize = snap.pending_by_task_role.values().sum();
@@ -186,16 +302,43 @@ impl AppState {
         let wants_auto_wake =
             always_on_tasks > 0 || (active_tasks == 0 && default_mode == ExecutionMode::AlwaysOn);
 
+        if snap.daemon_running {
+            if !termd_running && native_termd_enabled && has_active_native_termd_seats {
+                if policy == orbit_core::install::DaemonStartupPolicy::Always {
+                    return self.trigger_start_termd();
+                }
+                self.modal = Some(ModalState::DaemonHealthCheck {
+                    orbitd_running: true,
+                    stale_pid: None,
+                    termd_running: false,
+                    offer_termd: true,
+                    always_on_tasks,
+                    queued_wakes,
+                    deferred_wakes,
+                    selected_idx: 0,
+                });
+                self.dirty = true;
+            }
+            return Vec::new();
+        }
+
         if !wants_auto_wake && stale_pid.is_none() && queued_wakes == 0 && deferred_wakes == 0 {
             return Vec::new();
         }
 
         if policy == orbit_core::install::DaemonStartupPolicy::Always {
-            return self.trigger_start_daemon();
+            let mut actions = self.trigger_start_daemon();
+            if offer_termd {
+                actions.extend(self.trigger_start_termd());
+            }
+            return actions;
         }
 
         self.modal = Some(ModalState::DaemonHealthCheck {
+            orbitd_running: false,
             stale_pid,
+            termd_running,
+            offer_termd,
             always_on_tasks,
             queued_wakes,
             deferred_wakes,
@@ -203,6 +346,47 @@ impl AppState {
         });
         self.dirty = true;
         Vec::new()
+    }
+
+    /// Always show the `termd` chip in the unified bottom-left status bar alongside `orbitd`
+    /// and `auto-wake` so runtime health stays aligned across all 4 tabs.
+    pub fn should_show_termd_chip(&self) -> bool {
+        true
+    }
+
+    pub fn handle_termd_chip_click(&mut self) -> Vec<AppAction> {
+        if self.termd_connected {
+            self.set_toast(
+                ToastLevel::Info,
+                "orbit-termd running — press n in Agents to spawn, or Ctrl-P to stop",
+            );
+            return Vec::new();
+        }
+        self.trigger_start_termd()
+    }
+
+    pub fn trigger_start_termd(&mut self) -> Vec<AppAction> {
+        if self.readonly {
+            self.set_toast(
+                ToastLevel::Warn,
+                "orbit: --readonly mode blocks starting orbit-termd",
+            );
+            return Vec::new();
+        }
+        self.set_toast(ToastLevel::Info, "Starting orbit-termd in background...");
+        vec![AppAction::StartTermd]
+    }
+
+    pub fn trigger_stop_termd(&mut self) -> Vec<AppAction> {
+        if self.readonly {
+            self.set_toast(
+                ToastLevel::Warn,
+                "orbit: --readonly mode blocks stopping orbit-termd",
+            );
+            return Vec::new();
+        }
+        self.set_toast(ToastLevel::Info, "Stopping orbit-termd...");
+        vec![AppAction::StopTermd]
     }
 
     pub fn handle_daemon_chip_click(&mut self) -> Vec<AppAction> {
@@ -376,6 +560,12 @@ impl AppState {
             }
             "act:daemon_start" => self.trigger_start_daemon(),
             "act:daemon_stop" => self.trigger_stop_daemon(),
+            "act:termd_start" => self.trigger_start_termd(),
+            "act:termd_stop" => self.trigger_stop_termd(),
+            "act:spawn_agent" => {
+                self.open_spawn_agent_modal();
+                Vec::new()
+            }
             "act:tab_board" => {
                 self.switch_view_mode(ViewMode::Board);
                 Vec::new()
@@ -413,13 +603,7 @@ impl AppState {
                 Vec::new()
             }
             "act:copy" => self.trigger_copy_pickup(),
-            "act:logs" => {
-                self.logs.visible = !self.logs.visible;
-                if self.logs.visible {
-                    self.refresh_log_target();
-                }
-                Vec::new()
-            }
+            "act:logs" => self.toggle_logs_pane(),
             "act:editor" => self.trigger_open_editor(),
             "act:refresh" => vec![AppAction::FetchStatus],
             "act:help" => {

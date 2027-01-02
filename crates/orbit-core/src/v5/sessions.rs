@@ -84,6 +84,8 @@ pub struct SessionRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handle: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub termd_generation: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acp_session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
@@ -121,6 +123,7 @@ impl SessionRecord {
             host: self.host.clone(),
             pid: self.pid,
             handle: self.handle.clone(),
+            termd_generation: self.termd_generation,
             acp_session_id: self.acp_session_id.clone(),
             cwd: self.cwd.clone(),
             model: self.model.clone(),
@@ -259,6 +262,15 @@ pub fn evaluate_session_liveness(
     {
         return LivenessState::Live;
     }
+    if transport == TransportKind::NativeTermd
+        && handle.is_some_and(|h| {
+            let trimmed = h.trim();
+            !trimmed.is_empty() && !trimmed.starts_with("remote:")
+        })
+        && is_local_host(host)
+    {
+        return LivenessState::Live;
+    }
     LivenessState::Unverifiable
 }
 
@@ -283,6 +295,9 @@ pub fn list_sessions(
             || (rec.transport == TransportKind::Acp
                 && rec.acp_session_id.is_some()
                 && rec.liveness == LivenessState::Unverifiable)
+            || (rec.transport == TransportKind::NativeTermd
+                && rec.handle.is_some()
+                && rec.liveness == LivenessState::Unverifiable)
         {
             rec.liveness = evaluate_session_liveness(
                 rec.transport,
@@ -305,6 +320,17 @@ pub fn list_sessions(
 pub fn bind_role(
     root: &Path,
     req: BindRoleRequest,
+    timeout_secs: f64,
+) -> Result<SessionRecord, OrbitError> {
+    bind_role_with_generation(root, req, None, timeout_secs)
+}
+
+/// Like [`bind_role`], additionally persisting an authoritative `termd_generation` for
+/// `TransportKind::NativeTermd` seats so stale wakes and hooks are rejected fail-closed.
+pub fn bind_role_with_generation(
+    root: &Path,
+    req: BindRoleRequest,
+    termd_generation: Option<u64>,
     timeout_secs: f64,
 ) -> Result<SessionRecord, OrbitError> {
     let canonical = validate_canonical_root(root)?;
@@ -369,6 +395,7 @@ pub fn bind_role(
         harness: req.harness,
         transport: req.transport,
         handle: req.handle,
+        termd_generation,
         acp_session_id: req.acp_session_id,
         cwd: req.cwd,
         model: req.model,

@@ -11,6 +11,7 @@ pub(crate) mod search;
 pub(crate) mod seat;
 pub(crate) mod slice;
 pub(crate) mod task;
+pub(crate) mod termd;
 pub(crate) mod transport;
 pub(crate) mod tui;
 pub(crate) mod watch;

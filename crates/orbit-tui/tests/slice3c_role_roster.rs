@@ -354,7 +354,7 @@ fn scenario_01_role_seat_roster_badges_mode_trust_and_no_clipping() {
         "executor",
         "executor/e1",
         "unverif",
-        "tmux_pane",
+        "tmux",
         "reviewer",
         "reviewer/r1",
         "exited",
@@ -378,7 +378,7 @@ fn scenario_01_role_seat_roster_badges_mode_trust_and_no_clipping() {
         "acp",
         "executor",
         "unverif",
-        "tmux_pane",
+        "tmux",
         "reviewer",
         "exited",
         "cold_resume",
@@ -446,7 +446,7 @@ fn scenario_02_mode_key_refused_untrusted_and_toggles_when_trusted() {
         ExecutionMode::AlwaysOn
     );
     let trusted_screen = render_screen(&state, 160, 50);
-    assert!(trusted_screen.contains("auto-wake 0/10"));
+    assert!(trusted_screen.contains("auto-wake 0/50"));
     assert!(!trusted_screen.contains("untrusted"));
 
     // Toggle back to manual.

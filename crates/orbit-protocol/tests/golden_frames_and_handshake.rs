@@ -116,6 +116,7 @@ fn golden_all_ten_frame_kinds_round_trip_and_wire_bytes() {
         require_idle: true,
         require_empty_draft: true,
         quiet_window_ms: DEFAULT_QUIET_WINDOW_MS,
+        seat_status: None,
     };
     let auto_payload = serde_json::to_vec(&auto_input).expect("auto input json");
     let auto_frame = Frame::automatic_input(2, &auto_input).expect("automatic_input frame");
@@ -361,7 +362,7 @@ fn streaming_decoder_fragmented_and_coalesced_reads_and_fail_closed_bounds() {
     ));
 
     // 5. Unknown frame kinds rejected from the header alone.
-    for unknown in [0x00u8, 0x0B, 0xFF] {
+    for unknown in [0x00u8, 0x0C, 0xFF] {
         let hdr = golden_header(1, unknown, 0);
         let mut dec = FrameDecoder::new();
         dec.push(&hdr);

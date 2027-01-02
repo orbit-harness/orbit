@@ -38,6 +38,7 @@
         "acp_protocol_version": 1,
         "supports_pty_tmux": true,
         "supports_draft_wait": true,
+        "interactive_cmd": ["pi"],
         "cold_resume_cmd": ["pi", "--session", "{session_id}"]
       }
     },
@@ -78,6 +79,7 @@
         "acp_protocol_version": 1,
         "supports_pty_tmux": true,
         "supports_draft_wait": true,
+        "interactive_cmd": ["agy"],
         "cold_resume_cmd": ["agy", "--resume", "{session_id}"]
       }
     },
@@ -114,6 +116,7 @@
         "acp_protocol_version": 1,
         "supports_pty_tmux": true,
         "supports_draft_wait": true,
+        "interactive_cmd": ["codex"],
         "cold_resume_cmd": ["codex", "exec", "resume", "{session_id}"]
       }
     },
@@ -153,6 +156,7 @@
         "acp_protocol_version": 1,
         "supports_pty_tmux": true,
         "supports_draft_wait": true,
+        "interactive_cmd": ["claude"],
         "cold_resume_cmd": ["claude", "--resume", "{session_id}"]
       }
     }
@@ -177,6 +181,7 @@
       "official": true,
       "bin": "opencode",
       "args": ["acp"],
+      "interactive_cmd": ["opencode"],
       "skills_dir": ".config/opencode/skills",
       "hook_adapter": {
         "kind": "managed-plugin-file",

@@ -23,7 +23,7 @@
 
 ## 3 步快速体验
 
-支持任意 Git 仓库**或**普通空目录。**`orbit tui` 是配合编程 Agent CLI（Antigravity / Pi / Codex / Claude Code）使用的伴随驾驶舱**，并不替代它们原生的终端界面。完整上手指南、TUI 手册、CLI 工作流、多角色团队、唤醒协议与配置说明请访问 **[orbit-harness.github.io/orbit/zh](https://orbit-harness.github.io/orbit/zh/)**。
+支持任意 Git 仓库**或**普通空目录。**`orbit tui` 既可作为原生一体化驾驶舱**（通过内置 **`native_termd`** 在 `2 智能体` 标签页直接内嵌 Antigravity / Pi / Codex / Claude Code / OpenCode 真实终端，零外部复用器依赖），**也可作为侧边伴随面板**配合 Rex / Herdr / tmux 使用。完整上手指南、TUI 手册、CLI 工作流、多角色团队、唤醒协议与配置说明请访问 **[orbit-harness.github.io/orbit/zh](https://orbit-harness.github.io/orbit/zh/)**。
 
 **1. 安装 `orbit`** *（校验 `SHA256SUMS`、自动检测系统语言、打开一键确认推荐向导，并为所选 Harness 非破坏性安装席位状态 Hook；随时可用 `orbit install --global` 重配）*：
 
@@ -49,9 +49,15 @@ $env:ORBIT_VERSION="v0.3.7-rc.5"; irm https://raw.githubusercontent.com/orbit-ha
 cd /path/to/your-repo && orbit tui
 ```
 
-如果目录尚未初始化，`orbit tui` 会自动弹出原生 **Workspace Init** 对话框（按 `Enter` 自动执行 `orbit init`），随后检测 `orbitd` 健康状态（按 `Enter` 一键后台启动），在空看板上直接按 **`n`** 即可创建第一个任务。
+如果目录尚未初始化，`orbit tui` 会自动弹出原生 **Workspace Init** 对话框（按 `Enter` 自动执行 `orbit init`），随后检测 **`orbitd` 与 `termd`** 健康状态（按 `Enter` 一键后台同时启动），在空看板上按 **`n`** 创建第一个任务，或在 **`2 智能体`** 按 **`n`** 直接拉起并绑定交互式 Agent。
 
-**3. 在 Agent 对话或命令行中创建并绑定任务：**
+**3. 创建任务并绑定 Agent — 直接在 `orbit tui` 内（`native_termd`），或用传统技能 / CLI：**
+
+- **在 `orbit tui` 内（`native_termd`，推荐 — 零外部复用器）：**
+  - 在空 `1 看板` 按 **`n`**（或在 **`2 智能体`** 按 **`N`**，或随时 **`Ctrl+P` → `New task`**）创建任务。
+  - 按 **`2`**（`智能体`）→ **`n`**（`Spawn & Bind Agent`）选择 **Task**、**Role**（`planner`/`executor`/`reviewer`）与 **Harness**（`agy`/`pi`/`codex`/`claude`/`opencode`）直接在 `orbit tui` 内拉起并绑定。
+  - `2 智能体` 常用快捷键：**`Enter`** / 点击进入输入（`TERMINAL` 模式）· **`Ctrl+]` `Esc`** 退回 `NAV` · **`Ctrl+]` `b`** 折叠左侧栏 · **`Ctrl+]` `[`** 滚屏复制 · **`i`** 席位详情 · **`1`–`4`** 切换标签。
+- **外部终端复用器 / 传统方式（未选用 `native_termd`，如 Rex / Herdr / tmux / ACP / 手动）：**
 
 ```bash
 # 在你的 Agent 对话中（Antigravity / Pi / Codex / Claude Code）：
@@ -60,7 +66,7 @@ cd /path/to/your-repo && orbit tui
 
 # 或在任意交互式终端直接运行（无需记忆参数，内置引导选择器）：
 orbit init-task    # 依次引导 目标 -> 任务 ID -> cowork/solo -> auto-wake -> 可选立即绑定
-orbit bind         # 自动发现本机 Rex / Herdr / tmux 实时窗格、ACP 或手动席位
+orbit bind         # 自动发现本机 native_termd、Rex / Herdr / tmux 实时窗格、ACP 或手动席位
 ```
 
 **更新或卸载** *（`orbit update` 会刷新二进制、全局技能与 Orbit 管理的 Hook；已有 `.orbit/tasks/` 任务板保持不变。`orbit uninstall` 会先打印全部路径，再移除二进制、Orbit 技能与 Orbit Hook，默认保留 `~/.config/orbit/` 与仓库任务历史，除非传入 `--purge` 或 `--repo --purge-tasks`。之后可用 `orbit install --global` 重新配置。详见 [更新与卸载](docs/getting-started/update-uninstall.zh.md)。）*：
@@ -70,7 +76,7 @@ orbit update --dry-run && orbit update --apply   # 默认最新正式版；预�
 orbit uninstall --dry-run                        # 先预览路径，再执行：orbit uninstall
 ```
 
-> **唤醒传输协议与安全边界：** 显式选择 `auto-wake` 模式即代表你的自动化授权（旧版 `trust.json` 门槛已下线），可执行文件/Socket 路径覆盖严格限定于全局 `~/.config/orbit/settings.json`（绝不从仓库读取；Orbit **并非** OS 内核沙箱，详见 [SECURITY.md](SECURITY.md)）。同一任务内的角色可通过 **Rex（`rex_block`）、Herdr（`herdr_pane`）或 tmux（`tmux_pane`）** 在已打开的终端窗格中互相唤醒并**实时观看**，亦可通过 **ACP v1** 在后台无头唤醒*（ACP 暂不支持终端实时观看，需在 `orbit tui` `实时` 标签观察进度并在需要对话时恢复对应 Agent 会话）*。
+> **唤醒传输协议与安全边界：** 显式选择 `auto-wake` 模式（默认连续 `50` 跳熔断保护）即代表你的自动化授权（旧版 `trust.json` 门槛已下线），可执行文件/Socket 路径覆盖严格限定于全局 `~/.config/orbit/settings.json`（绝不从仓库读取；Orbit **并非** OS 内核沙箱，详见 [SECURITY.md](SECURITY.md)）。同一任务内的角色可通过 **Orbit 内置原生 `native_termd`** *（推荐，零外部复用器，直接内嵌于 `orbit tui`「智能体」页）*、外部终端复用器（**Rex `rex_block`、Herdr `herdr_pane`、tmux `tmux_pane`**）或无头 **ACP v1** 自动互唤*（ACP 可在 `orbit tui`「智能体」页观察进度，需对话时恢复对应 Agent 会话）*。
 
 ## 定位：Orbit 与原生 Subagent 的边界
 
@@ -86,8 +92,8 @@ orbit uninstall --dry-run                        # 先预览路径，再执行�
 ## 核心特性
 
 - **以单个 `task` 为工作单元（分档模型协同与 Solo）：** 每个任务收拢在 `.orbit/tasks/<id>/`（`state.md`、`README.md`、`stages/`、`assets/`、`runs/`）。单会话用 `solo`，复杂任务用 `cowork` 让高推理 **Planner** 与低成本 **Executor** 跨工具接力，绝不串读兄弟任务。
-- **原生 4 标签终端驾驶舱（`orbit tui`）：** `1 看板`（顶部聚焦任务胶囊、`NEEDS YOU`/`ACTIVE` 实时 `working` 动画与审批自动切 `review`、阶段进度、实时角色席位、决策卡）、`2 实时`（ACP 实时执行流、`Single`/`Merged`、`v` 思考过程开关、行内 `[PERM]` `a/y/n` 审批）、`3 文件`（折叠 Git 树 + Markdown 渲染）、`4 差异`（并排 + 6 层视图栏），支持多主题、鼠标、`--ascii` 与中英文界面。
-- **实时终端与 ACP Auto-Wake 自动唤醒（`orbitd` + `orbit transport`）：** 新建任务默认启用 `auto-wake`（随时用 `orbit mode --task <id> --execution manual|auto-wake` 或点击 `orbit tui` 左下角切换）。推荐通过 **`herdr_pane`**、**`rex_block`** 或 **`tmux_pane`** 直接在已打开的交互终端内同会话唤醒（配合 `orbit watch` / `orbit transport doctor`），亦支持覆盖 14 个 **ACP v1** Harness 的无头后台唤醒（`orbit acp models`、`supervised`/`workspace_auto` 与 `max_hops` 熔断器）。
+- **原生 4 标签终端驾驶舱（`orbit tui`）：** `1 看板`（卡片式角色席位、待处理决策卡、活跃切片、近期协作、`NEEDS YOU`/`ACTIVE` 实时栏）、`2 智能体`（内嵌 `native_termd` 交互式 Agent 终端，`Ctrl+]` 透传/导航/滚屏复制 + ACP `Single`/`Merged` 实时流与行内 `[PERM]` `a/y/n`）、`3 文件`（折叠 Git 树 + Markdown 渲染 + `[d]` 跳 Diff）、`4 差异`（并排 + 6 层条件胶囊 + `Branch` 模式 `[<base>...<head>]` 指示），支持 `obsidian`/`slate`/`light`/`terminal` 主题、鼠标、`--ascii` 与中英文界面。
+- **原生 `termd`、外部终端与 ACP Auto-Wake 自动唤醒（`orbitd` + `orbit termd` + `orbit transport`）：** 新建任务默认启用 `auto-wake`（默认 `max_hops=50`，随时用 `orbit mode --task <id> --execution manual|auto-wake` 或点击 `orbit tui` 左下角切换）。推荐使用 Orbit 内置原生 **`native_termd`**（零外部复用器），亦支持外部窗格 **`herdr_pane`** / **`rex_block`** / **`tmux_pane`**（配合 `orbit watch` / `orbit transport doctor`）以及 14 个 **ACP v1** Harness 无头唤醒（`orbit acp models`、`supervised`/`workspace_auto` 与 `max_hops` 熔断器）。
 - **显式按需技能：** `create-task`、`bind-task`、`fork-task`、`task-cleaner`、`learn-from-target`、`dream-reflect`、`report-issue`、`pre-pr-review`，支持自然语言灵活调用，绝不静默触发。
 
 ## 模块化架构 — 按需选用，轻装上阵
@@ -97,8 +103,6 @@ orbit uninstall --dry-run                        # 先预览路径，再执行�
 | **`orbit` CLI + `orbit/`** *（核心）* | `≤110` 词极简路由（`AGENTS.md`）、`WORKFLOW.md`、模板、Rust `orbit` + `orbitd`、可选独立 `coord.py` 与 Harness 适配器（[orbit/PROTOCOL.md](orbit/PROTOCOL.md)） |
 | **`skills/`** *（按需插件）* | 8 个显式技能（`create-task`、`bind-task`、`fork-task`、`task-cleaner`、`learn-from-target`、`dream-reflect`、`report-issue`、`pre-pr-review`） |
 | **原生 `orbit tui`** *（驾驶舱）* | 内置 Ratatui 4 标签驾驶舱（零 Neovim/插件依赖，与 `agy`/`pi`/`codex`/`claude` 配合使用） |
-
-![Orbit 架构概览](assets/orbit-arch.jpg)
 
 ## 设计理念
 

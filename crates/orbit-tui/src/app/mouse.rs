@@ -15,13 +15,24 @@ impl AppState {
             }
             MouseEventKind::Down(MouseButton::Left) => self.handle_left_down(m, &ui),
             MouseEventKind::Drag(MouseButton::Left) => {
+                if let Some(actions) = self.try_forward_native_termd_mouse(m, &ui) {
+                    return actions;
+                }
                 self.handle_left_drag(m, &ui);
                 Vec::new()
             }
             MouseEventKind::Up(MouseButton::Left) => {
+                let was_dragging_divider =
+                    self.rail_divider.dragging() || self.logs_divider.dragging();
                 self.rail_divider.end_drag();
                 self.logs_divider.end_drag();
                 self.dragging_scrollbar = None;
+                if was_dragging_divider {
+                    return self.emit_deduped_native_term_resize();
+                }
+                if let Some(actions) = self.try_forward_native_termd_mouse(m, &ui) {
+                    return actions;
+                }
                 Vec::new()
             }
             _ => Vec::new(),
@@ -77,6 +88,25 @@ impl AppState {
             self.scroll_rail_by(delta);
             return Vec::new();
         }
+        if let Some(tree) = ui.files_tree_area
+            && rect_contains(tree, col, row)
+        {
+            self.scroll_files_tree_by(delta);
+            return Vec::new();
+        }
+        if let Some(panel) = ui.diff_files_area
+            && rect_contains(panel, col, row)
+        {
+            self.diff.move_panel_cursor(delta);
+            return Vec::new();
+        }
+        if let Some(roles) = ui.live_roles_area
+            && rect_contains(roles, col, row)
+        {
+            self.live.focus = LiveFocus::Roles;
+            self.live.step_nav(if delta >= 0 { 1 } else { -1 });
+            return Vec::new();
+        }
         if let Some(logs) = ui.logs_area
             && rect_contains(logs, col, row)
         {
@@ -87,11 +117,7 @@ impl AppState {
             match self.active_mode {
                 ViewMode::Board => self.scroll_board_by(delta),
                 ViewMode::Files => {
-                    if let Some(tree) = ui.files_tree_area
-                        && rect_contains(tree, col, row)
-                    {
-                        self.scroll_files_tree_by(delta);
-                    } else if ui
+                    if ui
                         .files_code_area
                         .is_some_and(|code| rect_contains(code, col, row))
                     {
@@ -99,20 +125,58 @@ impl AppState {
                     }
                 }
                 ViewMode::Diff => {
-                    if let Some(panel) = ui.diff_files_area
-                        && rect_contains(panel, col, row)
-                    {
-                        self.diff.move_panel_cursor(delta);
-                    } else {
-                        self.scroll_diff_by(delta);
-                    }
+                    self.scroll_diff_by(delta);
                 }
                 ViewMode::Live => {
-                    if let Some(roles) = ui.live_roles_area
-                        && rect_contains(roles, col, row)
-                    {
-                        self.live.step_role(if delta >= 0 { 1 } else { -1 });
-                        self.sync_live_viewport_scroll();
+                    if let Some(term_id) = self.selected_native_term_id() {
+                        let tr_area = ui.live_transcript_area.unwrap_or(ui.main_area);
+                        let inner = pane_inner_rect(tr_area, ui.bordered);
+                        let search_open =
+                            self.search.open && self.search.pane == Some(SearchPane::Live);
+                        let body = split_transcript_inner(inner, search_open).body;
+                        if rect_contains(body, col, row) {
+                            let (modes, scroll_offset) = self
+                                .term_mirrors
+                                .get(&term_id)
+                                .map(|tm| (tm.modes, tm.scroll_offset))
+                                .unwrap_or_default();
+                            if self.term_input.mode
+                                == crate::input_router::TerminalInputMode::Passthrough
+                                && scroll_offset == 0
+                                && modes.mouse_tracking()
+                                && let Some(bytes) = crate::input_router::encode_sgr_mouse(
+                                    m,
+                                    col.saturating_sub(body.x),
+                                    row.saturating_sub(body.y),
+                                    modes,
+                                )
+                            {
+                                return vec![AppAction::TermdDataIn { term_id, bytes }];
+                            }
+                            if delta < 0 {
+                                self.term_input.mode =
+                                    crate::input_router::TerminalInputMode::CopyScrollback;
+                                return self.apply_copy_scroll_action(
+                                    &term_id,
+                                    crate::input_router::CopyScrollAction::Up(delta.unsigned_abs()),
+                                );
+                            } else {
+                                let actions = self.apply_copy_scroll_action(
+                                    &term_id,
+                                    crate::input_router::CopyScrollAction::Down(delta as usize),
+                                );
+                                if self
+                                    .term_mirrors
+                                    .get(&term_id)
+                                    .is_some_and(|tm| tm.scroll_offset == 0)
+                                    && self.term_input.mode
+                                        == crate::input_router::TerminalInputMode::CopyScrollback
+                                {
+                                    self.term_input.exit_to_navigation();
+                                }
+                                return actions;
+                            }
+                        }
                     } else {
                         self.scroll_live_transcript_by(delta);
                     }
@@ -172,6 +236,7 @@ impl AppState {
         // and view mode pills.
         for (rect, task_id) in &ui.task_tabs {
             if rect_contains(*rect, col, row) {
+                self.term_input.exit_to_navigation();
                 if self.selected_task.as_deref() == Some(task_id.as_str())
                     && self.open_tabs.len() > 1
                 {
@@ -190,6 +255,7 @@ impl AppState {
         }
         for (rect, mode) in &ui.mode_pills {
             if rect_contains(*rect, col, row) {
+                self.term_input.exit_to_navigation();
                 self.switch_view_mode(*mode);
                 return Vec::new();
             }
@@ -199,24 +265,35 @@ impl AppState {
             .status_daemon_chip
             .is_some_and(|r| rect_contains(r, col, row))
         {
+            self.term_input.exit_to_navigation();
             return self.handle_daemon_chip_click();
+        }
+        if ui
+            .status_termd_chip
+            .is_some_and(|r| rect_contains(r, col, row))
+        {
+            self.term_input.exit_to_navigation();
+            return self.handle_termd_chip_click();
         }
         if ui
             .status_mode_chip
             .is_some_and(|r| rect_contains(r, col, row))
         {
+            self.term_input.exit_to_navigation();
             return self.trigger_toggle_mode();
         }
         if ui
             .status_mouse_chip
             .is_some_and(|r| rect_contains(r, col, row))
         {
+            self.term_input.exit_to_navigation();
             return self.toggle_mouse_capture();
         }
         if ui
             .status_theme_chip
             .is_some_and(|r| rect_contains(r, col, row))
         {
+            self.term_input.exit_to_navigation();
             self.cycle_theme();
             return Vec::new();
         }
@@ -224,7 +301,7 @@ impl AppState {
         if let Some(rail_area) = ui.rail_area
             && rect_contains(rail_area, col, row)
         {
-            let inner = pane_inner_rect(rail_area, ui.bordered);
+            let inner = sidebar_body_rect(rail_area, ui.bordered);
             if rect_contains(inner, col, row) {
                 let idx = (row - inner.y) as usize;
                 let rows = self.build_rail_rows();
@@ -274,7 +351,7 @@ impl AppState {
                 {
                     self.focus = FocusPane::Main;
                     self.files.focus_code = false;
-                    let inner = pane_inner_rect(tree_area, ui.bordered);
+                    let inner = sidebar_body_rect(tree_area, ui.bordered);
                     if rect_contains(inner, col, row) {
                         let inner_h = inner.height as usize;
                         let start = self.files.effective_tree_scroll(inner_h);
@@ -295,7 +372,7 @@ impl AppState {
                 {
                     self.focus = FocusPane::Main;
                     self.files.focus_code = true;
-                    let inner = pane_inner_rect(code_area, ui.bordered);
+                    let inner = main_body_rect(code_area, ui.bordered);
                     if rect_contains(inner, col, row) {
                         let total = self.files.open_content.lines().count();
                         if total > 0 {
@@ -325,7 +402,7 @@ impl AppState {
                 {
                     self.focus = FocusPane::Main;
                     self.diff.focus_sidebar = true;
-                    let inner = pane_inner_rect(panel_area, ui.bordered);
+                    let inner = sidebar_body_rect(panel_area, ui.bordered);
                     if rect_contains(inner, col, row) {
                         let inner_h = inner.height as usize;
                         let start = self.diff.effective_panel_scroll(inner_h);
@@ -342,7 +419,7 @@ impl AppState {
                 {
                     self.focus = FocusPane::Main;
                     self.diff.focus_sidebar = false;
-                    let inner = pane_inner_rect(diff_area, ui.bordered);
+                    let inner = main_body_rect(diff_area, ui.bordered);
                     if rect_contains(inner, col, row) && !self.diff.rows.is_empty() {
                         let idx = self.diff.scroll + (row - inner.y) as usize;
                         self.diff.cursor = idx.min(self.diff.rows.len() - 1);
@@ -374,14 +451,31 @@ impl AppState {
                     }
                     return Vec::new();
                 }
-                for (idx, (r, target)) in ui.live_nav_rows.iter().enumerate() {
+                for (r, target) in &ui.live_nav_rows {
                     if rect_contains(*r, col, row) {
+                        self.term_input.exit_to_navigation();
                         self.focus = FocusPane::Main;
                         self.live.focus = LiveFocus::Roles;
-                        self.live.nav_cursor = self.live.nav_scroll + idx;
+                        let vp = ui
+                            .live_roles_area
+                            .map(|a| sidebar_body_rect(a, ui.bordered).height as usize)
+                            .unwrap_or(0);
+                        let nav_rows = self.live.build_nav_rows();
+                        let start = self.live.effective_nav_scroll(nav_rows.len(), vp);
+                        self.live.nav_scroll = start;
                         let target_cloned = target.clone();
+                        if let Some(pos) = nav_rows.iter().position(|nr| nr.target == target_cloned)
+                        {
+                            self.live.nav_cursor = pos;
+                        }
+                        let is_seat = matches!(
+                            target_cloned,
+                            crate::views::live::LiveNavTarget::Seat { .. }
+                        );
                         self.live.activate_nav_target(&target_cloned);
-                        self.refresh_live_state();
+                        if is_seat {
+                            self.refresh_live_state();
+                        }
                         self.sync_live_viewport_scroll();
                         return Vec::new();
                     }
@@ -389,6 +483,7 @@ impl AppState {
                 if let Some(roles_area) = ui.live_roles_area
                     && rect_contains(roles_area, col, row)
                 {
+                    self.term_input.exit_to_navigation();
                     self.focus = FocusPane::Main;
                     self.live.focus = LiveFocus::Roles;
                     return Vec::new();
@@ -398,6 +493,47 @@ impl AppState {
                 {
                     self.focus = FocusPane::Main;
                     self.live.focus = LiveFocus::Transcript;
+                    if let Some(term_id) = self.selected_native_term_id() {
+                        let inner = pane_inner_rect(tr_area, ui.bordered);
+                        let search_open =
+                            self.search.open && self.search.pane == Some(SearchPane::Live);
+                        let body = split_transcript_inner(inner, search_open).body;
+                        if rect_contains(body, col, row) {
+                            if self.term_input.mode
+                                == crate::input_router::TerminalInputMode::Navigation
+                            {
+                                if !self.inline
+                                    && !self.readonly
+                                    && !self.is_native_term_ready(&term_id)
+                                {
+                                    self.set_toast(
+                                        ToastLevel::Warn,
+                                        "Waiting for native termd attach before typing",
+                                    );
+                                    return Vec::new();
+                                }
+                                match self
+                                    .term_input
+                                    .enter_passthrough(self.inline, self.readonly)
+                                {
+                                    crate::input_router::KeyRouteDecision::ModeChanged(_) => {
+                                        return vec![AppAction::TermdFocus {
+                                            term_id,
+                                            focused: true,
+                                        }];
+                                    }
+                                    crate::input_router::KeyRouteDecision::BlockedNotice(msg) => {
+                                        self.set_toast(ToastLevel::Warn, msg);
+                                    }
+                                    _ => {}
+                                }
+                            } else if let Some(actions) = self.try_forward_native_termd_mouse(m, ui)
+                            {
+                                return actions;
+                            }
+                        }
+                        return Vec::new();
+                    }
                     if let Some(line_idx) = self.live_transcript_line_at_row(ui, row) {
                         self.live.transcript_cursor = line_idx;
                         let content_w = self.live_transcript_content_width(ui);
@@ -420,43 +556,55 @@ impl AppState {
         if let Some(logs_area) = ui.logs_area
             && rect_contains(logs_area, col, row)
         {
+            self.term_input.exit_to_navigation();
             self.focus = FocusPane::Logs;
         }
         Vec::new()
     }
 
+    fn try_forward_native_termd_mouse(
+        &self,
+        m: MouseEvent,
+        ui: &UiLayout,
+    ) -> Option<Vec<AppAction>> {
+        if self.modal.is_some()
+            || self.term_input.mode != crate::input_router::TerminalInputMode::Passthrough
+        {
+            return None;
+        }
+        let term_id = self.selected_native_term_id()?;
+        let tr_area = ui.live_transcript_area.unwrap_or(ui.main_area);
+        let inner = pane_inner_rect(tr_area, ui.bordered);
+        let search_open = self.search.open && self.search.pane == Some(SearchPane::Live);
+        let body = split_transcript_inner(inner, search_open).body;
+        if !rect_contains(body, m.column, m.row) {
+            return None;
+        }
+        let modes = self
+            .term_mirrors
+            .get(&term_id)
+            .map(|tm| tm.modes)
+            .unwrap_or_default();
+        if !modes.mouse_tracking() {
+            return None;
+        }
+        let bytes = crate::input_router::encode_sgr_mouse(
+            m,
+            m.column.saturating_sub(body.x),
+            m.row.saturating_sub(body.y),
+            modes,
+        )?;
+        Some(vec![AppAction::TermdDataIn { term_id, bytes }])
+    }
+
     pub(super) fn handle_left_drag(&mut self, m: MouseEvent, ui: &UiLayout) {
         if self.rail_divider.dragging() {
-            let gutter: u16 = if ui.bordered { 0 } else { 1 };
-            let (available, default_a, origin) = match self.active_mode {
-                ViewMode::Board => (
-                    ui.area.width.saturating_sub(gutter),
-                    self.rail_width(),
-                    ui.area.x,
-                ),
-                ViewMode::Files => (
-                    ui.main_area.width.saturating_sub(gutter),
-                    ((ui.main_area.width as usize * 28) / 100).clamp(22, 38) as u16,
-                    ui.main_area.x,
-                ),
-                ViewMode::Diff => (
-                    ui.main_area.width.saturating_sub(gutter),
-                    crate::layout::diff_sidebar_default_width(ui.main_area.width),
-                    ui.main_area.x,
-                ),
-                ViewMode::Live => (
-                    ui.main_area.width.saturating_sub(gutter),
-                    ((ui.main_area.width as usize * 25) / 100).clamp(22, 30) as u16,
-                    ui.main_area.x,
-                ),
-            };
-            let coord = if ui.bordered {
-                m.column.saturating_add(1)
-            } else {
-                m.column
-            };
+            let gutter: u16 = 1;
+            let available = ui.shell.workspace.width.saturating_sub(gutter);
+            let default_a = shell_sidebar_default_width(ui.shell.workspace.width);
+            let origin = ui.shell.workspace.x;
             self.rail_divider
-                .drag_to(coord, origin, available, default_a, RAIL_LIMITS);
+                .drag_to(m.column, origin, available, default_a, RAIL_LIMITS);
             return;
         }
         if self.logs_divider.dragging() {
@@ -536,9 +684,24 @@ impl AppState {
     }
 
     pub fn board_total_lines(&self, width: u16) -> usize {
-        self.render_document(Self::board_content_width(width))
-            .lines
-            .len()
+        let content_w = Self::board_content_width(width);
+        let mut total = self.render_document(content_w).lines.len();
+        if matches!(self.active_doc, BoardDocKind::State)
+            && self.selected_v5_task.is_some()
+            && let Some(tid) = self.selected_task.as_deref()
+        {
+            let sym = crate::symbols::SymbolSet::for_ascii(self.ascii);
+            total += crate::views::board::load_recent_effects_lines(
+                &self.root,
+                tid,
+                &self.theme,
+                &sym,
+                content_w as usize,
+                self.ascii,
+            )
+            .len();
+        }
+        total
     }
 
     pub(super) fn scrollbar_pane_at(
@@ -971,7 +1134,10 @@ impl AppState {
                 Vec::new()
             }
             ModalState::DaemonHealthCheck {
+                orbitd_running,
                 stale_pid,
+                termd_running,
+                offer_termd,
                 always_on_tasks,
                 queued_wakes,
                 deferred_wakes,
@@ -981,12 +1147,25 @@ impl AppState {
                 let first_opt_y = inner
                     .y
                     .saturating_add(crate::views::modals::DAEMON_HEALTH_FIRST_OPT_ROW);
-                if row >= first_opt_y && row < first_opt_y.saturating_add(3) {
+                let opt_count: u16 = if !orbitd_running && offer_termd && !termd_running {
+                    4
+                } else {
+                    3
+                };
+                if row >= first_opt_y && row < first_opt_y.saturating_add(opt_count) {
                     let choice = (row - first_opt_y) as usize;
-                    return self.apply_daemon_health_choice(choice);
+                    return self.apply_daemon_health_choice(
+                        choice,
+                        orbitd_running,
+                        termd_running,
+                        offer_termd,
+                    );
                 }
                 self.modal = Some(ModalState::DaemonHealthCheck {
+                    orbitd_running,
                     stale_pid,
+                    termd_running,
+                    offer_termd,
                     always_on_tasks,
                     queued_wakes,
                     deferred_wakes,

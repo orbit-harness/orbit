@@ -203,6 +203,41 @@ pub fn normalize_transport_fallback_order(raw: &[String]) -> Result<Vec<String>,
     Ok(out)
 }
 
+pub const DEFAULT_TUI_TERMINAL_PREFIX: &str = "ctrl+]";
+pub const DEFAULT_TERMD_COLS: u16 = 160;
+pub const DEFAULT_TERMD_ROWS: u16 = 48;
+
+/// Terminal-view TUI settings (stored under `"tui"` in global/repo `settings.json`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TuiSettingsV5 {
+    /// Prefix key sequence used to toggle `Agents` terminal passthrough (default `"ctrl+]"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_prefix: Option<String>,
+}
+
+impl TuiSettingsV5 {
+    pub fn is_empty(&self) -> bool {
+        self.terminal_prefix.is_none()
+    }
+}
+
+/// Native `termd` runtime defaults (stored under `"termd"` in global/repo `settings.json`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TermdSettingsV5 {
+    /// Default headless PTY columns when no Size Leader is attached (default `160`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_cols: Option<u16>,
+    /// Default headless PTY rows when no Size Leader is attached (default `48`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_rows: Option<u16>,
+}
+
+impl TermdSettingsV5 {
+    pub fn is_empty(&self) -> bool {
+        self.default_cols.is_none() && self.default_rows.is_none()
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct GlobalSettingsV5 {
     pub schema_version: u32,
@@ -217,6 +252,12 @@ pub struct GlobalSettingsV5 {
     /// Optional global wake transport defaults, fallback order, and per-backend overrides.
     #[serde(default, skip_serializing_if = "TransportSettingsV5::is_empty")]
     pub transport: TransportSettingsV5,
+    /// Optional TUI terminal-view preferences (`terminal_prefix`, etc.).
+    #[serde(default, skip_serializing_if = "TuiSettingsV5::is_empty")]
+    pub tui: TuiSettingsV5,
+    /// Optional native `termd` runtime defaults (`default_cols`, `default_rows`).
+    #[serde(default, skip_serializing_if = "TermdSettingsV5::is_empty")]
+    pub termd: TermdSettingsV5,
     /// Optional max lines retained in the `Live` TUI viewport (default `500`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live_history_lines: Option<usize>,
@@ -253,6 +294,8 @@ impl GlobalSettingsV5 {
             acp_harnesses: Vec::new(),
             acp_profiles: BTreeMap::new(),
             transport: TransportSettingsV5::default(),
+            tui: TuiSettingsV5::default(),
+            termd: TermdSettingsV5::default(),
             live_history_lines: None,
             live_show_thoughts: None,
             language: None,
@@ -321,6 +364,12 @@ pub struct RepoSettingsV5 {
     /// Optional repo-local wake transport overrides (takes precedence over global `transport`).
     #[serde(default, skip_serializing_if = "TransportSettingsV5::is_empty")]
     pub transport: TransportSettingsV5,
+    /// Optional repo-local TUI preferences override.
+    #[serde(default, skip_serializing_if = "TuiSettingsV5::is_empty")]
+    pub tui: TuiSettingsV5,
+    /// Optional repo-local native `termd` defaults override.
+    #[serde(default, skip_serializing_if = "TermdSettingsV5::is_empty")]
+    pub termd: TermdSettingsV5,
     /// Optional repo-local `Live` history line cap override.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live_history_lines: Option<usize>,
@@ -348,6 +397,8 @@ impl Default for RepoSettingsV5 {
             acp_harnesses: Vec::new(),
             acp_profiles: BTreeMap::new(),
             transport: TransportSettingsV5::default(),
+            tui: TuiSettingsV5::default(),
+            termd: TermdSettingsV5::default(),
             live_history_lines: None,
             live_show_thoughts: None,
             language: None,
@@ -604,6 +655,52 @@ pub fn load_repo_settings(root: &Path) -> Option<RepoSettingsV5> {
     let path = safe_relative_path(&canonical, ".orbit/settings.json", false).ok()?;
     let raw = fs::read(path).ok()?;
     serde_json::from_slice(&raw).ok()
+}
+
+/// Resolve the configured `Agents` tab terminal passthrough prefix key (repo > global > `"ctrl+]"`).
+pub fn resolve_tui_terminal_prefix(root: Option<&Path>) -> String {
+    if let Some(r) = root
+        && let Some(repo) = load_repo_settings(r)
+        && let Some(prefix) = repo
+            .tui
+            .terminal_prefix
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    {
+        return prefix.to_string();
+    }
+    if let Some(global) = load_global_settings()
+        && let Some(prefix) = global
+            .tui
+            .terminal_prefix
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    {
+        return prefix.to_string();
+    }
+    DEFAULT_TUI_TERMINAL_PREFIX.to_string()
+}
+
+/// Resolve default headless `termd` PTY `(cols, rows)` (repo > global > `(160, 48)`),
+/// clamped to safe bounds (`cols >= 20`, `rows >= 6`).
+pub fn resolve_termd_default_size(root: Option<&Path>) -> (u16, u16) {
+    let repo = root.and_then(load_repo_settings);
+    let global = load_global_settings();
+    let cols = repo
+        .as_ref()
+        .and_then(|r| r.termd.default_cols)
+        .or_else(|| global.as_ref().and_then(|g| g.termd.default_cols))
+        .unwrap_or(DEFAULT_TERMD_COLS)
+        .max(20);
+    let rows = repo
+        .as_ref()
+        .and_then(|r| r.termd.default_rows)
+        .or_else(|| global.as_ref().and_then(|g| g.termd.default_rows))
+        .unwrap_or(DEFAULT_TERMD_ROWS)
+        .max(6);
+    (cols, rows)
 }
 
 /// Resolve the active ACP harness list and its provenance scope:

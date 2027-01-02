@@ -17,7 +17,11 @@ use crate::app::{AppState, FocusPane};
 use crate::highlight;
 use crate::layout::UiLayout;
 use crate::symbols::SymbolSet;
-use crate::views::{render_pane_frame, render_scrollbar_track, truncate_display};
+use crate::views::shell::{
+    render_main_frame, render_main_header, render_sidebar_frame, selection_bar_span,
+    split_main_header,
+};
+use crate::views::{render_scrollbar_track, truncate_display};
 
 pub const MAX_WALK_FILES: usize = 5000;
 pub const MAX_GREP_HITS: usize = 200;
@@ -565,6 +569,32 @@ fn flatten_tree(
     }
 }
 
+fn language_hint_for_path(rel_path: &str) -> &'static str {
+    let ext = rel_path
+        .rsplit('.')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "rs" => "Rust",
+        "py" => "Python",
+        "ts" | "tsx" => "TypeScript",
+        "js" | "jsx" => "JavaScript",
+        "md" | "markdown" => "Markdown",
+        "toml" => "TOML",
+        "json" | "jsonl" => "JSON",
+        "yaml" | "yml" => "YAML",
+        "sh" | "zsh" | "bash" => "Shell",
+        "go" => "Go",
+        "c" | "h" => "C",
+        "cpp" | "cc" | "hpp" => "C++",
+        "html" => "HTML",
+        "css" => "CSS",
+        "sql" => "SQL",
+        _ => "Text",
+    }
+}
+
 pub fn render(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
     let theme = &state.theme;
     let sym = SymbolSet::for_ascii(state.ascii);
@@ -572,8 +602,15 @@ pub fn render(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
 
     if let Some(tree_area) = ui.files_tree_area {
         let tree_focused = main_focused && !state.files.focus_code;
-        let tree_title = format!("Files ({})  f find · F grep", state.files.entries.len());
-        let inner = render_pane_frame(state, frame, tree_area, &tree_title, tree_focused);
+        let tree_title = format!("Files ({})", state.files.entries.len());
+        let inner = render_sidebar_frame(
+            state,
+            frame,
+            tree_area,
+            &tree_title,
+            "/ search",
+            tree_focused,
+        );
         let inner_w = inner.width as usize;
         let inner_h = inner.height as usize;
         let start = state
@@ -583,19 +620,35 @@ pub fn render(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
         let end = (start + inner_h).min(state.files.tree_rows.len());
         let items: Vec<ListItem> = state.files.tree_rows[start..end]
             .iter()
-            .map(|row| {
+            .enumerate()
+            .map(|(rel_i, row)| {
+                let abs_i = start + rel_i;
+                let is_cursor = abs_i == state.files.tree_row_cursor;
                 let active =
                     !row.is_dir && state.files.open_rel_path.as_deref() == Some(row.path.as_str());
-                let st = if active {
+                let row_bg = if is_cursor {
+                    theme.surface_2
+                } else {
+                    theme.surface_1
+                };
+                let bar =
+                    selection_bar_span(is_cursor || active, theme.accent, row_bg, state.ascii);
+                let st = if active || is_cursor {
                     Style::default()
-                        .fg(theme.accent)
+                        .fg(if is_cursor {
+                            theme.selected_fg
+                        } else {
+                            theme.accent
+                        })
+                        .bg(row_bg)
                         .add_modifier(Modifier::BOLD)
                 } else if row.is_dir {
                     Style::default()
                         .fg(theme.warning)
+                        .bg(row_bg)
                         .add_modifier(Modifier::BOLD)
                 } else {
-                    Style::default().fg(theme.fg)
+                    Style::default().fg(theme.fg).bg(row_bg)
                 };
                 let icon = if row.is_dir {
                     if state.files.collapsed_dirs.contains(&row.path) {
@@ -604,17 +657,20 @@ pub fn render(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
                         sym.fold_open
                     }
                 } else {
-                    sym.bullet
+                    sym.idle_dot
                 };
                 let indent = "  ".repeat(row.depth);
                 let status = tree_row_status(state, row);
-                let marker = status.map(|c| format!(" {c}")).unwrap_or_default();
+                let marker_w = if status.is_some() { 2 } else { 0 };
                 let label = format!(" {indent}{icon} {}", row.name);
-                let avail = inner_w.saturating_sub(marker.len());
-                let mut spans = vec![Span::styled(
-                    truncate_display(&label, avail, state.ascii),
-                    st,
-                )];
+                let avail = inner_w.saturating_sub(1 + marker_w);
+                let trimmed = truncate_display(&label, avail, state.ascii);
+                let pad =
+                    inner_w.saturating_sub(1 + UnicodeWidthStr::width(trimmed.as_str()) + marker_w);
+                let mut spans = vec![bar, Span::styled(trimmed, st)];
+                if pad > 0 {
+                    spans.push(Span::styled(" ".repeat(pad), Style::default().bg(row_bg)));
+                }
                 if let Some(c) = status {
                     let color = match c {
                         'A' => theme.success,
@@ -623,11 +679,14 @@ pub fn render(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
                         _ => theme.warning,
                     };
                     spans.push(Span::styled(
-                        format!(" {c}"),
-                        Style::default().fg(color).add_modifier(Modifier::BOLD),
+                        format!("{c} "),
+                        Style::default()
+                            .fg(color)
+                            .bg(row_bg)
+                            .add_modifier(Modifier::BOLD),
                     ));
                 }
-                ListItem::new(Line::from(spans))
+                ListItem::new(Line::from(spans)).style(Style::default().bg(row_bg))
             })
             .collect();
         let mut ls = ListState::default();
@@ -638,7 +697,7 @@ pub fn render(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
             ls.select(Some(state.files.tree_row_cursor - start));
         }
         let list = List::new(items)
-            .style(theme.panel_style())
+            .style(theme.surface_1_style())
             .highlight_style(theme.selected_row_style());
         frame.render_stateful_widget(list, inner, &mut ls);
         if let Some(hit) = ui.files_tree_scrollbar {
@@ -663,30 +722,70 @@ pub fn render(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
         .open_rel_path
         .as_deref()
         .is_some_and(|rel| rel.to_ascii_lowercase().ends_with(".md"));
-    let md_badge = if is_md {
-        if state.files.raw_markdown {
-            " · md:raw · r render"
-        } else {
-            " · md:rendered · r raw"
-        }
-    } else {
-        ""
-    };
-    let title = match &state.files.open_rel_path {
-        Some(rel) => {
-            let vis = if let Some((_, a, b)) = state.files.selected_line_range()
-                && state.files.visual_anchor.is_some()
-            {
-                format!(" · visual L{a}-L{b} · h quote")
-            } else {
-                " · V visual · h quote · e edit".to_string()
-            };
-            format!("{rel}{md_badge}{vis}")
-        }
-        None => "Code Viewer · f to open file".to_string(),
-    };
+    let sep = if state.ascii { " | " } else { " · " };
+    let line_count = state.files.open_content.lines().count();
 
-    let inner = render_pane_frame(state, frame, code_area, &title, code_focused);
+    let outer_inner = render_main_frame(state, frame, code_area, code_focused);
+    let (header_opt, inner) = split_main_header(outer_inner);
+    if let Some(hdr) = header_opt {
+        let left_spans = match &state.files.open_rel_path {
+            Some(rel) => {
+                let lang = language_hint_for_path(rel);
+                let mut sp = vec![
+                    Span::styled(
+                        format!(" {rel}"),
+                        Style::default()
+                            .fg(theme.fg)
+                            .bg(theme.surface_1)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(
+                        format!("{sep}{lang}{sep}{line_count} lines"),
+                        Style::default().fg(theme.muted).bg(theme.surface_1),
+                    ),
+                ];
+                if is_md {
+                    let md_lbl = if state.files.raw_markdown {
+                        "raw"
+                    } else {
+                        "rendered"
+                    };
+                    sp.push(Span::styled(
+                        format!("{sep}md:{md_lbl}"),
+                        Style::default().fg(theme.info).bg(theme.surface_1),
+                    ));
+                }
+                if let Some((_, a, b)) = state.files.selected_line_range()
+                    && state.files.visual_anchor.is_some()
+                {
+                    sp.push(Span::styled(
+                        format!("{sep}VISUAL L{a}-L{b}"),
+                        Style::default()
+                            .fg(theme.warning)
+                            .bg(theme.surface_1)
+                            .add_modifier(Modifier::BOLD),
+                    ));
+                }
+                sp
+            }
+            None => vec![Span::styled(
+                " Files · press f to find a file",
+                Style::default().fg(theme.muted).bg(theme.surface_1),
+            )],
+        };
+        let right_spans = vec![
+            Span::styled(
+                " [d] Diff ",
+                Style::default()
+                    .fg(theme.accent)
+                    .bg(theme.surface_2)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(" ", Style::default().bg(theme.surface_1)),
+        ];
+        render_main_header(frame, hdr, left_spans, right_spans, theme);
+    }
+
     let search_active =
         state.search.open && state.search.pane == Some(crate::app::SearchPane::Files);
     let (content_area, search_area) = if search_active && inner.height > 1 {
@@ -750,7 +849,7 @@ pub fn render(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
             visual[start..end].to_vec()
         };
         frame.render_widget(
-            Paragraph::new(slice).style(theme.panel_style()),
+            Paragraph::new(slice).style(theme.surface_0_style()),
             content_area,
         );
         if let Some(sa) = search_area {
@@ -782,7 +881,7 @@ pub fn render(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
                 "(empty file or no workspace files found)",
                 Style::default().fg(theme.muted),
             ))
-            .style(theme.panel_style()),
+            .style(theme.surface_0_style()),
             content_area,
         );
         if let Some(sa) = search_area {
@@ -880,7 +979,7 @@ pub fn render(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
     let rendered: Vec<Line<'static>> = visual_lines[start_visual..end_visual].to_vec();
 
     frame.render_widget(
-        Paragraph::new(rendered).style(theme.panel_style()),
+        Paragraph::new(rendered).style(theme.surface_0_style()),
         content_area,
     );
     if let Some(sa) = search_area {
@@ -908,7 +1007,7 @@ pub fn code_viewer_total_lines(
     code_area: Rect,
     bordered: bool,
 ) -> (usize, usize) {
-    let inner = crate::layout::pane_inner_rect(code_area, bordered);
+    let inner = crate::layout::main_body_rect(code_area, bordered);
     let search_active =
         state.search.open && state.search.pane == Some(crate::app::SearchPane::Files);
     let content_h = if search_active && inner.height > 1 {

@@ -472,7 +472,11 @@ fn scenario_04_git_diff_layout_scopes_and_hunks() {
     );
 
     let side_by_side = render_screen(&state, 140, 40);
-    assert!(side_by_side.contains("Diff [Unstaged · Side-by-Side · 2 hunks"));
+    assert!(
+        side_by_side.contains("2 hunks")
+            && side_by_side.contains("Unstaged")
+            && side_by_side.contains("Branch")
+    );
     assert!(side_by_side.contains("Old"));
     assert!(side_by_side.contains("New"));
     assert!(side_by_side.contains("value_02"));
@@ -487,7 +491,12 @@ fn scenario_04_git_diff_layout_scopes_and_hunks() {
     assert!(press(&mut state, KeyCode::Char('v')).is_empty());
     assert!(!state.diff.side_by_side);
     let unified_again = render_screen(&state, 140, 40);
-    assert!(unified_again.contains("Diff [Unstaged · Unified · 2 hunks"));
+    assert!(
+        unified_again.contains("2 hunks")
+            && unified_again.contains("Unstaged")
+            && unified_again.contains("History")
+    );
+    assert!(!unified_again.contains("│ Old") && !unified_again.contains("│ New"));
     assert!(unified_again.contains("=== src/calc.rs ==="));
     assert!(unified_again.contains("@@"));
     assert!(unified_again.contains("value_02"));
@@ -536,34 +545,34 @@ fn scenario_04_git_diff_layout_scopes_and_hunks() {
     assert!(press(&mut state, KeyCode::Char('g')).is_empty());
     assert_eq!(state.diff.scope, DiffScope::Staged);
     let staged = render_screen(&state, 140, 40);
-    assert!(staged.contains("Diff [Staged · Unified · 1 hunks"));
+    assert!(staged.contains("1 hunks") && staged.contains("Staged"));
     assert!(staged.contains("=== src/other.rs ==="));
     assert!(!staged.contains("=== src/calc.rs ==="));
     assert!(staged.contains("staged new"));
     assert!(press(&mut state, KeyCode::Char('g')).is_empty());
     assert_eq!(state.diff.scope, DiffScope::Head);
     let head = render_screen(&state, 140, 40);
-    assert!(head.contains("Diff [HEAD · Unified · 3 hunks"));
+    assert!(head.contains("3 hunks") && head.contains("HEAD"));
     assert!(head.contains("=== src/calc.rs ==="));
     assert!(head.contains("=== src/other.rs ==="));
     assert!(press(&mut state, KeyCode::Char('g')).is_empty());
     assert_eq!(state.diff.scope, DiffScope::Unpushed);
     let unpushed = render_screen(&state, 140, 40);
-    assert!(unpushed.contains("Diff [Unpushed"));
+    assert!(unpushed.contains("Unpushed"));
     assert!(press(&mut state, KeyCode::Char('g')).is_empty());
     assert_eq!(state.diff.scope, DiffScope::Branch);
     let branch = render_screen(&state, 140, 40);
-    assert!(branch.contains("Diff [Branch"));
+    assert!(branch.contains("Branch"));
     assert!(press(&mut state, KeyCode::Char('g')).is_empty());
     assert_eq!(state.diff.scope, DiffScope::History);
     let history = render_screen(&state, 140, 40);
-    assert!(history.contains("Diff [History"));
+    assert!(history.contains("History"));
     assert!(!state.diff.commits.is_empty());
     assert!(state.diff.selected_commit.is_some());
     assert!(press(&mut state, KeyCode::Char('g')).is_empty());
     assert_eq!(state.diff.scope, DiffScope::Unstaged);
     let back_to_unstaged = render_screen(&state, 140, 40);
-    assert!(back_to_unstaged.contains("Diff [Unstaged"));
+    assert!(back_to_unstaged.contains("Unstaged"));
     assert!(back_to_unstaged.contains("=== src/calc.rs ==="));
 }
 

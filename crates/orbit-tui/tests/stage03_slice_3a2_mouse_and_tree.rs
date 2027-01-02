@@ -218,7 +218,8 @@ fn top_bar_task_and_mode_clicks_plus_rail_and_doc_tab_clicks() {
 
     // Clicking rail task row selects task and focuses Rail.
     let ui = ui_for(&state);
-    let rail_inner = inner_rect(ui.rail_area.expect("rail area"));
+    let rail_inner =
+        orbit_tui::layout::sidebar_body_rect(ui.rail_area.expect("rail area"), ui.bordered);
     let rows = state.build_rail_rows();
     let alpha_row = rows
         .iter()
@@ -658,7 +659,7 @@ fn collapsible_directory_tree_expands_collapses_and_opens_files() {
 
     let ui = ui_for(&state);
     let tree_area = ui.files_tree_area.expect("files tree area");
-    let tree_inner = inner_rect(tree_area);
+    let tree_inner = orbit_tui::layout::sidebar_body_rect(tree_area, ui.bordered);
     let row_y = |state: &AppState, target: &str| -> u16 {
         let idx = state
             .files

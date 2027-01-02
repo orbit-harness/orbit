@@ -70,6 +70,7 @@ fn run(mut cli: Cli) -> Result<i32, OrbitError> {
         command @ (Commands::Daemon { .. } | Commands::Run { .. }) => {
             commands::daemon::dispatch(&cli, command)
         }
+        Commands::Termd { action } => commands::termd::dispatch(&cli, action),
         command @ Commands::Tui { .. } => commands::tui::dispatch(&cli, command),
     }
 }

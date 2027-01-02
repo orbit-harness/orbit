@@ -204,7 +204,22 @@ pub struct WakeContext {
 pub enum DeliveryStatus {
     Delivered,
     DraftWaitDeferred,
-    FailedClosed { reason: String, detail: String },
+    /// Wake text hit the PTY but submit was withheld (e.g. human input or modal during settle);
+    /// terminal without opening a failure Decision Card and NEVER auto-retried.
+    Aborted {
+        reason: String,
+        detail: String,
+    },
+    /// Partial/timed-out PTY write whose delivery outcome cannot be verified; records
+    /// `EffectStatus::Unverifiable` + Human Gate Decision Card and NEVER auto-retried.
+    Unverifiable {
+        reason: String,
+        detail: String,
+    },
+    FailedClosed {
+        reason: String,
+        detail: String,
+    },
     TransportError(String),
 }
 
@@ -678,6 +693,7 @@ mod tests {
                 harness: Some("antigravity".to_string()),
                 transport: TransportKind::Acp,
                 handle: Some("cmd:agy acp --stdio".to_string()),
+                termd_generation: None,
                 acp_session_id: Some("conv-123".to_string()),
                 cwd: None,
                 model: None,

@@ -49,12 +49,8 @@ fn modal_block<'a>(
     sym: &SymbolSet,
 ) -> Block<'a> {
     let title_bg = border_style.fg.unwrap_or(theme.accent);
-    let border_set = if sym.border_set.top_left == "+" {
-        sym.border_set
-    } else {
-        ratatui::symbols::border::DOUBLE
-    };
-    let modal_bg = theme.modal_surface_style().bg.unwrap_or(theme.surface_bg);
+    let border_set = sym.border_set;
+    let modal_bg = theme.modal_surface_style().bg.unwrap_or(theme.surface_2);
     Block::default()
         .title(Span::styled(
             title,
@@ -329,44 +325,85 @@ pub fn render(state: &AppState, modal: &ModalState, frame: &mut Frame, area: Rec
             }
         }
         ModalState::Help { scroll } => {
-            let popup = centered_rect(74, 22, area);
+            let popup = centered_rect(76, 30, area);
             frame.render_widget(Clear, popup);
-            let help_text = vec![
+            let modal_bg = theme.modal_surface_style().bg.unwrap_or(theme.surface_2);
+            let sec = |title: &'static str| {
                 Line::styled(
-                    "Orbit TUI Cockpit — Keymap Reference",
+                    format!("  {title}"),
                     Style::default()
                         .fg(theme.accent)
+                        .bg(modal_bg)
+                        .add_modifier(Modifier::BOLD),
+                )
+            };
+            let cmd = |keys: &'static str, desc: &'static str| {
+                Line::from(vec![
+                    Span::styled(
+                        format!("    {keys:<18}"),
+                        Style::default()
+                            .fg(theme.fg)
+                            .bg(modal_bg)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(desc, Style::default().fg(theme.muted).bg(modal_bg)),
+                ])
+            };
+            let help_text = vec![
+                Line::styled(
+                    "  Orbit TUI Cockpit — Keymap Reference",
+                    Style::default()
+                        .fg(theme.fg)
+                        .bg(modal_bg)
                         .add_modifier(Modifier::BOLD),
                 ),
                 Line::default(),
-                Line::raw("  1 / 2 / 3 / 4    Switch Board / Live / Files / Diff mode"),
-                Line::raw("  Tab / Shift-Tab  Cycle focus pane / cycle open task tabs"),
-                Line::raw("  j / k / ↑ / ↓    Move cursor or scroll focused pane"),
-                Line::raw("  Enter / Space    Select task / fold or unfold section"),
-                Line::raw("  b                Toggle left rail visibility"),
-                Line::raw("  c / C            Toggle CLOSED tasks / CLAIMS sections"),
-                Line::raw("  s / w            Cycle task docs / toggle line wrap"),
-                Line::raw("  l                Toggle live runs/*.log tail split"),
-                Line::raw(
-                    "  T / m            Cycle theme / toggle mouse capture (Live: Single/Merged)",
+                sec("1. Navigation & Shell"),
+                cmd("1 / 2 / 3 / 4", "Switch Board / Agents / Files / Diff"),
+                cmd("Tab / Shift-Tab", "Switch pane focus / cycle open tasks"),
+                cmd("j / k / ↑ / ↓", "Move cursor or scroll focused pane"),
+                cmd("Enter / Space", "Activate item / fold or unfold section"),
+                cmd("b / [ / ctrl+] b", "Collapse or expand left sidebar"),
+                cmd("T / B / m", "Cycle theme / border style / mouse capture"),
+                cmd("/ / n / N", "In-pane search / next / prev match"),
+                cmd("Ctrl-P / ? / q", "Command palette / Help / Quit"),
+                Line::default(),
+                sec("2. Board & Task Coordination"),
+                cmd("n", "Create new task"),
+                cmd(
+                    "h / D / S / a",
+                    "Handoff / Decide / Set-State / Answer card",
                 ),
-                Line::raw("  Live: m / v / t  Single/Merged · show/hide [THOUGHT] · fold tools"),
-                Line::raw("  Live: f / End / R  Auto-scroll · bottom · Merged role filter"),
-                Line::raw("  Live: a / y / n  Inline [PERM] choose / allow once / cancel"),
-                Line::raw("  h / D / S        Floating Handoff / Decide / Set-State modal"),
-                Line::raw("  a                Answer pending Decision Card (v5)"),
-                Line::raw(
-                    "  M / W / U        Toggle manual/auto-wake · Confirm & Wake · Unbind seat",
+                cmd("M / W / U", "Auto-wake toggle / Wake role / Unbind seat"),
+                cmd("s / w / l / e", "Cycle docs / wrap / logs split / $EDITOR"),
+                cmd(
+                    "c / C / x / p / r",
+                    "Closed / Claims / Release / Pickup / Refresh",
                 ),
-                Line::raw("  x                Confirm release of selected claim"),
-                Line::raw("  p                Copy canonical pickup prompt (OSC 52)"),
-                Line::raw("  e                Open editable doc in $EDITOR (guards protected)"),
-                Line::raw("  r                Force refresh board (Live: reload stream)"),
-                Line::raw("  Ctrl-P           Command Palette"),
-                Line::raw("  f / F            Fuzzy find files / live workspace grep"),
-                Line::raw("  v / g / ]c / [c  Diff: Side-by-Side / scope / next & prev hunk"),
-                Line::raw("  V then h         Visual line-range Quote -> Handoff (Files & Diff)"),
-                Line::raw("  ? / Esc / q / Q  Help / close modal / quit cockpit"),
+                Line::default(),
+                sec("3. Agents (Native Terminal & ACP)"),
+                cmd("n / N", "Spawn & bind agent / Create new task"),
+                cmd("Enter / ctrl+] Esc", "Focus TERMINAL input / exit to NAV"),
+                cmd("← / →", "Fold or unfold sidebar tree / switch pane"),
+                cmd("i / r / u", "Seat details / restart exited / unbind seat"),
+                cmd(
+                    "m / v / t / f / R",
+                    "Single-Merged / thoughts / tools / follow / filter",
+                ),
+                cmd("a / y / n", "Inline [PERM] choose / allow once / cancel"),
+                Line::default(),
+                sec("4. Files & Diff"),
+                cmd("f / F", "Fuzzy find files / Live workspace grep"),
+                cmd(
+                    "d / r / E / C",
+                    "Files: open Diff / raw md / expand-collapse dirs",
+                ),
+                cmd("g / m / H", "Diff: cycle 6 scopes / tree↔branch / History"),
+                cmd(
+                    "v / z / ]c / [c",
+                    "Diff: side-by-side / full context / next-prev hunk",
+                ),
+                cmd("V then h", "Quote visual line range into Handoff"),
             ];
             let help_len = help_text.len();
             let p = Paragraph::new(help_text)
@@ -717,25 +754,58 @@ pub fn render(state: &AppState, modal: &ModalState, frame: &mut Frame, area: Rec
             frame.render_widget(p, popup);
         }
         ModalState::DaemonHealthCheck {
+            orbitd_running,
             stale_pid,
+            termd_running,
+            offer_termd,
             always_on_tasks,
             queued_wakes,
             deferred_wakes,
             selected_idx,
         } => {
-            let popup = centered_rect(68, 13, area);
+            let start_both = !*orbitd_running && *offer_termd && !*termd_running;
+            let termd_only = *orbitd_running && *offer_termd && !*termd_running;
+            let popup_h = if start_both { 14 } else { 13 };
+            let popup = centered_rect(68, popup_h, area);
             frame.render_widget(Clear, popup);
             let modal_bg = theme.modal_surface_style().bg.unwrap_or(theme.surface_bg);
-            let headline = match stale_pid {
-                Some(pid) => format!("{} orbitd is stale (dead PID {pid})", sym.blocked),
-                None => format!("{} orbitd daemon is stopped", sym.blocked),
-            };
             let sep = if state.ascii { " | " } else { " · " };
-            let options = [
-                ("[1] Start orbitd (background)", true),
-                ("[2] Always start automatically", false),
-                ("[3] Don't ask again for this project", false),
-            ];
+            let headline = if termd_only {
+                format!("{} orbitd running{sep}orbit-termd is stopped", sym.blocked)
+            } else if start_both {
+                match stale_pid {
+                    Some(pid) => format!(
+                        "{} orbitd is stale (dead PID {pid}){sep}termd is stopped",
+                        sym.blocked
+                    ),
+                    None => format!("{} orbitd & orbit-termd are stopped", sym.blocked),
+                }
+            } else {
+                match stale_pid {
+                    Some(pid) => format!("{} orbitd is stale (dead PID {pid})", sym.blocked),
+                    None => format!("{} orbitd daemon is stopped", sym.blocked),
+                }
+            };
+            let options: Vec<(&str, bool)> = if start_both {
+                vec![
+                    ("[1] Start orbitd + termd (background)", true),
+                    ("[2] Start orbitd only (background)", false),
+                    ("[3] Always start automatically", false),
+                    ("[4] Don't ask again for this project", false),
+                ]
+            } else if termd_only {
+                vec![
+                    ("[1] Start orbit-termd (background)", true),
+                    ("[2] Always start automatically", false),
+                    ("[3] Don't ask again for this project", false),
+                ]
+            } else {
+                vec![
+                    ("[1] Start orbitd (background)", true),
+                    ("[2] Always start automatically", false),
+                    ("[3] Don't ask again for this project", false),
+                ]
+            };
             let mut lines = vec![
                 Line::styled(
                     format!("  {headline}"),
@@ -793,21 +863,285 @@ pub fn render(state: &AppState, modal: &ModalState, frame: &mut Frame, area: Rec
                 };
                 lines.push(Line::from(vec![
                     Span::styled("  ", Style::default().bg(modal_bg)),
-                    Span::styled(format!(" {marker} {label:<42}"), style),
+                    Span::styled(format!(" {marker} {label:<44}"), style),
                 ]));
             }
             lines.push(Line::default());
+            let footer_note = if termd_only {
+                "  Native termd agent sessions require orbit-termd running."
+            } else if start_both {
+                "  Auto-wake uses orbitd; Agents tab terminals use orbit-termd."
+            } else {
+                "  Auto-wake handoffs require orbitd running."
+            };
             lines.push(Line::styled(
-                "  Auto-wake handoffs require orbitd running.",
+                footer_note,
                 Style::default().fg(theme.muted).bg(modal_bg),
             ));
+            let key_range = if start_both { "1-4" } else { "1-3" };
             lines.push(Line::styled(
-                format!("  Up/Down or 1-3 select{sep}Enter confirm{sep}Esc keep stopped"),
+                format!("  Up/Down or {key_range} select{sep}Enter confirm{sep}Esc keep stopped"),
                 Style::default().fg(theme.accent).bg(modal_bg),
             ));
+            let title = if start_both || termd_only {
+                " orbitd & termd Health Check "
+            } else {
+                " orbitd Health Check "
+            };
             let p = Paragraph::new(lines).block(modal_block(
-                " orbitd Health Check ".to_string(),
+                title.to_string(),
                 Style::default().fg(theme.warning),
+                theme,
+                &sym,
+            ));
+            frame.render_widget(p, popup);
+        }
+        ModalState::SpawnAgent {
+            tasks,
+            task_idx,
+            roles,
+            role_idx,
+            slot,
+            role_occupied,
+            harnesses,
+            harness_idx,
+            replace,
+            active_field,
+            error,
+            ..
+        } => {
+            let popup = centered_rect(76, 19, area);
+            frame.render_widget(Clear, popup);
+            let modal_bg = theme.modal_surface_style().bg.unwrap_or(theme.surface_2);
+            let sep = if sym.ascii { " | " } else { " · " };
+            let arrows = if sym.ascii { "< / >" } else { "← / →" };
+            let task_val = tasks.get(*task_idx).map(String::as_str).unwrap_or("(none)");
+            let role_val = roles.get(*role_idx).map(String::as_str).unwrap_or("(none)");
+            let role_col = theme.role_color(role_val);
+            let seat_preview = if slot.is_empty() {
+                role_val.to_string()
+            } else {
+                format!("{role_val}:{slot}")
+            };
+            let role_display = if *role_occupied && !*replace {
+                format!("{role_val} (occupied)")
+            } else {
+                role_val.to_string()
+            };
+            let slot_display = if slot.is_empty() {
+                "(default)".to_string()
+            } else {
+                slot.clone()
+            };
+            let replace_val = if *replace {
+                "yes (replace existing seat)"
+            } else {
+                "no (add new seat)"
+            };
+            let mut lines = vec![
+                Line::default(),
+                Line::styled(
+                    "  Spawn a native termd agent and bind it directly to the selected task.",
+                    Style::default().fg(theme.muted).bg(modal_bg),
+                ),
+                Line::default(),
+            ];
+
+            // Task row
+            let f0 = *active_field == 0;
+            lines.push(Line::from(vec![
+                Span::styled(
+                    format!("  {} {:<10}", if f0 { sym.cursor } else { " " }, "Task"),
+                    field_style(f0, theme).bg(modal_bg),
+                ),
+                Span::styled(
+                    format!(" {task_val} "),
+                    if f0 {
+                        theme.accent_pill_style()
+                    } else {
+                        Style::default().fg(theme.fg).bg(theme.surface_1)
+                    },
+                ),
+            ]));
+            lines.push(Line::default());
+
+            // Card-style Role chips row
+            let f1 = *active_field == 1;
+            let mut role_spans = vec![Span::styled(
+                format!("  {} {:<10}", if f1 { sym.cursor } else { " " }, "Role"),
+                field_style(f1, theme).bg(modal_bg),
+            )];
+            for (ri, r) in roles.iter().take(5).enumerate() {
+                let selected = ri == *role_idx;
+                let rc = theme.role_color(r);
+                let st = if selected && f1 {
+                    Style::default()
+                        .fg(theme.accent_fg)
+                        .bg(rc)
+                        .add_modifier(Modifier::BOLD)
+                } else if selected {
+                    Style::default()
+                        .fg(rc)
+                        .bg(theme.surface_1)
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(theme.muted).bg(modal_bg)
+                };
+                role_spans.push(Span::styled(format!(" {r} "), st));
+                role_spans.push(Span::styled(" ", Style::default().bg(modal_bg)));
+            }
+            if *role_occupied && !*replace {
+                role_spans.push(Span::styled(
+                    format!("({role_display})"),
+                    Style::default().fg(theme.warning).bg(modal_bg),
+                ));
+            }
+            lines.push(Line::from(role_spans));
+            lines.push(Line::default());
+
+            // Slot row
+            let f2 = *active_field == 2;
+            lines.push(Line::from(vec![
+                Span::styled(
+                    format!("  {} {:<10}", if f2 { sym.cursor } else { " " }, "Slot"),
+                    field_style(f2, theme).bg(modal_bg),
+                ),
+                Span::styled(
+                    format!(" [{slot_display} -> {seat_preview}] "),
+                    if f2 {
+                        Style::default()
+                            .fg(theme.selected_fg)
+                            .bg(theme.surface_1)
+                            .add_modifier(Modifier::BOLD)
+                    } else {
+                        Style::default().fg(role_col).bg(modal_bg)
+                    },
+                ),
+            ]));
+            lines.push(Line::default());
+
+            // Card-style Harness chips row
+            let f3 = *active_field == 3;
+            let mut harness_spans = vec![Span::styled(
+                format!("  {} {:<10}", if f3 { sym.cursor } else { " " }, "Harness"),
+                field_style(f3, theme).bg(modal_bg),
+            )];
+            for (hi, h) in harnesses.iter().take(5).enumerate() {
+                let selected = hi == *harness_idx;
+                let st = if selected && f3 {
+                    theme.accent_pill_style()
+                } else if selected {
+                    Style::default()
+                        .fg(theme.accent)
+                        .bg(theme.surface_1)
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(theme.muted).bg(modal_bg)
+                };
+                harness_spans.push(Span::styled(format!(" {h} "), st));
+                harness_spans.push(Span::styled(" ", Style::default().bg(modal_bg)));
+            }
+            lines.push(Line::from(harness_spans));
+            lines.push(Line::default());
+
+            // Replace row
+            let f4 = *active_field == 4;
+            lines.push(Line::from(vec![
+                Span::styled(
+                    format!("  {} {:<10}", if f4 { sym.cursor } else { " " }, "Replace"),
+                    field_style(f4, theme).bg(modal_bg),
+                ),
+                Span::styled(
+                    format!(" [{replace_val}] "),
+                    if f4 {
+                        Style::default()
+                            .fg(theme.selected_fg)
+                            .bg(theme.surface_1)
+                            .add_modifier(Modifier::BOLD)
+                    } else {
+                        Style::default().fg(theme.fg).bg(modal_bg)
+                    },
+                ),
+            ]));
+
+            lines.push(Line::default());
+            if let Some(err) = error {
+                lines.push(Line::styled(
+                    format!("  {err}"),
+                    Style::default()
+                        .fg(theme.error)
+                        .bg(modal_bg)
+                        .add_modifier(Modifier::BOLD),
+                ));
+            } else {
+                lines.push(Line::styled(
+                    format!(
+                        "  Tab/↑/↓ field{sep}{arrows} cycle{sep}Ctrl-N new task{sep}Enter spawn{sep}Esc"
+                    ),
+                    Style::default().fg(theme.accent).bg(modal_bg),
+                ));
+            }
+            let p = Paragraph::new(lines).block(modal_block(
+                " Spawn & Bind Agent ".to_string(),
+                Style::default().fg(theme.border_focus),
+                theme,
+                &sym,
+            ));
+            frame.render_widget(p, popup);
+        }
+        ModalState::SeatDetail {
+            task_id,
+            role,
+            seat_id,
+            harness,
+            transport,
+            handle,
+            liveness,
+            dimensions,
+            generation,
+            pid,
+            cwd,
+            size_leader,
+            osc_summary,
+        } => {
+            let popup = centered_rect(72, 20, area);
+            frame.render_widget(Clear, popup);
+            let modal_bg = theme.modal_surface_style().bg.unwrap_or(theme.surface_2);
+            let role_col = theme.role_color(role);
+            let row = |k: &str, v: &str, val_color| {
+                Line::from(vec![
+                    Span::styled(
+                        format!("  {k:<13} "),
+                        Style::default().fg(theme.muted).bg(modal_bg),
+                    ),
+                    Span::styled(v.to_string(), Style::default().fg(val_color).bg(modal_bg)),
+                ])
+            };
+            let lines = vec![
+                Line::default(),
+                row("Task", task_id, theme.fg),
+                row("Seat", &format!("[{role}] {seat_id}"), role_col),
+                row("Harness", harness, theme.fg),
+                row("Transport", transport, theme.accent),
+                row("Handle", handle, theme.info),
+                Line::default(),
+                row("Liveness", liveness, theme.state_color(liveness)),
+                row("Dimensions", dimensions, theme.fg),
+                row("Generation", generation, theme.fg),
+                row("Size leader", size_leader, theme.fg),
+                row("PID", pid, theme.fg),
+                Line::default(),
+                row("CWD", cwd, theme.muted),
+                row("OSC 7501", osc_summary, theme.muted),
+                Line::default(),
+                Line::styled(
+                    "  [Esc / q / i] Close",
+                    Style::default().fg(theme.accent).bg(modal_bg),
+                ),
+            ];
+            let p = Paragraph::new(lines).block(modal_block(
+                format!(" Seat Details · {seat_id} "),
+                Style::default().fg(role_col),
                 theme,
                 &sym,
             ));

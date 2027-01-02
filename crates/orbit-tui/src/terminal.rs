@@ -1,18 +1,24 @@
 use std::io::{self, Stdout, Write};
 use std::path::Path;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use base64::Engine as _;
 use orbit_core::OrbitError;
 use ratatui::backend::CrosstermBackend;
 use ratatui::crossterm::event::{
-    DisableFocusChange, DisableMouseCapture, EnableFocusChange, EnableMouseCapture,
+    DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
+    EnableFocusChange, EnableMouseCapture, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
+    PushKeyboardEnhancementFlags,
 };
 use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
+    supports_keyboard_enhancement,
 };
 use ratatui::{Terminal, TerminalOptions, Viewport};
+
+static KITTY_KEYBOARD_PUSHED: AtomicBool = AtomicBool::new(false);
 
 pub type OrbitTerminal = Terminal<CrosstermBackend<Stdout>>;
 
@@ -29,14 +35,26 @@ impl TerminalGuard {
         let mut stdout = io::stdout();
         let mouse_capture = !inline;
         if inline {
-            execute!(stdout, EnableFocusChange)?;
+            execute!(stdout, EnableFocusChange, EnableBracketedPaste)?;
         } else {
             execute!(
                 stdout,
                 EnterAlternateScreen,
                 EnableMouseCapture,
-                EnableFocusChange
+                EnableFocusChange,
+                EnableBracketedPaste
             )?;
+            if supports_keyboard_enhancement().unwrap_or(false)
+                && execute!(
+                    stdout,
+                    PushKeyboardEnhancementFlags(
+                        KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
+                    )
+                )
+                .is_ok()
+            {
+                KITTY_KEYBOARD_PUSHED.store(true, Ordering::Release);
+            }
         }
         let backend = CrosstermBackend::new(stdout);
         let terminal = if inline {
@@ -117,11 +135,15 @@ impl TerminalGuard {
     fn suspend(&mut self) -> Result<(), OrbitError> {
         disable_raw_mode()?;
         let mut stdout = io::stdout();
+        if KITTY_KEYBOARD_PUSHED.swap(false, Ordering::AcqRel) {
+            let _ = execute!(stdout, PopKeyboardEnhancementFlags);
+        }
         if self.inline {
-            execute!(stdout, DisableFocusChange)?;
+            execute!(stdout, DisableBracketedPaste, DisableFocusChange)?;
         } else {
             execute!(
                 stdout,
+                DisableBracketedPaste,
                 DisableMouseCapture,
                 DisableFocusChange,
                 LeaveAlternateScreen
@@ -135,11 +157,27 @@ impl TerminalGuard {
         enable_raw_mode()?;
         let mut stdout = io::stdout();
         if self.inline {
-            execute!(stdout, EnableFocusChange)?;
+            execute!(stdout, EnableFocusChange, EnableBracketedPaste)?;
         } else {
-            execute!(stdout, EnterAlternateScreen, EnableFocusChange)?;
+            execute!(
+                stdout,
+                EnterAlternateScreen,
+                EnableFocusChange,
+                EnableBracketedPaste
+            )?;
             if self.mouse_capture {
                 execute!(stdout, EnableMouseCapture)?;
+            }
+            if supports_keyboard_enhancement().unwrap_or(false)
+                && execute!(
+                    stdout,
+                    PushKeyboardEnhancementFlags(
+                        KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
+                    )
+                )
+                .is_ok()
+            {
+                KITTY_KEYBOARD_PUSHED.store(true, Ordering::Release);
             }
         }
         self.terminal.clear()?;
@@ -156,11 +194,15 @@ impl Drop for TerminalGuard {
 pub fn restore_terminal_state(inline: bool) -> io::Result<()> {
     let _ = disable_raw_mode();
     let mut stdout = io::stdout();
+    if KITTY_KEYBOARD_PUSHED.swap(false, Ordering::AcqRel) {
+        let _ = execute!(stdout, PopKeyboardEnhancementFlags);
+    }
     if inline {
-        let _ = execute!(stdout, DisableFocusChange);
+        let _ = execute!(stdout, DisableBracketedPaste, DisableFocusChange);
     } else {
         let _ = execute!(
             stdout,
+            DisableBracketedPaste,
             DisableMouseCapture,
             DisableFocusChange,
             LeaveAlternateScreen

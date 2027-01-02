@@ -1,0 +1,17 @@
+[package]
+name = "orbit-termd"
+description = "Headless native terminal runtime server for Orbit built on orbit-protocol and orbit-vt"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+orbit-protocol = { path = "../orbit-protocol" }
+orbit-vt = { path = "../orbit-vt" }
+portable-pty.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }

@@ -2,7 +2,7 @@
 
 **Cowork** pairs **two (or more) coding-agent sessions on the exact same task** — even across different models or harnesses (for example Antigravity as Planner + Pi or Codex CLI as Executor).
 
-We recommend running Cowork in **`auto-wake`** mode (the default for new tasks; `always-on` accepted as alias) over a **live terminal transport (`herdr_pane`, `rex_block`, or `tmux_pane`)**, so Planner ↔ Executor handoffs wake each other automatically right inside your visible terminal panes.
+We recommend running Cowork in **`auto-wake`** mode (the default for new tasks; `always-on` accepted as alias, default budget `50` consecutive wakes) over **Orbit's built-in `native_termd` transport** (directly inside `orbit tui`'s `Agents` tab, zero external multiplexer required) — or over an external live terminal transport (**`herdr_pane`**, **`rex_block`**, or **`tmux_pane`**) if you prefer your own multiplexer splits.
 
 ---
 
@@ -26,18 +26,50 @@ All roles share `.orbit/tasks/<id>/state.md` as their single source of truth —
 
 | Transport | How wakes work | Best when |
 |---|---|---|
-| **`herdr_pane`** *(Herdr)*<br>**`rex_block`** *(Rex)*<br>**`tmux_pane`** *(tmux)* | **Live same-session wake (Recommended).** `orbitd` injects the wake message straight into your open interactive terminal pane. | You want to watch each agent live and type directly in the same chat anytime. |
-| **`acp`** *(ACP v1)* | **Headless JSON-RPC wake.** Runs in the background and streams to `orbit tui` Tab `2` (`Live`); no multiplexer required. | Headless / background automation without keeping open panes per role. |
+| **`native_termd`** *(Built-in `orbit termd` — Recommended)* | **Embedded interactive terminal inside `orbit tui`.** Spawn & switch between Planner, Executor, and Reviewer terminals right in Tab `2` (`Agents`); zero `tmux`/`Herdr`/`Rex` setup and persistent across `orbit tui` restarts. | You want one clean terminal window hosting `Board`, embedded `Agents`, `Files`, and `Diff` with zero external multiplexer dependencies. |
+| **`herdr_pane`** *(Herdr)*<br>**`rex_block`** *(Rex)*<br>**`tmux_pane`** *(tmux)* | **Live same-session external pane wake.** `orbitd` injects the wake message straight into your open external multiplexer pane. | You already live in Herdr, Rex, or tmux and want each agent in its own external split alongside `orbit tui`. |
+| **`acp`** *(ACP v1)* | **Headless JSON-RPC wake.** Runs in the background and streams to `orbit tui` Tab `2` (`Agents`); no terminal pane required. | Headless / background automation without keeping interactive terminals per role. |
 | **`external_card`** *(or `--execution manual`)* | **Manual handoff only.** No daemon needed. | You prefer switching panes and prompting each role yourself. |
 
 !!! warning "ACP does not hot-load into an open interactive agent session"
-    An **`acp`** wake executes headlessly over JSON-RPC stdio — it **does not hot-load into an already-open interactive agent terminal**. Monitor ACP turns in `orbit tui` Tab `2` (`Live`), and resume the agent's own session (`agy --resume <id>`, `pi --session <id>`, etc.) whenever you want to converse interactively afterwards. For live same-session wakes inside an open terminal, choose **`herdr_pane`**, **`rex_block`**, or **`tmux_pane`**.
+    An **`acp`** wake executes headlessly over JSON-RPC stdio — it **does not hot-load into an already-open interactive agent terminal**. Monitor ACP turns in `orbit tui` Tab `2` (`Agents`), and resume the agent's own session (`agy --resume <id>`, `pi --session <id>`, etc.) whenever you want to converse interactively afterwards. For live interactive terminals, choose **`native_termd`** (built-in) or **`herdr_pane`** / **`rex_block`** / **`tmux_pane`**.
 
 ---
 
-## Recommended setup: Live same-session `auto-wake` Cowork
+## Option A (Recommended): All-in-one Cowork inside `orbit tui` (`native_termd`)
 
-Open **3 panes** in **Herdr, Rex, or tmux**:
+Zero external terminal multiplexer required — run everything inside **one `orbit tui` window**:
+
+### Step 1 — Launch `orbit tui` and start `orbitd + termd`
+
+```bash
+cd /path/to/your-repo && orbit tui
+```
+
+Press **`Enter`** on the startup **`orbitd & termd Health Check`** modal to start both `orbitd` and `orbit-termd` in the background (and `Enter` on **Workspace Init** if the repo isn't initialized yet).
+
+### Step 2 — Create the task & spawn Planner + Executor (`n`)
+
+1. Press **`n`** on `Board` (or press **`2`** to open `Agents` → **`N`**) to create `startup_latency` (`cowork`, `auto-wake`).
+2. In Tab **`2` (`Agents`)**, press **`n`** (**Spawn & Bind Agent**) to launch **`planner`** (e.g. `antigravity` or `claude-code`).
+3. Press **`Ctrl+]` then `Esc`** to return from Terminal Passthrough to Navigation, press **`n`** again, and spawn **`executor`** (e.g. `pi` or `codex`) — optionally spawn **`reviewer`** too!
+4. Jump between roles in the left tree with **`↑`/`↓`** + **`Enter`** (or click any seat), press **`Enter`** / **`Ctrl+]`** / click the terminal to type, and **`Ctrl+]` `Esc`** → **`Tab`** to hop back to the left sidebar.
+
+*What you should see:* Both `planner` and `executor` live inside `Agents` and listed on `Board` with `● termd`, and **`● orbitd · ● termd · auto-wake 0/50`** in the bottom-left status bar.
+
+*(CLI equivalent for spawning native `termd` seats directly:)*
+
+```bash
+orbit init-task --task startup_latency --goal "Cut cold-start load time below 12s" --by planner --mode cowork
+orbit bind --task startup_latency --role planner --transport native_termd --harness antigravity --new-session
+orbit bind --task startup_latency --role executor --transport native_termd --harness pi --new-session
+```
+
+---
+
+## Option B: External multiplexer Cowork (Herdr, Rex, or tmux)
+
+Prefer keeping separate panes in **Herdr, Rex, or tmux**? Open **3 panes**:
 
 - **Pane A:** Planner agent (e.g. Antigravity or Claude Code)
 - **Pane B:** Executor agent (e.g. Pi or Codex CLI)
@@ -101,9 +133,9 @@ In **Pane B** (your faster Executor agent), run **`/bind-task`**:
 orbit tui
 ```
 
-If `orbitd` isn't running yet, press **`Enter`** on the startup **`orbitd Health Check`** dialog to launch it in the background *(headless setups without `orbit tui` can run `orbit daemon start --background --root .`)*.
+If `orbitd` isn't running yet, press **`Enter`** on the startup Health Check dialog to launch it in the background *(headless setups without `orbit tui` can run `orbit daemon start --background --root .`)*.
 
-*What you should see:* `startup_latency` on the Board with **both** seats bound (`planner` + `executor`), and **`● orbitd · auto-wake 0/10`** in the bottom-left status bar.
+*What you should see:* `startup_latency` on the Board with **both** seats bound (`planner` + `executor`), and **`● orbitd · ● termd · auto-wake 0/50`** in the bottom-left status bar.
 
 ---
 
@@ -126,7 +158,7 @@ If `orbitd` isn't running yet, press **`Enter`** on the startup **`orbitd Health
 3. **Planner audits independently & wraps up (Pane A):** Planner reviews the actual diff (never trusting summaries blindly), logs approved decisions via `orbit decide`, and either dispatches the next slice or marks the task `done`.
 
 !!! tip "Loop safety built in"
-    Every `auto-wake` task enforces a `max_hops` circuit breaker (default `10` consecutive agent-to-agent wakes) so runaway loops stop cleanly for human review. Human check-ins reset `hop_count` to `0`.
+    Every `auto-wake` task enforces a `max_hops` circuit breaker (default `50` consecutive agent-to-agent wakes; customizable via `orbit mode --max-hops <1..100>`) so runaway loops stop cleanly for human review. Human check-ins reset `hop_count` to `0`.
 
 ---
 
@@ -146,6 +178,6 @@ Context window getting full? Close the chat, open a fresh session in **any** sup
 
 ## Next steps
 
-- Learn all 4 cockpit views (`Board`, `Live`, `Files`, `Diff`): [Terminal Cockpit (`orbit tui`)](../guides/tui.md)
+- Learn all 4 cockpit views (`Board`, `Agents`, `Files`, `Diff`): [Terminal Cockpit (`orbit tui`)](../guides/tui.md)
 - Explore parallel worktrees, GPU/port claims, and headless Dual-ACP: [Use Cases & Recipes](../guides/use-cases.md)
 - Deep dive into ACP v1 adapters, models, and permission policies: [ACP Always-On Wake-Ups](../guides/acp-always-on.md)

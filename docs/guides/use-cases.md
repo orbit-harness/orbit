@@ -32,12 +32,14 @@ Pick **`solo`** in the 1-screen prompt (or create directly via `orbit init-task 
 
 ### Setup in 3 steps
 
-1. **Pane A (Planner):** Run `/create-task <goal>` → confirm **`cowork`**, **`auto-wake`**, **`planner`**, and your terminal transport (**`herdr_pane`**, **`rex_block`**, or **`tmux_pane`**).
-2. **Pane B (Executor):** Run `/bind-task` → pick the task, **`executor`**, and the matching terminal transport (`herdr_pane` / `rex_block` / `tmux_pane`).
-3. **Pane C (Cockpit):** Open `orbit tui` and press **`Enter`** on the startup `orbitd Health Check` prompt to start `orbitd` in the background *(no separate `orbit daemon start` needed)*:
-   ```bash
-   orbit tui
-   ```
+- **Native all-in-one (`native_termd`, Recommended):** Launch `orbit tui`, press **`Enter`** on the startup prompt to start `orbitd + termd`, switch to **`2` (`Agents`)**, press **`N`** to create a `cowork` + `auto-wake` task, and press **`n`** twice to spawn & bind `planner` and `executor` directly inside `orbit tui` (`Enter` to type, `Ctrl+]` `Esc` back to navigation).
+- **External multiplexer companion (Rex / Herdr / tmux):**
+  1. **Pane A (Planner):** Run `/create-task <goal>` → confirm **`cowork`**, **`auto-wake`**, **`planner`**, and your terminal transport (**`herdr_pane`**, **`rex_block`**, or **`tmux_pane`**).
+  2. **Pane B (Executor):** Run `/bind-task` → pick the task, **`executor`**, and the matching terminal transport (`herdr_pane` / `rex_block` / `tmux_pane`).
+  3. **Pane C (Cockpit):** Open `orbit tui` and press **`Enter`** on the startup `orbitd Health Check` prompt to start `orbitd` in the background *(no separate `orbit daemon start` needed)*:
+     ```bash
+     orbit tui
+     ```
 
 ### What you get live
 

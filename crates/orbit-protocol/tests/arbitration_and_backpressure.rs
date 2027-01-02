@@ -71,6 +71,7 @@ fn auto_payload(
         require_idle,
         require_empty_draft,
         quiet_window_ms: DEFAULT_QUIET_WINDOW_MS,
+        seat_status: None,
     }
 }
 
