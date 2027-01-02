@@ -525,6 +525,12 @@ pub(crate) enum Commands {
         #[command(subcommand)]
         action: TermdCommands,
     },
+    /// Inspect or generate Orbit configuration templates (`settings.example.jsonc`)
+    #[command(display_order = 13)]
+    Config {
+        #[command(subcommand)]
+        action: ConfigCommands,
+    },
     /// Run a wrapped persistent session (binds seat in `.orbit/sessions.json`, runs child, auto-unbinds on exit)
     #[command(display_order = 27)]
     Run {
@@ -1243,6 +1249,25 @@ pub(crate) enum TermdCommands {
     Stop {
         #[arg(long)]
         socket: Option<String>,
+        #[arg(long, value_enum)]
+        format: Option<OutputFormat>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum ConfigCommands {
+    /// Print or write the richly commented global configuration template (JSONC)
+    Template {
+        /// Write template to `~/.config/orbit/share/settings.example.jsonc` (or `--path`) instead of only printing
+        #[arg(long)]
+        write: bool,
+        /// Optional custom output path when `--write` is set (never overwrites `settings.json` unless `--force`)
+        #[arg(long)]
+        path: Option<PathBuf>,
+        /// Allow overwriting an existing file at `--path` (e.g. initializing `settings.json`)
+        #[arg(long)]
+        force: bool,
+        /// Output format (`text` prints raw JSONC template; `json` wraps `{ ok, path, written, template }`)
         #[arg(long, value_enum)]
         format: Option<OutputFormat>,
     },

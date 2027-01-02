@@ -226,9 +226,7 @@ pub struct UpdateGlobalReport {
 
 pub fn update_global(req: UpdateGlobalRequest) -> Result<UpdateGlobalReport, OrbitError> {
     let paths = OrbitGlobalPaths::resolve(req.bin_dir.as_deref());
-    let prev_settings: Option<GlobalSettingsV5> = fs::read(&paths.settings_file)
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok());
+    let prev_settings: Option<GlobalSettingsV5> = orbit_core::settings::load_global_settings();
     let previous_version = prev_settings
         .as_ref()
         .map(|s| s.orbit_version.clone())
@@ -266,18 +264,24 @@ pub fn update_global(req: UpdateGlobalRequest) -> Result<UpdateGlobalReport, Orb
 
     let harnesses = prev_settings
         .as_ref()
-        .map(|s| s.harnesses.clone())
+        .map(|s| s.effective_harnesses().to_vec())
+        .filter(|h| !h.is_empty())
         .unwrap_or_else(|| detect_harnesses(&paths.home_dir));
     let skills = prev_settings
         .as_ref()
-        .map(|s| migrate_saved_skills(&s.skills))
+        .map(|s| migrate_saved_skills(s.effective_skills()))
         .unwrap_or_else(|| skills_for_profile("core"));
     let enable_tui_popup = prev_settings.as_ref().is_some_and(|s| s.enable_tui_popup);
     let enable_global_router = prev_settings
         .as_ref()
-        .is_some_and(|s| s.enable_global_router);
-    let prev_enable_agent_hooks = prev_settings.as_ref().and_then(|s| s.enable_agent_hooks);
-    let prev_lang = prev_settings.and_then(|s| s.language);
+        .is_some_and(GlobalSettingsV5::effective_enable_global_router);
+    let prev_enable_agent_hooks = prev_settings
+        .as_ref()
+        .and_then(GlobalSettingsV5::effective_enable_agent_hooks);
+    let prev_lang = prev_settings
+        .as_ref()
+        .and_then(GlobalSettingsV5::effective_language)
+        .map(str::to_string);
 
     let install_report = install_global(InstallGlobalRequest {
         binary_source: Some(candidate_bin),
