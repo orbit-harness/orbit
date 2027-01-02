@@ -44,11 +44,7 @@ pub fn probe_harness_session_state_scoped(
     if !orbit_core::v5::acp_catalog::is_local_host(seat.host.as_deref()) {
         return HarnessTurnState::Unavailable;
     }
-    let Some(home) = std::env::var_os("ORBIT_HOME")
-        .filter(|v| !v.is_empty())
-        .or_else(|| std::env::var_os("HOME").filter(|v| !v.is_empty()))
-        .map(PathBuf::from)
-    else {
+    let Some(home) = orbit_core::v5::pi_sessions::resolve_harness_home() else {
         return HarnessTurnState::Unavailable;
     };
     let harness_raw = seat
@@ -88,9 +84,12 @@ pub fn probe_harness_session_state_scoped(
         .map(str::to_string)
         .or_else(|| fallback_root.map(|r| r.to_string_lossy().to_string()));
     match harness.as_str() {
-        "pi" => {
-            probe_latest_unclaimed_pi_session_state(&home, effective_cwd.as_deref(), claimed_sids)
-        }
+        "pi" => probe_latest_unclaimed_pi_session_state(
+            &home,
+            effective_cwd.as_deref(),
+            claimed_sids,
+            Some(&seat.bound_at),
+        ),
         "antigravity" | "agy" => {
             probe_latest_unclaimed_antigravity_transcript_state(&home, claimed_sids)
         }
@@ -409,44 +408,10 @@ fn probe_latest_unclaimed_antigravity_transcript_state(
         .unwrap_or(HarnessTurnState::Unavailable)
 }
 
-fn pi_cwd_slug(cwd: &str) -> String {
-    let trimmed = cwd.trim().trim_matches('/');
-    let slug = trimmed.replace('/', "-");
-    format!("--{slug}--")
-}
-
-fn find_pi_session_file(home: &Path, cwd: Option<&str>, sid: &str) -> Option<PathBuf> {
-    let base = home.join(".pi").join("agent").join("sessions");
-    let suffix_under = format!("_{sid}.jsonl");
-    let exact = format!("{sid}.jsonl");
-    let scan_dir = |dir: &Path| -> Option<PathBuf> {
-        let entries = fs::read_dir(dir).ok()?;
-        for ent in entries.flatten() {
-            let p = ent.path();
-            if let Some(name) = p.file_name().and_then(|n| n.to_str())
-                && (name.ends_with(&suffix_under) || name == exact)
-            {
-                return Some(p);
-            }
-        }
-        None
-    };
-    if let Some(c) = cwd
-        && let Some(found) = scan_dir(&base.join(pi_cwd_slug(c)))
-    {
-        return Some(found);
-    }
-    let dirs = fs::read_dir(&base).ok()?;
-    for ent in dirs.flatten() {
-        let p = ent.path();
-        if p.is_dir()
-            && let Some(found) = scan_dir(&p)
-        {
-            return Some(found);
-        }
-    }
-    None
-}
+/// Grace window after a seat's `bound_at` minute timestamp (`YYYY-MM-DD HH:MM` has up to 59s
+/// truncation plus startup flush latency). Unclaimed Pi sessions created strictly after this
+/// window belong to a newer Pi process and must never bleed onto an older bound seat.
+const PI_UNCLAIMED_POST_BIND_GRACE_MS: i64 = 120_000;
 
 fn classify_pi_session_file(path: &Path, max_age: Duration) -> HarnessTurnState {
     let Some(age) = file_mtime_age(path) else {
@@ -494,7 +459,7 @@ fn classify_pi_session_file(path: &Path, max_age: Duration) -> HarnessTurnState 
 }
 
 fn probe_pi_session_state(home: &Path, cwd: Option<&str>, sid: &str) -> HarnessTurnState {
-    let Some(path) = find_pi_session_file(home, cwd, sid) else {
+    let Some(path) = orbit_core::v5::pi_sessions::find_pi_session_file(home, cwd, sid) else {
         return HarnessTurnState::Unavailable;
     };
     classify_pi_session_file(&path, Duration::from_secs(300))
@@ -504,19 +469,19 @@ fn probe_latest_unclaimed_pi_session_state(
     home: &Path,
     cwd: Option<&str>,
     claimed_sids: &HashSet<String>,
+    bound_at: Option<&str>,
 ) -> HarnessTurnState {
     let Some(cwd_str) = cwd else {
         return HarnessTurnState::Unavailable;
     };
-    let dir = home
-        .join(".pi")
-        .join("agent")
-        .join("sessions")
-        .join(pi_cwd_slug(cwd_str));
+    let dir = orbit_core::v5::pi_sessions::pi_sessions_dir_for_cwd(home, cwd_str);
     let Ok(entries) = fs::read_dir(&dir) else {
         return HarnessTurnState::Unavailable;
     };
-    let mut newest: Option<(SystemTime, PathBuf)> = None;
+    let bound_at_ms =
+        bound_at.and_then(orbit_core::v5::pi_sessions::parse_board_timestamp_epoch_ms);
+    let now = SystemTime::now();
+    let mut eligible: Vec<(SystemTime, PathBuf)> = Vec::new();
     for ent in entries.flatten() {
         let path = ent.path();
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
@@ -525,28 +490,57 @@ fn probe_latest_unclaimed_pi_session_state(
         if !name.ends_with(".jsonl") {
             continue;
         }
-        if claimed_sids.iter().any(|sid| name.contains(sid.as_str())) {
+        let stem = &name[..name.len() - ".jsonl".len()];
+        let filename_sid = stem.split_once('_').map_or(stem, |(_, sid)| sid);
+        if claimed_sids.contains(stem) || claimed_sids.contains(filename_sid) {
             continue;
         }
-        let Ok(meta) = fs::metadata(&path) else {
+        let Some(meta) = orbit_core::v5::pi_sessions::read_pi_session_meta(&path) else {
             continue;
         };
-        let Ok(mtime) = meta.modified() else {
+        if claimed_sids.contains(&meta.session_id) {
             continue;
-        };
-        if SystemTime::now()
-            .duration_since(mtime)
+        }
+        // Reject unclaimed transcripts created strictly after this seat was bound (e.g. another
+        // task or ad-hoc Pi pane launched later in the same directory).
+        if let (Some(created_ms), Some(bound_ms)) = (meta.created_at_epoch_ms, bound_at_ms)
+            && created_ms > bound_ms + PI_UNCLAIMED_POST_BIND_GRACE_MS
+        {
+            continue;
+        }
+        if now
+            .duration_since(meta.mtime)
             .is_ok_and(|age| age > WAITING_USER_MAX_AGE)
         {
             continue;
         }
-        if newest.as_ref().is_none_or(|(best, _)| mtime > *best) {
-            newest = Some((mtime, path));
+        eligible.push((meta.mtime, path));
+    }
+    if eligible.is_empty() {
+        return HarnessTurnState::Unavailable;
+    }
+    // Sort newest first by mtime.
+    eligible.sort_by_key(|a| std::cmp::Reverse(a.0));
+    // A single Pi process can only run one active turn at a time; if 2+ unclaimed transcripts
+    // in the same directory are simultaneously active, refuse to guess.
+    let mut newest_state: Option<HarnessTurnState> = None;
+    let mut active_count = 0usize;
+    for (idx, (_, path)) in eligible.iter().enumerate() {
+        let st = classify_pi_session_file(path, Duration::from_secs(300));
+        if idx == 0 {
+            newest_state = Some(st);
+        }
+        if matches!(
+            st,
+            HarnessTurnState::Working | HarnessTurnState::WaitingUser
+        ) {
+            active_count += 1;
+            if active_count > 1 {
+                return HarnessTurnState::Unavailable;
+            }
         }
     }
-    newest
-        .map(|(_, path)| classify_pi_session_file(&path, Duration::from_secs(300)))
-        .unwrap_or(HarnessTurnState::Unavailable)
+    newest_state.unwrap_or(HarnessTurnState::Unavailable)
 }
 
 fn classify_claude_session_file(path: &Path, max_age: Duration) -> HarnessTurnState {

@@ -347,11 +347,66 @@ pub fn load_daemon_runtime_snapshot(root: &Path) -> DaemonRuntimeSnapshot {
     snap
 }
 
+/// Lookup the hook/termd-reported `agent_session_id` persisted in `daemon.seat_reports` for
+/// an exact `(task_id, seat_key, session_id)` match (even after the 10-minute freshness TTL).
+fn reported_agent_session_id<'a>(
+    seat: &SessionRecord,
+    daemon: &'a DaemonRuntimeSnapshot,
+) -> Option<&'a str> {
+    let key = seat.seat_key();
+    daemon
+        .seat_reports
+        .get(&seat.task_id)?
+        .iter()
+        .find(|s| s.seat_key == key && s.session_id == seat.session_id)
+        .and_then(|s| s.agent_session_id.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+/// Collect all claimed harness session IDs across `all_sessions`, combining explicit
+/// `seat.acp_session_id` values with matching hook-reported `seat_status.agent_session_id`
+/// values so stale (>10m idle) hooked seats stay pinned and never bleed onto other seats.
+pub fn collect_claimed_session_ids(
+    all_sessions: &[SessionRecord],
+    daemon: &DaemonRuntimeSnapshot,
+) -> HashSet<String> {
+    let mut claimed = HashSet::new();
+    for seat in all_sessions {
+        if let Some(sid) = seat
+            .acp_session_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            claimed.insert(sid.to_string());
+        }
+        if let Some(agent_sid) = reported_agent_session_id(seat, daemon) {
+            claimed.insert(agent_sid.to_string());
+        }
+    }
+    claimed
+}
+
 /// Compute unclaimed-transcript fallback buckets that have **2 or more** live seats lacking
 /// an explicit `acp_session_id`. When a bucket is ambiguous, we must NOT broadcast a single
 /// newest unclaimed transcript's `working` state across multiple unrelated tasks/panes.
 pub fn compute_ambiguous_unclaimed_buckets(
     all_sessions: &[SessionRecord],
+    fallback_root: Option<&Path>,
+) -> HashSet<String> {
+    compute_ambiguous_unclaimed_buckets_with_reports(
+        all_sessions,
+        &DaemonRuntimeSnapshot::default(),
+        fallback_root,
+    )
+}
+
+/// Like [`compute_ambiguous_unclaimed_buckets`], also excluding live seats whose exact
+/// harness session ID is already known via a matching `seat_status.agent_session_id`.
+pub fn compute_ambiguous_unclaimed_buckets_with_reports(
+    all_sessions: &[SessionRecord],
+    daemon: &DaemonRuntimeSnapshot,
     fallback_root: Option<&Path>,
 ) -> HashSet<String> {
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
@@ -363,7 +418,8 @@ pub fn compute_ambiguous_unclaimed_buckets(
             .acp_session_id
             .as_deref()
             .map(str::trim)
-            .is_some_and(|s| !s.is_empty());
+            .is_some_and(|s| !s.is_empty())
+            || reported_agent_session_id(seat, daemon).is_some();
         if has_sid {
             continue;
         }
@@ -401,7 +457,10 @@ pub(super) fn unclaimed_fallback_bucket(
         // Antigravity stores transcripts under `~/.gemini/antigravity-cli/brain/<id>` with no
         // cwd slug in the path, so multiple unbound Antigravity seats share one global bucket.
         "antigravity" | "agy" => Some("antigravity".to_string()),
-        "pi" => Some(format!("pi:{cwd}")),
+        "pi" => Some(format!(
+            "pi:{}",
+            orbit_core::v5::pi_sessions::pi_cwd_slug(&cwd)
+        )),
         "claude-code" | "claude" => Some(format!("claude:{cwd}")),
         _ => None,
     }
@@ -598,6 +657,7 @@ pub fn compute_task_live_runtime(
         in_flight_roles.remove(&sender_role);
     }
 
+    let mut matched_agent_sids: BTreeMap<String, String> = BTreeMap::new();
     if let Some(tid) = task_id
         && !v5.is_some_and(|t| t.state.is_terminal())
     {
@@ -621,6 +681,14 @@ pub fn compute_task_live_runtime(
                 .map(|seat| &seat.session_id)
                 .or_else(|| v5?.seats.get(&s.seat_key).map(|seat| &seat.session_id));
             if bound == Some(&s.session_id) {
+                if let Some(agent_sid) = s
+                    .agent_session_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+                {
+                    matched_agent_sids.insert(s.seat_key.clone(), agent_sid.to_string());
+                }
                 merge_seat_status(&mut rt, s)
             }
         }
@@ -645,6 +713,30 @@ pub fn compute_task_live_runtime(
             });
         if seat.liveness != LivenessState::Exited
             && let Some(a) = with_transcript(direct, agy_permission, || {
+                // If `seat.acp_session_id` is unset (typical for local terminal / native_termd
+                // seats) and a matching hook-reported `agent_session_id` is persisted in
+                // `.orbit/seat-status/`, reuse it for exact transcript lookup even after the
+                // 10-minute freshness TTL expires.
+                let has_explicit_sid = seat
+                    .acp_session_id
+                    .as_deref()
+                    .map(str::trim)
+                    .is_some_and(|s| !s.is_empty());
+                if !has_explicit_sid
+                    && let Some(agent_sid) = matched_agent_sids
+                        .get(&key)
+                        .map(String::as_str)
+                        .or_else(|| reported_agent_session_id(seat, daemon))
+                {
+                    let mut pinned = seat.clone();
+                    pinned.acp_session_id = Some(agent_sid.to_string());
+                    return probe_harness_session_state_scoped(
+                        &pinned,
+                        all_claimed_sids,
+                        ambiguous_unclaimed_buckets,
+                        Some(root),
+                    );
+                }
                 probe_harness_session_state_scoped(
                     seat,
                     all_claimed_sids,
@@ -887,14 +979,9 @@ pub fn load_live_runtime(
             all_sessions.push(s.clone());
         }
     }
-    let all_claimed_sids: HashSet<String> = all_sessions
-        .iter()
-        .filter_map(|s| s.acp_session_id.as_deref())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .collect();
-    let ambiguous_buckets = compute_ambiguous_unclaimed_buckets(&all_sessions, Some(root));
+    let all_claimed_sids = collect_claimed_session_ids(&all_sessions, &daemon);
+    let ambiguous_buckets =
+        compute_ambiguous_unclaimed_buckets_with_reports(&all_sessions, &daemon, Some(root));
     compute_task_live_runtime(
         root,
         task_id,
