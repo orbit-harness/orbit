@@ -75,6 +75,7 @@ struct TermDrawScheduler {
     last_human_key_at: Option<Instant>,
     attach_hold_until: Option<Instant>,
     resize_hold_until: Option<Instant>,
+    clear_hold_until: Option<Instant>,
     pending_draw_at: Option<Instant>,
 }
 
@@ -86,12 +87,14 @@ impl TermDrawScheduler {
     fn on_timer_fired(&mut self) {
         self.attach_hold_until = None;
         self.resize_hold_until = None;
+        self.clear_hold_until = None;
         self.pending_draw_at = None;
     }
 
     fn clear_for_draw(&mut self) {
         self.attach_hold_until = None;
         self.resize_hold_until = None;
+        self.clear_hold_until = None;
         self.pending_draw_at = None;
     }
 
@@ -171,21 +174,46 @@ impl TermDrawScheduler {
             self.resize_hold_until = None;
         }
 
-        // 5. Coalesce streaming/bulk/screen-clear PTY `DataOut` bursts at 16 ms (~60 fps),
-        // keeping immediate 0 ms echo redraw ONLY for small interactive keystroke echoes.
+        // 5. Screen-clear hold: preserve the 16 ms clear hold across subsequent non-urgent ticks
+        // AND small follow-up chunks (like 3-byte `ESC[H`) so a blank `ESC[2J` screen never paints
+        // prematurely before the agent's redraw payload lands.
+        if let Some(until) = self.clear_hold_until {
+            if now < until {
+                self.pending_draw_at = Some(until);
+                return true;
+            }
+            self.clear_hold_until = None;
+        }
+        if batch.saw_data_out && batch.saw_screen_clear {
+            let until = now + TERM_COALESCE_INTERVAL;
+            self.clear_hold_until = Some(until);
+            self.pending_draw_at = Some(self.pending_draw_at.map_or(until, |d| d.min(until)));
+            return true;
+        }
+
+        // 6. Coalesce streaming/bulk PTY `DataOut` bursts at 16 ms (~60 fps), keeping immediate
+        // 0 ms echo redraw ONLY for small interactive keystroke echoes.
         if batch.saw_data_out {
             let recent_key = self
                 .last_human_key_at
                 .is_some_and(|t| now.saturating_duration_since(t) <= RECENT_KEY_ECHO_WINDOW);
             let immediate_echo = recent_key
                 && batch.total_data_out_bytes <= MAX_IMMEDIATE_ECHO_BYTES
-                && !batch.saw_screen_clear
                 && !ctx.selected_in_sync_output;
             if !immediate_echo {
                 self.pending_draw_at
                     .get_or_insert_with(|| now + TERM_COALESCE_INTERVAL);
                 return true;
             }
+        }
+
+        // Keep an already-armed DataOut coalesce deadline intact when a background periodic tick
+        // fires before the deadline expires.
+        if let Some(until) = self.pending_draw_at
+            && now < until
+            && !batch.saw_data_out
+        {
+            return true;
         }
 
         self.pending_draw_at = None;
@@ -1209,5 +1237,53 @@ mod tests {
             },
             live_ctx(false, true)
         ));
+    }
+
+    #[test]
+    fn screen_clear_hold_persists_across_nonurgent_ticks_and_small_followup_chunks() {
+        let mut sched = TermDrawScheduler::default();
+        let t0 = Instant::now();
+        sched.record_human_key(t0);
+
+        // +1 ms: ESC[2J arrives -> arms 16 ms clear hold until t0 + 17 ms.
+        let t1 = t0 + Duration::from_millis(1);
+        assert!(sched.decide(
+            t1,
+            &BatchSignals {
+                saw_data_out: true,
+                saw_selected_data_out: true,
+                total_data_out_bytes: 4,
+                saw_screen_clear: true,
+                ..Default::default()
+            },
+            live_ctx(false, false)
+        ));
+        assert_eq!(sched.pending_draw_at, Some(t1 + TERM_COALESCE_INTERVAL));
+
+        // +2 ms: Non-urgent background tick MUST NOT cancel the clear hold or draw blank.
+        let t2 = t0 + Duration::from_millis(2);
+        assert!(sched.decide(t2, &BatchSignals::default(), live_ctx(false, false)));
+        assert_eq!(sched.pending_draw_at, Some(t1 + TERM_COALESCE_INTERVAL));
+
+        // +3 ms: Small 3-byte ESC[H follow-up chunk MUST NOT take the immediate-echo fast path
+        // and paint the blank ESC[2J screen early.
+        let t3 = t0 + Duration::from_millis(3);
+        assert!(sched.decide(
+            t3,
+            &BatchSignals {
+                saw_data_out: true,
+                saw_selected_data_out: true,
+                total_data_out_bytes: 3,
+                saw_screen_clear: false,
+                ..Default::default()
+            },
+            live_ctx(false, false)
+        ));
+        assert_eq!(sched.pending_draw_at, Some(t1 + TERM_COALESCE_INTERVAL));
+
+        // Once the clear hold expires (+17 ms), drawing proceeds cleanly.
+        let t4 = t1 + TERM_COALESCE_INTERVAL;
+        assert!(!sched.decide(t4, &BatchSignals::default(), live_ctx(false, false)));
+        assert_eq!(sched.pending_draw_at, None);
     }
 }

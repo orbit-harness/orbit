@@ -29,10 +29,11 @@ struct SyncFrameInner<W: Write> {
     buf: Vec<u8>,
 }
 
-/// Buffered stdout wrapper that coalesces a full synchronized frame (`CSI ?2026h` + optional
-/// `CSI 2J` resize clear + ratatui diff + `CSI ?2026l`) into a single atomic `write_all` +
-/// `flush` after `views::render` completes, preventing mid-clear black flashes even on
-/// terminals without DEC 2026 synchronized output support.
+/// Best-effort stdout buffer that accumulates a full synchronized frame (`CSI ?2026h` + optional
+/// `CSI 2J` resize clear + ratatui diff + `CSI ?2026l`) in memory and submits it in one
+/// `write_all` + `flush` pass after `views::render` completes, eliminating the CPU gap between
+/// `CSI 2J` and frame bytes even on terminals without DEC 2026 support (note: large frames may
+/// still span multiple OS `write(2)` calls inside `write_all`).
 pub struct SyncFrameWriter<W: Write> {
     state: Arc<Mutex<SyncFrameInner<W>>>,
 }

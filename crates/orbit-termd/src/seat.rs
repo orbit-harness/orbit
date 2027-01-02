@@ -830,13 +830,16 @@ impl SeatActor {
                 let _ = reply.send(res);
             }
             SeatCommand::Resize { slot, resize } => {
+                let cur_size = self.vt.size();
                 match self.arb.handle_resize_slot(slot, resize) {
                     Ok(ResizeDecision::Applied { cols, rows }) => {
                         let clamped_cols = cols.clamp(20, 500);
                         let clamped_rows = rows.clamp(6, 200);
-                        self.arb.cols = clamped_cols;
-                        self.arb.rows = clamped_rows;
-                        let cur_size = self.vt.size();
+                        // Keep published `arb` dimensions equal to the actual applied VT size
+                        // until `apply_pty_resize` commits the new size so mid-coalesce attaches
+                        // never observe unapplied pending dimensions.
+                        self.arb.cols = cur_size.0;
+                        self.arb.rows = cur_size.1;
                         if cur_size == (clamped_cols, clamped_rows) {
                             // Skip no-op same-size resizes (and cancel any superseded pending
                             // resize that returned to the current PTY size) so reopening a
@@ -1573,6 +1576,8 @@ impl SeatActor {
     fn apply_pty_resize(&mut self, cols: u16, rows: u16) {
         self.last_pty_resize_at = Some(Instant::now());
         if self.vt.size() == (cols, rows) {
+            self.arb.cols = cols;
+            self.arb.rows = rows;
             return;
         }
         let _ = self.master.resize(PtySize {
@@ -1582,6 +1587,8 @@ impl SeatActor {
             pixel_height: rows.saturating_mul(16),
         });
         self.vt.resize(cols, rows);
+        self.arb.cols = cols;
+        self.arb.rows = rows;
         let status = self.arb.size_control_status();
         self.broadcast_size_control(&status);
     }

@@ -1923,8 +1923,68 @@ async fn seat_skips_same_size_resize_and_applies_idle_leading_edge_resize_immedi
         t0.elapsed()
     );
 
-    // 3. Rapid follow-up resizes within the 300 ms coalesce window coalesce into one trailing-edge
-    //    SizeControl with the latest dimensions (90x24).
+    // 3. Mid-coalesce attach & cancellation invariance: while a pending resize (90x24) is queued
+    //    inside the 300 ms coalesce window, a newly attached second viewer MUST observe the
+    //    actual applied VT dimensions (100x28) — never unapplied pending dimensions — and
+    //    canceling back to 100x28 before the deadline leaves everyone consistent at 100x28.
+    handle
+        .resize(
+            slot,
+            ResizePayload {
+                cols: 90,
+                rows: 24,
+                pixel_w: 720,
+                pixel_h: 384,
+            },
+        )
+        .await;
+    let (tx2, mut rx2) = tokio::sync::mpsc::channel::<Frame>(32);
+    let slot2 = orbit_protocol::ClientSlotKey::new(2, 1);
+    let attached2 = handle
+        .attach(
+            slot2,
+            "viewer-2".to_string(),
+            ClientRole::Interactive,
+            SessionAttachParams {
+                term_id: created.term_id.clone(),
+                snapshot: SnapshotMode::None,
+                initial_credit_bytes: 65_536,
+                size_leader_eligible: true,
+            },
+            tx2,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        (
+            attached2.result.size_control.cols,
+            attached2.result.size_control.rows
+        ),
+        (100, 28),
+        "mid-coalesce attach must report actual applied VT dims (100x28), not pending 90x24"
+    );
+    // Cancel pending 90x24 by returning to 100x28 before the 300 ms deadline.
+    handle
+        .resize(
+            slot,
+            ResizePayload {
+                cols: 100,
+                rows: 28,
+                pixel_w: 800,
+                pixel_h: 448,
+            },
+        )
+        .await;
+    let unexpected_v2 = tokio::time::timeout(Duration::from_millis(380), rx2.recv()).await;
+    assert!(
+        unexpected_v2.is_err(),
+        "canceled pending resize must not emit stale SizeControl to viewer-2: {unexpected_v2:?}"
+    );
+    let summary = handle.summary().await.expect("summary");
+    assert_eq!((summary.cols, summary.rows), (100, 28));
+
+    // 4. Rapid follow-up resizes (leading-edge 96x26 -> trailing-edge 90x24) coalesce cleanly
+    //    and broadcast the final committed dimensions to both leader and viewer-2.
     handle
         .resize(
             slot,
@@ -1933,6 +1993,30 @@ async fn seat_skips_same_size_resize_and_applies_idle_leading_edge_resize_immedi
                 rows: 26,
                 pixel_w: 768,
                 pixel_h: 416,
+            },
+        )
+        .await;
+    let sc_lead = tokio::time::timeout(Duration::from_millis(150), rx.recv())
+        .await
+        .expect("idle leading-edge resize #2 timeout")
+        .expect("size_control frame lead");
+    let p_lead: orbit_protocol::SizeControlPayload = sc_lead.decode_json().unwrap();
+    assert_eq!((p_lead.cols, p_lead.rows), (96, 26));
+    let sc_lead_v2 = tokio::time::timeout(Duration::from_millis(150), rx2.recv())
+        .await
+        .expect("viewer-2 leading-edge resize timeout")
+        .expect("viewer-2 size_control");
+    let p_lead_v2: orbit_protocol::SizeControlPayload = sc_lead_v2.decode_json().unwrap();
+    assert_eq!((p_lead_v2.cols, p_lead_v2.rows), (96, 26));
+
+    handle
+        .resize(
+            slot,
+            ResizePayload {
+                cols: 94,
+                rows: 25,
+                pixel_w: 752,
+                pixel_h: 400,
             },
         )
         .await;
@@ -1954,6 +2038,12 @@ async fn seat_skips_same_size_resize_and_applies_idle_leading_edge_resize_immedi
     assert_eq!(sc2.kind, FrameKind::SizeControl);
     let p2: orbit_protocol::SizeControlPayload = sc2.decode_json().unwrap();
     assert_eq!((p2.cols, p2.rows), (90, 24));
+    let sc2_v2 = tokio::time::timeout(Duration::from_secs(1), rx2.recv())
+        .await
+        .expect("viewer-2 trailing-edge resize timeout")
+        .expect("viewer-2 size_control #2");
+    let p2_v2: orbit_protocol::SizeControlPayload = sc2_v2.decode_json().unwrap();
+    assert_eq!((p2_v2.cols, p2_v2.rows), (90, 24));
 
     let _ = handle.terminate().await;
 }
