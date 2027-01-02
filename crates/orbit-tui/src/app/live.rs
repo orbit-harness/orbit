@@ -155,25 +155,30 @@ impl AppState {
     /// Emit one deduped `AppAction::TermdResize` if an eligible (`!readonly && !inline`) ready
     /// native `termd` terminal is active and its viewport dimensions changed since `last_sent_resize`.
     pub fn emit_deduped_native_term_resize(&mut self) -> Vec<AppAction> {
-        if !self.readonly
-            && !self.inline
-            && let Some(term_id) = self.selected_native_term_id()
-            && self.is_native_term_ready(&term_id)
+        if let Some(term_id) = self.selected_native_term_id()
             && let Some((cols, rows)) = self.native_terminal_viewport_dims()
-            && self
-                .term_mirrors
-                .get(&term_id)
-                .and_then(|m| m.last_sent_resize)
-                != Some((cols, rows))
         {
             if let Some(m) = self.term_mirrors.get_mut(&term_id) {
-                m.last_sent_resize = Some((cols, rows));
+                m.sync_viewport_rows(rows as usize);
             }
-            return vec![AppAction::TermdResize {
-                term_id,
-                cols,
-                rows,
-            }];
+            if !self.readonly
+                && !self.inline
+                && self.is_native_term_ready(&term_id)
+                && self
+                    .term_mirrors
+                    .get(&term_id)
+                    .and_then(|m| m.last_sent_resize)
+                    != Some((cols, rows))
+            {
+                if let Some(m) = self.term_mirrors.get_mut(&term_id) {
+                    m.last_sent_resize = Some((cols, rows));
+                }
+                return vec![AppAction::TermdResize {
+                    term_id,
+                    cols,
+                    rows,
+                }];
+            }
         }
         Vec::new()
     }

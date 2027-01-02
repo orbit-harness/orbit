@@ -674,7 +674,7 @@ enum PendingRpc {
     ClaimSizeLeader {
         term_id: String,
         channel_id: u32,
-        resize: (u16, u16),
+        resize: Option<(u16, u16)>,
     },
     ReadScreen {
         term_id: String,
@@ -1025,8 +1025,30 @@ fn handle_cmd(
             if role == ClientRole::Observer {
                 return;
             }
-            if let Some(&ch) = term_to_ch.get(&term_id)
-                && let Ok(frame) = Frame::resize(
+            if let Some(&ch) = term_to_ch.get(&term_id) {
+                // If a `session.claim_size_leader` RPC is already in flight for this channel,
+                // supersede its pending post-Grant resize target with the latest size intent
+                // instead of racing a pre-Grant resize against a stale post-Grant resize.
+                let mut superseded_pending_claim = false;
+                for pending in pending_rpcs.values_mut() {
+                    if let PendingRpc::ClaimSizeLeader {
+                        term_id: pending_tid,
+                        channel_id: pending_ch,
+                        resize,
+                    } = pending
+                        && *pending_tid == term_id
+                        && *pending_ch == ch
+                    {
+                        if resize.is_some() {
+                            *resize = Some((cols, rows));
+                        }
+                        superseded_pending_claim = true;
+                    }
+                }
+                if superseded_pending_claim {
+                    return;
+                }
+                if let Ok(frame) = Frame::resize(
                     ch,
                     ResizePayload {
                         cols,
@@ -1034,9 +1056,9 @@ fn handle_cmd(
                         pixel_w: cols.saturating_mul(8),
                         pixel_h: rows.saturating_mul(16),
                     },
-                )
-            {
-                let _ = out_tx.send(frame);
+                ) {
+                    let _ = out_tx.send(frame);
+                }
             }
         }
         TermdClientCommand::ClaimSizeLeader {
@@ -1048,6 +1070,20 @@ fn handle_cmd(
                 return;
             }
             if let Some(&ch) = term_to_ch.get(&term_id) {
+                // Supersede any earlier in-flight claim's resize target so stale dimensions
+                // can never overwrite a newer claim.
+                for pending in pending_rpcs.values_mut() {
+                    if let PendingRpc::ClaimSizeLeader {
+                        term_id: pending_tid,
+                        channel_id: pending_ch,
+                        resize,
+                    } = pending
+                        && *pending_tid == term_id
+                        && *pending_ch == ch
+                    {
+                        *resize = None;
+                    }
+                }
                 let id = next_rpc_id.fetch_add(1, Ordering::Relaxed);
                 let req = RpcRequest::new(
                     id,
@@ -1060,7 +1096,7 @@ fn handle_cmd(
                         PendingRpc::ClaimSizeLeader {
                             term_id,
                             channel_id: ch,
-                            resize: (cols, rows),
+                            resize: Some((cols, rows)),
                         },
                     );
                     let _ = out_tx.send(frame);
@@ -1184,7 +1220,7 @@ fn handle_incoming_frame(
                     PendingRpc::ClaimSizeLeader {
                         term_id,
                         channel_id,
-                        resize: (cols, rows),
+                        resize,
                     } => {
                         if term_to_ch.get(&term_id) != Some(&channel_id) {
                             return;
@@ -1192,12 +1228,13 @@ fn handle_incoming_frame(
                         if let Some(val) = resp.result
                             && let Ok(ctrl) = serde_json::from_value::<SizeControlPayload>(val)
                         {
-                            let need_resize = ctrl.cols != cols || ctrl.rows != rows;
+                            let need_resize = resize
+                                .filter(|&(cols, rows)| ctrl.cols != cols || ctrl.rows != rows);
                             let _ = event_tx.send(TermdClientEvent::SizeLeaderClaimed {
                                 term_id,
                                 payload: ctrl,
                             });
-                            if need_resize
+                            if let Some((cols, rows)) = need_resize
                                 && let Ok(frame) = Frame::resize(
                                     channel_id,
                                     ResizePayload {

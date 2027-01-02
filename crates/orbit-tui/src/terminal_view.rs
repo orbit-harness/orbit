@@ -234,12 +234,81 @@ impl TerminalMirror {
             self.is_self_size_leader = false;
         }
         self.size_control = Some(payload);
+        self.rebase_scroll_for_current_viewport();
+    }
+
+    /// Update the known local viewport height and rebase `scroll_offset` so the top visible
+    /// line stays pinned across host window grows/shrinks and PTY resizes.
+    pub fn sync_viewport_rows(&mut self, view_rows: usize) {
+        if view_rows == 0 {
+            return;
+        }
+        self.last_viewport_rows.set(view_rows);
+        self.rebase_scroll_for_current_viewport();
+    }
+
+    /// Rebase `scroll_offset` against the current `last_viewport_rows` and PTY height so that
+    /// the top visible line remains unchanged whenever possible and `scroll_offset` stays clamped.
+    fn rebase_scroll_for_current_viewport(&mut self) {
         let view_rows = self.last_viewport_rows.get();
-        if view_rows > 0 {
-            let live_snap = self.vt.snapshot_cells(0);
-            self.last_live_top_row
-                .set(compute_live_top_row(&live_snap, view_rows));
-            self.scroll_offset = self.scroll_offset.min(self.max_scroll_offset());
+        if view_rows == 0 {
+            return;
+        }
+        let live_snap = self.vt.snapshot_cells(0);
+        let new_live_top = compute_live_top_row(&live_snap, view_rows);
+        let old_live_top = self.last_live_top_row.get();
+        if self.scroll_offset == 0 {
+            self.last_live_top_row.set(new_live_top);
+            return;
+        }
+        if new_live_top < old_live_top {
+            let delta = old_live_top - new_live_top;
+            self.scroll_offset = self.scroll_offset.saturating_sub(delta);
+            if self.scroll_offset == 0 {
+                self.new_lines_while_scrolled = 0;
+            }
+        } else if new_live_top > old_live_top {
+            let delta = new_live_top - old_live_top;
+            self.scroll_offset = self.scroll_offset.saturating_add(delta);
+        }
+        self.last_live_top_row.set(new_live_top);
+        self.scroll_offset = self.scroll_offset.min(self.max_scroll_offset());
+    }
+
+    /// Shared 3-band viewport slice resolver (`fetched_history` -> local scrollback -> live PTY)
+    /// used by both `render_cells_to_buffer_with_defaults` and `visible_plain_text`.
+    fn resolve_viewport_slice(
+        &self,
+        view_rows: usize,
+        record_viewport_rows: bool,
+    ) -> (ScreenSnapshot, usize, usize) {
+        if record_viewport_rows && view_rows > 0 {
+            self.last_viewport_rows.set(view_rows);
+        }
+        let live_snap = self.vt.snapshot_cells(0);
+        let max_live_top = live_snap.cells.len().saturating_sub(view_rows);
+        // At live bottom (`scroll_offset == 0`), always anchor to the bottom-most visible
+        // content/cursor row. While scrolled up (`scroll_offset > 0`), keep the prior anchor
+        // intact so the absolute top row never shifts when the viewport grows (clamping only
+        // the resulting top row if the taller viewport reaches the bottom of the PTY).
+        let anchor_top = if self.scroll_offset == 0 {
+            let computed = compute_live_top_row(&live_snap, view_rows);
+            if record_viewport_rows {
+                self.last_live_top_row.set(computed);
+            }
+            computed
+        } else {
+            self.last_live_top_row.get()
+        };
+        let local_max = self.vt.scrollback_len();
+        if self.scroll_offset <= anchor_top {
+            let top_row = (anchor_top - self.scroll_offset).min(max_live_top);
+            (live_snap, top_row, 0)
+        } else {
+            let scrollback_off = self.scroll_offset - anchor_top;
+            let beyond = scrollback_off.saturating_sub(local_max);
+            let local_off = scrollback_off.min(local_max);
+            (self.vt.snapshot_cells(local_off), 0, beyond)
         }
     }
 
@@ -255,6 +324,9 @@ impl TerminalMirror {
     }
 
     pub fn apply_data_out(&mut self, bytes: &[u8]) {
+        if self.scroll_offset > 0 {
+            self.rebase_scroll_for_current_viewport();
+        }
         let prev_hist = self.vt.history_end_line();
         self.vt.feed_bytes(bytes);
         // The client mirror is strictly a viewer (orbit-termd answers terminal queries
@@ -329,6 +401,7 @@ impl TerminalMirror {
     /// Scroll up by `lines` rows; returns `Some((start_abs_line, rows))` if on-demand server
     /// history needs to be fetched via `session.read_screen` to stitch above local scrollback.
     pub fn scroll_up(&mut self, lines: usize) -> Option<(u64, u16)> {
+        self.rebase_scroll_for_current_viewport();
         let max_off = self.max_scroll_offset();
         self.scroll_offset = self.scroll_offset.saturating_add(lines).min(max_off);
         let local_plus_hidden = self
@@ -351,6 +424,7 @@ impl TerminalMirror {
     }
 
     pub fn scroll_down(&mut self, lines: usize) {
+        self.rebase_scroll_for_current_viewport();
         self.scroll_offset = self.scroll_offset.saturating_sub(lines);
         if self.scroll_offset == 0 {
             self.new_lines_while_scrolled = 0;
@@ -362,27 +436,43 @@ impl TerminalMirror {
         self.new_lines_while_scrolled = 0;
     }
 
-    /// Extract visible plain text (for Copy mode `y` -> OSC 52 clipboard copy).
+    /// Extract visible plain text (for Copy mode `y` -> OSC 52 clipboard copy), matching the
+    /// exact 3-band viewport slice (`fetched_history` + local scrollback + live screen).
     pub fn visible_plain_text(&self) -> String {
-        let live_hidden = self.last_live_top_row.get();
-        let local_max = self.vt.scrollback_len();
-        let (snap, top_row) = if self.scroll_offset <= live_hidden {
-            (self.vt.snapshot_cells(0), live_hidden - self.scroll_offset)
+        let recorded_rows = self.last_viewport_rows.get();
+        let view_rows = if recorded_rows > 0 {
+            recorded_rows
         } else {
-            let local_off = (self.scroll_offset - live_hidden).min(local_max);
-            (self.vt.snapshot_cells(local_off), 0)
+            self.vt.size().1 as usize
         };
-        let row_limit = self.last_viewport_rows.get();
-        let end_row = if row_limit > 0 {
-            snap.cells.len().min(top_row.saturating_add(row_limit))
-        } else {
-            snap.cells.len()
-        };
-        let slice = snap.cells.get(top_row..end_row).unwrap_or(&[]);
-        let mut lines = Vec::with_capacity(slice.len());
-        for row in slice {
+        let (snap, top_row_in_snap, beyond_local) = self.resolve_viewport_slice(view_rows, false);
+        let mut lines = Vec::with_capacity(view_rows);
+        for row_idx in 0..view_rows {
+            if row_idx < beyond_local {
+                let abs_line = self
+                    .base_abs_line
+                    .saturating_sub((beyond_local - row_idx) as u64);
+                let text = self
+                    .fetched_history
+                    .get(&abs_line)
+                    .map(|hr| {
+                        hr.spans
+                            .iter()
+                            .map(|sp| sp.text.as_str())
+                            .collect::<String>()
+                            .trim_end()
+                            .to_string()
+                    })
+                    .unwrap_or_default();
+                lines.push(text);
+                continue;
+            }
+            let snap_row_idx = top_row_in_snap + (row_idx - beyond_local);
+            let Some(row_cells) = snap.cells.get(snap_row_idx) else {
+                continue;
+            };
             let mut s = String::new();
-            for cell in row {
+            for cell in row_cells {
                 cell.push_grapheme(&mut s);
             }
             lines.push(s.trim_end().to_string());
@@ -486,33 +576,7 @@ impl TerminalMirror {
         }
         let view_rows = area.height as usize;
         let view_cols = area.width as usize;
-        self.last_viewport_rows.set(view_rows);
-
-        let live_snap = self.vt.snapshot_cells(0);
-        let max_live_top = live_snap.cells.len().saturating_sub(view_rows);
-        // Recompute the bottom-anchored live top row whenever at live bottom (`scroll_offset == 0`);
-        // while scrolled up (`scroll_offset > 0`), preserve the previously anchored `last_live_top_row`
-        // (clamped to current PTY dimensions) so the line at the top of the scrolled viewport never
-        // jumps when the host window is resized or when scrolling precedes the first render.
-        let live_top_row = if self.scroll_offset == 0 {
-            let computed = compute_live_top_row(&live_snap, view_rows);
-            self.last_live_top_row.set(computed);
-            computed
-        } else {
-            let preserved = self.last_live_top_row.get().min(max_live_top);
-            self.last_live_top_row.set(preserved);
-            preserved
-        };
-
-        let local_max = self.vt.scrollback_len();
-        let (snap, top_row_in_snap, beyond_local) = if self.scroll_offset <= live_top_row {
-            (live_snap, live_top_row - self.scroll_offset, 0usize)
-        } else {
-            let scrollback_off = self.scroll_offset - live_top_row;
-            let beyond = scrollback_off.saturating_sub(local_max);
-            let local_off = scrollback_off.min(local_max);
-            (self.vt.snapshot_cells(local_off), 0usize, beyond)
-        };
+        let (snap, top_row_in_snap, beyond_local) = self.resolve_viewport_slice(view_rows, true);
 
         // Reset and clear target area with `(default_fg, default_bg)` so stale modifiers never
         // leak across frames and the PTY integrates seamlessly with the active `OrbitTheme`.

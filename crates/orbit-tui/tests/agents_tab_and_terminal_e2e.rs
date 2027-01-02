@@ -721,6 +721,11 @@ fn terminal_view_cjk_emoji_colors_clipping_resync_scrollback_and_exited_banner()
         "expected stitched remote history row, got {top_row:?}"
     );
     assert_eq!(buf.cell((0, 0)).unwrap().fg, Color::Indexed(3));
+    let copied_remote = mirror.visible_plain_text();
+    assert!(
+        copied_remote.starts_with("REMOTE-0\nREMOTE-1"),
+        "visible_plain_text must include stitched remote history rows, got {copied_remote:?}"
+    );
 
     // Remote scrollback rows rendered via render_into_frame inherit theme default_fg/default_bg
     // for WireColor::Default (preventing host-terminal black stripes during scrollback).
@@ -2374,6 +2379,36 @@ fn shorter_non_leader_viewport_anchors_to_bottom_and_scrolls_up_seamlessly() {
         "visible_plain_text must reflect anchored viewport slice"
     );
 
+    // Growing viewport 10 -> 11 rows after scrolling up 2 (`LINE_22` at row 0) must keep
+    // `LINE_22` pinned at row 0 instead of jumping to `LINE_21`, and subsequent scroll steps
+    // must rebase cleanly.
+    mirror.scroll_up(2);
+    let mut buf_s2 = Buffer::empty(area);
+    mirror.render_cells_to_buffer(&mut buf_s2, area, TerminalInputMode::CopyScrollback);
+    let top_before_grow: String = (0..80).map(|x| cell_text(&buf_s2, x, 0)).collect();
+    assert_eq!(top_before_grow.trim_end(), "LINE_22");
+
+    let area_11 = Rect::new(0, 0, 80, 11);
+    let mut buf_grow = Buffer::empty(area_11);
+    mirror.render_cells_to_buffer(&mut buf_grow, area_11, TerminalInputMode::CopyScrollback);
+    let top_after_grow: String = (0..80).map(|x| cell_text(&buf_grow, x, 0)).collect();
+    assert_eq!(
+        top_after_grow.trim_end(),
+        "LINE_22",
+        "growing pane from 10 to 11 rows must preserve absolute top row LINE_22"
+    );
+    // One more scroll_up steps cleanly from LINE_22 -> LINE_21; scrolling down 2 reaches bottom.
+    mirror.scroll_up(1);
+    let mut buf_up1 = Buffer::empty(area_11);
+    mirror.render_cells_to_buffer(&mut buf_up1, area_11, TerminalInputMode::CopyScrollback);
+    let top_up1: String = (0..80).map(|x| cell_text(&buf_up1, x, 0)).collect();
+    assert_eq!(top_up1.trim_end(), "LINE_21");
+    mirror.scroll_down(2);
+    assert_eq!(mirror.scroll_offset, 0);
+    // Restore 10-row viewport for the remaining continuity assertions.
+    let mut buf_10_again = Buffer::empty(area);
+    mirror.render_cells_to_buffer(&mut buf_10_again, area, TerminalInputMode::Passthrough);
+
     // Scrolling up 14 lines reaches top of live screen (LINE_10), then 1 more enters scrollback (LINE_09).
     mirror.scroll_up(14);
     let mut buf_top = Buffer::empty(area);
@@ -2510,7 +2545,8 @@ fn non_leader_entering_passthrough_claims_size_leader_and_shows_pty_size_pill() 
         "already-leader at matching size should not re-claim: {reenter_actions:?}"
     );
 
-    // If another client steals leadership, our mirror clears is_self_size_leader so next Enter re-claims.
+    // If another client steals leadership, our mirror clears is_self_size_leader so entering
+    // TERMINAL via `Ctrl+]` in NAV mode also reclaims size leader AND jumps scroll to bottom.
     app.reduce(AppEvent::Termd(TermdClientEvent::SizeControl {
         term_id: "term_demo".to_string(),
         payload: SizeControlPayload {
@@ -2521,12 +2557,23 @@ fn non_leader_entering_passthrough_claims_size_leader_and_shows_pty_size_pill() 
         },
     }));
     app.term_input.exit_to_navigation();
-    let reclaim_actions = press(&mut app, KeyCode::Enter);
+    if let Some(m) = app.term_mirrors.get_mut("term_demo") {
+        m.scroll_up(5);
+        assert!(m.scroll_offset > 0);
+    }
+    let ctrl_bracket = KeyEvent::new(KeyCode::Char(']'), KeyModifiers::CONTROL);
+    let reclaim_actions = app.reduce(AppEvent::Key(ctrl_bracket));
+    assert_eq!(app.term_input.mode, TerminalInputMode::Passthrough);
+    assert_eq!(
+        app.term_mirrors.get("term_demo").unwrap().scroll_offset,
+        0,
+        "NAV Ctrl+] entering Passthrough must snap scrollback to live bottom"
+    );
     assert!(
         reclaim_actions
             .iter()
             .any(|a| matches!(a, AppAction::TermdClaimSizeLeader { .. })),
-        "after another client steals leadership, re-entering TERMINAL must reclaim: {reclaim_actions:?}"
+        "NAV Ctrl+] entering TERMINAL after losing leadership must reclaim: {reclaim_actions:?}"
     );
 }
 
@@ -2602,11 +2649,15 @@ async fn termd_client_claim_size_leader_rpc_sends_resize_only_when_dimensions_di
             .await
             .unwrap();
 
-        // 2. Expect first ClaimSizeLeader RPC -> reply Grant (still 160x48) -> expect Resize(100x24).
+        // 2. Expect first ClaimSizeLeader RPC (originally 100x24, superseded by Resize 110x30
+        //    before Grant arrives) -> reply Grant (still 160x48) -> expect ONLY Resize(110x30).
         let claim1 = next_frame(&mut server_io, &mut decoder).await;
         let claim1_req: RpcRequest = claim1.decode_json().unwrap();
         assert_eq!(claim1_req.method, METHOD_SESSION_CLAIM_SIZE_LEADER);
         assert_eq!(claim1_req.params.unwrap()["channel_id"], 7);
+        // Pause briefly so the client's queued `resize(110, 30)` supersedes the pending claim
+        // BEFORE we send the Grant response.
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
         let ctrl1 = SizeControlPayload {
             action: SizeControlAction::Grant,
             leader_client_id: Some("orbit-tui#2".to_string()),
@@ -2623,17 +2674,21 @@ async fn termd_client_claim_size_leader_rpc_sends_resize_only_when_dimensions_di
         assert_eq!(resize_frame.kind, FrameKind::Resize);
         assert_eq!(resize_frame.channel_id, 7);
         let rpayload = resize_frame.decode_resize().unwrap();
-        assert_eq!((rpayload.cols, rpayload.rows), (100, 24));
+        assert_eq!(
+            (rpayload.cols, rpayload.rows),
+            (110, 30),
+            "superseded pending claim must send latest 110x30 resize, never stale 100x24"
+        );
 
-        // 3. Second ClaimSizeLeader RPC when server is ALREADY 100x24 -> must NOT emit Resize.
+        // 3. Second ClaimSizeLeader RPC when server is ALREADY 110x30 -> must NOT emit Resize.
         let claim2 = next_frame(&mut server_io, &mut decoder).await;
         let claim2_req: RpcRequest = claim2.decode_json().unwrap();
         assert_eq!(claim2_req.method, METHOD_SESSION_CLAIM_SIZE_LEADER);
         let ctrl2 = SizeControlPayload {
             action: SizeControlAction::Grant,
             leader_client_id: Some("orbit-tui#2".to_string()),
-            cols: 100,
-            rows: 24,
+            cols: 110,
+            rows: 30,
         };
         let resp2 = RpcResponse::ok(claim2_req.id, serde_json::to_value(ctrl2).unwrap());
         server_io
@@ -2664,7 +2719,9 @@ async fn termd_client_claim_size_leader_rpc_sends_resize_only_when_dimensions_di
         }
     }
 
+    // Send claim(100, 24) immediately followed by resize(110, 30) before Grant arrives.
     client.claim_size_leader("term_claim".to_string(), 100, 24);
+    client.resize("term_claim".to_string(), 110, 30);
     match tokio::time::timeout(std::time::Duration::from_secs(2), ev_rx.recv())
         .await
         .expect("claim1 event timeout")
@@ -2677,7 +2734,7 @@ async fn termd_client_claim_size_leader_rpc_sends_resize_only_when_dimensions_di
         other => panic!("expected SizeLeaderClaimed, got {other:?}"),
     }
 
-    client.claim_size_leader("term_claim".to_string(), 100, 24);
+    client.claim_size_leader("term_claim".to_string(), 110, 30);
     match tokio::time::timeout(std::time::Duration::from_secs(2), ev_rx.recv())
         .await
         .expect("claim2 event timeout")
@@ -2685,7 +2742,7 @@ async fn termd_client_claim_size_leader_rpc_sends_resize_only_when_dimensions_di
     {
         TermdClientEvent::SizeLeaderClaimed { term_id, payload } => {
             assert_eq!(term_id, "term_claim");
-            assert_eq!((payload.cols, payload.rows), (100, 24));
+            assert_eq!((payload.cols, payload.rows), (110, 30));
         }
         other => panic!("expected SizeLeaderClaimed #2, got {other:?}"),
     }
