@@ -123,6 +123,10 @@ fn run_hook(
     for key in [
         "ORBIT_TARGET_ROOT",
         "ORBIT_REPO_DIR",
+        "ORBIT_TASK_ID",
+        "ORBIT_SEAT_KEY",
+        "ORBIT_ROLE",
+        "ORBIT_SESSION_ID",
         "ORBIT_TERMD_TERM_ID",
         "ORBIT_TERMD_GENERATION",
         "ORBIT_HOOK_DEBUG_LOG",
@@ -139,7 +143,9 @@ fn run_hook(
     }
     match stdin_json {
         Some(body) => {
-            cmd.stdin(Stdio::piped());
+            cmd.stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
             let mut child = cmd.spawn().expect("spawn orbit hook report");
             child
                 .stdin
@@ -677,4 +683,69 @@ fn generation_pinned_seat_rejects_missing_and_malformed_generation() {
         .unwrap()
         .expect("legacy unpinned seat should accept hook without generation");
     assert_eq!(legacy_status.state, SeatRuntimeState::Working);
+}
+
+#[test]
+fn session_start_hook_injects_bound_seat_context_for_antigravity_claude_and_codex() {
+    let area = TempArea::new("bound-ctx");
+    let root = area.root();
+    create_task(root, "bound_demo");
+    let cwd = root.display().to_string();
+
+    let envs = [
+        ("ORBIT_TASK_ID", "bound_demo"),
+        ("ORBIT_SEAT_KEY", "executor:2"),
+        ("ORBIT_SESSION_ID", "executor/slot2"),
+    ];
+
+    // Antigravity emits strict protojson injectSteps[].systemMessage.systemMessage on SessionStart.
+    let agy = run_hook(
+        &area,
+        &["--harness", "antigravity", "--cwd", &cwd],
+        &envs,
+        Some(r#"{"hookEventName":"SessionStart"}"#),
+    );
+    assert_eq!(agy.status.code(), Some(0));
+    let agy_val: serde_json::Value =
+        serde_json::from_slice(&agy.stdout).expect("antigravity JSON stdout");
+    let agy_msg = agy_val["injectSteps"][0]["systemMessage"]["systemMessage"]
+        .as_str()
+        .expect("antigravity systemMessage");
+    assert!(agy_msg.contains("task=bound_demo"));
+    assert!(agy_msg.contains("role=executor:2"));
+    assert!(agy_msg.contains("session=executor/slot2"));
+
+    // Claude Code & Codex emit hookSpecificOutput.additionalContext on SessionStart.
+    for h in ["claude-code", "codex"] {
+        let out = run_hook(
+            &area,
+            &["--harness", h, "--cwd", &cwd],
+            &envs,
+            Some(r#"{"hook_event_name":"SessionStart"}"#),
+        );
+        assert_eq!(out.status.code(), Some(0));
+        let val: serde_json::Value = serde_json::from_slice(&out.stdout).expect("hook JSON stdout");
+        assert_eq!(val["hookSpecificOutput"]["hookEventName"], "SessionStart");
+        let ctx = val["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .expect("additionalContext");
+        assert!(ctx.contains("task=bound_demo role=executor:2"));
+    }
+
+    // Unbound or non-SessionStart stays silent (non-antigravity) / `{}` (antigravity).
+    let unbound_codex = run_hook(
+        &area,
+        &["--harness", "codex", "--cwd", &cwd],
+        &[],
+        Some(r#"{"hook_event_name":"SessionStart"}"#),
+    );
+    assert_ok(&unbound_codex);
+    let agy_stop = run_hook(
+        &area,
+        &["--harness", "antigravity", "--cwd", &cwd],
+        &envs,
+        Some(r#"{"hookEventName":"Stop"}"#),
+    );
+    assert_eq!(agy_stop.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&agy_stop.stdout).trim(), "{}");
 }

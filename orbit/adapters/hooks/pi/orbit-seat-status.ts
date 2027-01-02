@@ -29,6 +29,19 @@ function detectTermdGeneration() {
   return gen && /^\d+$/.test(gen) ? gen : undefined;
 }
 
+function sanitizeEnvToken(raw: string | undefined, maxLen: number): string {
+  return (raw ?? "").replace(/[\r\n\t]+/g, " ").trim().slice(0, maxLen);
+}
+
+function boundSeatContextNote(): string | undefined {
+  const taskId = sanitizeEnvToken(process.env.ORBIT_TASK_ID, 96);
+  const seatKey = sanitizeEnvToken(process.env.ORBIT_SEAT_KEY || process.env.ORBIT_ROLE, 64);
+  if (!/^[a-zA-Z0-9_-]+$/.test(taskId) || !/^[a-zA-Z0-9_:-]+$/.test(seatKey)) return undefined;
+  const sessionId = sanitizeEnvToken(process.env.ORBIT_SESSION_ID, 96);
+  const sessionPart = sessionId && !sessionId.includes("..") ? ` session=${sessionId}` : "";
+  return `[Orbit bound seat: task=${taskId} role=${seatKey}${sessionPart}] Already bound by Orbit; for task work read .orbit/tasks/${taskId}/state.md directly without asking which task or role to bind.`;
+}
+
 // Serialize writes so a slow heartbeat cannot restore Working after agent_end.
 const reportQueue: Array<Record<string, unknown>> = [];
 let reportInFlight = false;
@@ -190,6 +203,18 @@ export default function orbitSeatStatusExtension(pi: any): void {
           hook_event_name: agentActive ? "agent_start" : "SessionStart",
         }),
       );
+    });
+
+    pi.on("before_agent_start", async (event: any, ctx: any) => {
+      try {
+        if (!shouldReportSession(ctx)) return;
+        const note = boundSeatContextNote();
+        if (!note || typeof event?.systemPrompt !== "string") return;
+        if (event.systemPrompt.includes("[Orbit bound seat:")) return;
+        return { systemPrompt: `${event.systemPrompt}\n\n${note}` };
+      } catch {
+        // Never fail the Pi session.
+      }
     });
 
     pi.on("agent_start", async (_event: any, ctx: any) => {

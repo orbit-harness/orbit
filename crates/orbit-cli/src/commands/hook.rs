@@ -523,6 +523,97 @@ fn report(
     Ok(())
 }
 
+fn is_session_start_event(args: &HookReport, data: &Value) -> bool {
+    let native = field(data, "hook_event_name")
+        .or_else(|| field(data, "hookEventName"))
+        .or_else(|| field(data, "event"));
+    let event = args.event.as_deref().or(native).unwrap_or("");
+    event == "SessionStart"
+}
+
+fn is_safe_token(raw: &str, allow_colon: bool) -> bool {
+    !raw.is_empty()
+        && raw.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-') || (allow_colon && b == b':')
+        })
+}
+
+fn bound_seat_context_message(
+    resolved_root: Option<&Path>,
+    get: impl Fn(&str) -> Option<String>,
+) -> Option<String> {
+    let root = resolved_root?;
+    let raw_task = get("ORBIT_TASK_ID")?;
+    let task_id = sanitize_line(&raw_task, 96);
+    if !is_safe_token(&task_id, false) {
+        return None;
+    }
+    // Verify the task actually exists in the current coordination root so inherited outer
+    // env vars never leak a task binding into an unrelated repository.
+    if !root
+        .join(".orbit/tasks")
+        .join(&task_id)
+        .join("state.md")
+        .is_file()
+    {
+        return None;
+    }
+    let raw_seat = get("ORBIT_SEAT_KEY").or_else(|| get("ORBIT_ROLE"))?;
+    let seat_key = sanitize_line(&raw_seat, 64);
+    if !is_safe_token(&seat_key, true) {
+        return None;
+    }
+    let session_part = get("ORBIT_SESSION_ID")
+        .map(|s| sanitize_line(&s, 96))
+        .filter(|s| !s.is_empty() && !s.contains(".."))
+        .map(|s| format!(" session={s}"))
+        .unwrap_or_default();
+    Some(format!(
+        "[Orbit bound seat: task={task_id} role={seat_key}{session_part}] Already bound by Orbit; for task work read .orbit/tasks/{task_id}/state.md directly without asking which task or role to bind."
+    ))
+}
+
+fn session_start_hook_stdout(
+    harness: &str,
+    resolved_root: Option<&Path>,
+    args: &HookReport,
+    data: &Value,
+    get: impl Fn(&str) -> Option<String>,
+) -> Option<String> {
+    let canonical_harness = canonical(harness);
+    let ctx_msg = if is_session_start_event(args, data) && field(data, "agent_id").is_none() {
+        bound_seat_context_message(resolved_root, get)
+    } else {
+        None
+    };
+    match canonical_harness.as_str() {
+        "antigravity" => {
+            if let Some(msg) = ctx_msg {
+                let payload = serde_json::json!({
+                    "injectSteps": [{
+                        "systemMessage": {
+                            "systemMessage": msg
+                        }
+                    }]
+                });
+                Some(payload.to_string())
+            } else {
+                Some("{}".to_string())
+            }
+        }
+        "claude-code" | "codex" => ctx_msg.map(|msg| {
+            serde_json::json!({
+                "hookSpecificOutput": {
+                    "hookEventName": "SessionStart",
+                    "additionalContext": msg
+                }
+            })
+            .to_string()
+        }),
+        _ => None,
+    }
+}
+
 pub(crate) fn dispatch(
     cli: &Cli,
     HookCommands::Report(args): HookCommands,
@@ -533,13 +624,28 @@ pub(crate) fn dispatch(
     } else {
         Value::Null
     };
-    let targets = handles(args.handle.as_deref(), |key| {
-        std::env::var(key).ok().filter(|v| !v.is_empty())
-    });
+    let env_get = |key: &str| std::env::var(key).ok().filter(|v| !v.is_empty());
+    let targets = handles(args.handle.as_deref(), env_get);
     let result = report(cli.root.as_deref(), &args, &data, &targets);
+    let cwd = args
+        .cwd
+        .clone()
+        .or_else(|| field(&data, "cwd").map(PathBuf::from))
+        .or_else(|| std::env::current_dir().ok());
+    let resolved_root = resolve_root(cli.root.as_deref(), cwd.as_deref()).ok();
+    let stdout_line = session_start_hook_stdout(
+        &args.harness,
+        resolved_root.as_deref(),
+        &args,
+        &data,
+        env_get,
+    );
     if canonical(&args.harness) == "antigravity" {
-        println!("{{}}");
+        println!("{}", stdout_line.as_deref().unwrap_or("{}"));
         return Ok(0);
+    }
+    if let Some(line) = stdout_line {
+        println!("{line}");
     }
     result?;
     Ok(0)
@@ -1248,5 +1354,108 @@ mod tests {
         assert_eq!(saved.state, SeatRuntimeState::Working);
         assert_eq!(saved.session_id, "executor/new");
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn session_start_injects_bound_seat_context_per_harness_and_validates_root() {
+        let root = std::env::temp_dir().join(format!(
+            "orbit-hook-ctx-{}-{}",
+            std::process::id(),
+            now_epoch_ms()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let task_dir = root.join(".orbit/tasks/demo_task");
+        std::fs::create_dir_all(&task_dir).unwrap();
+        std::fs::write(task_dir.join("state.md"), "# Task: demo_task\n").unwrap();
+
+        let bound_env = |key: &str| match key {
+            "ORBIT_TASK_ID" => Some("demo_task".to_string()),
+            "ORBIT_SEAT_KEY" => Some("executor:2".to_string()),
+            "ORBIT_SESSION_ID" => Some("executor/abc123".to_string()),
+            _ => None,
+        };
+        let ss = json!({"hook_event_name": "SessionStart"});
+
+        // Antigravity: strict protojson `injectSteps[].systemMessage.systemMessage`
+        let agy_out = session_start_hook_stdout(
+            "antigravity",
+            Some(&root),
+            &args("antigravity"),
+            &ss,
+            bound_env,
+        )
+        .expect("antigravity stdout");
+        let agy_json: Value = serde_json::from_str(&agy_out).unwrap();
+        let agy_msg = agy_json["injectSteps"][0]["systemMessage"]["systemMessage"]
+            .as_str()
+            .expect("antigravity systemMessage");
+        assert!(agy_msg.contains("task=demo_task"));
+        assert!(agy_msg.contains("role=executor:2"));
+        assert!(agy_msg.contains("session=executor/abc123"));
+
+        // Claude Code & Codex: `hookSpecificOutput.additionalContext`
+        for h in ["claude-code", "codex"] {
+            let out = session_start_hook_stdout(h, Some(&root), &args(h), &ss, bound_env)
+                .expect("hookSpecificOutput stdout");
+            let v: Value = serde_json::from_str(&out).unwrap();
+            assert_eq!(v["hookSpecificOutput"]["hookEventName"], "SessionStart");
+            let ctx = v["hookSpecificOutput"]["additionalContext"]
+                .as_str()
+                .expect("additionalContext");
+            assert!(ctx.contains("task=demo_task role=executor:2"));
+        }
+
+        // Pi & OpenCode stay silent on CLI stdout (their extensions/plugins inject directly).
+        assert!(
+            session_start_hook_stdout("pi", Some(&root), &args("pi"), &ss, bound_env).is_none()
+        );
+        assert!(
+            session_start_hook_stdout("opencode", Some(&root), &args("opencode"), &ss, bound_env)
+                .is_none()
+        );
+
+        // Non-SessionStart, subagent, missing task in root, and unsafe task_id stay silent / `{}`.
+        let tool_ev = json!({"hook_event_name": "PreToolUse"});
+        assert_eq!(
+            session_start_hook_stdout(
+                "antigravity",
+                Some(&root),
+                &args("antigravity"),
+                &tool_ev,
+                bound_env
+            )
+            .as_deref(),
+            Some("{}")
+        );
+        assert!(
+            session_start_hook_stdout("codex", Some(&root), &args("codex"), &tool_ev, bound_env)
+                .is_none()
+        );
+        let sub_ev = json!({"hook_event_name": "SessionStart", "agent_id": "sub1"});
+        assert!(
+            session_start_hook_stdout("codex", Some(&root), &args("codex"), &sub_ev, bound_env)
+                .is_none()
+        );
+        let wrong_task_env = |key: &str| match key {
+            "ORBIT_TASK_ID" => Some("other_repo_task".to_string()),
+            "ORBIT_SEAT_KEY" => Some("planner".to_string()),
+            _ => None,
+        };
+        assert!(
+            session_start_hook_stdout("codex", Some(&root), &args("codex"), &ss, wrong_task_env)
+                .is_none(),
+            "inherited task_id missing from current root must not leak across repos"
+        );
+        let bad_task_env = |key: &str| match key {
+            "ORBIT_TASK_ID" => Some("../escape".to_string()),
+            "ORBIT_SEAT_KEY" => Some("planner".to_string()),
+            _ => None,
+        };
+        assert!(
+            session_start_hook_stdout("codex", Some(&root), &args("codex"), &ss, bad_task_env)
+                .is_none()
+        );
+
+        let _ = std::fs::remove_dir_all(root);
     }
 }

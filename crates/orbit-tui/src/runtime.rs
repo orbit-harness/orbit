@@ -590,13 +590,16 @@ async fn execute_spawn_native_agent(
     };
     let (cols, rows) = orbit_core::settings::resolve_termd_default_size(Some(&root));
     let session_id = format!("{}/{}", req.role, uuid_short(&req.task_id, &req.role));
+    let base_role = req.role.split(':').next().unwrap_or(&req.role).to_string();
     let mut env = BTreeMap::new();
     env.insert("ORBIT_TASK_ID".to_string(), req.task_id.clone());
     env.insert("ORBIT_SEAT_KEY".to_string(), req.role.clone());
+    env.insert("ORBIT_ROLE".to_string(), base_role);
     env.insert("ORBIT_SESSION_ID".to_string(), session_id.clone());
     let mut labels = BTreeMap::new();
     labels.insert("orbit_task_id".to_string(), req.task_id.clone());
     labels.insert("orbit_seat_key".to_string(), req.role.clone());
+    labels.insert("orbit_session_id".to_string(), session_id.clone());
     labels.insert("task_id".to_string(), req.task_id.clone());
     labels.insert("role".to_string(), req.role.clone());
     labels.insert("harness".to_string(), req.harness.clone());

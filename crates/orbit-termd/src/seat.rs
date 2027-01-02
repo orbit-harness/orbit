@@ -464,6 +464,10 @@ pub fn spawn_seat(
     }
     if let Some(seat_key) = params.labels.get("orbit_seat_key") {
         cmd.env("ORBIT_SEAT_KEY", seat_key);
+        let base_role = seat_key.split(':').next().unwrap_or(seat_key);
+        if !base_role.is_empty() {
+            cmd.env("ORBIT_ROLE", base_role);
+        }
     }
     if let Some(session_id) = params.labels.get("orbit_session_id") {
         cmd.env("ORBIT_SESSION_ID", session_id);

@@ -26,6 +26,19 @@ function detectTermdGeneration() {
   return gen && /^\d+$/.test(gen) ? gen : undefined;
 }
 
+function sanitizeEnvToken(raw, maxLen) {
+  return String(raw ?? "").replace(/[\r\n\t]+/g, " ").trim().slice(0, maxLen);
+}
+
+function boundSeatContextNote() {
+  const taskId = sanitizeEnvToken(process.env.ORBIT_TASK_ID, 96);
+  const seatKey = sanitizeEnvToken(process.env.ORBIT_SEAT_KEY || process.env.ORBIT_ROLE, 64);
+  if (!/^[a-zA-Z0-9_-]+$/.test(taskId) || !/^[a-zA-Z0-9_:-]+$/.test(seatKey)) return undefined;
+  const sessionId = sanitizeEnvToken(process.env.ORBIT_SESSION_ID, 96);
+  const sessionPart = sessionId && !sessionId.includes("..") ? ` session=${sessionId}` : "";
+  return `[Orbit bound seat: task=${taskId} role=${seatKey}${sessionPart}] Already bound by Orbit; for task work read .orbit/tasks/${taskId}/state.md directly without asking which task or role to bind.`;
+}
+
 function orbitReport(payload) {
   try {
     const body = { cwd: process.cwd(), ...payload };
@@ -173,6 +186,18 @@ function handleEvent(type, properties) {
 }
 
 export const OrbitSeatStatusPlugin = async () => ({
+  "experimental.chat.system.transform": async (input, output) => {
+    try {
+      const sessionID = input?.sessionID ?? input?.sessionId;
+      if (sessionID && childSessions.has(sessionID)) return;
+      const note = boundSeatContextNote();
+      if (!note || !Array.isArray(output?.system)) return;
+      if (output.system.some((s) => typeof s === "string" && s.includes("[Orbit bound seat:"))) return;
+      output.system.push(note);
+    } catch {
+      // Never fail OpenCode.
+    }
+  },
   "tool.execute.before": async (input) => {
     try {
       const sessionID = input?.sessionID ?? input?.sessionId;
