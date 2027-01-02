@@ -1667,6 +1667,48 @@ fn pi_unclaimed_probe_guards_post_bind_bleed_multi_active_slug_and_stale_agent_s
         "slug-colliding /tmp-alpha transcript must not bleed Working onto /tmp/alpha seat"
     );
 
+    // 8. Bare headerless Pi session IDs containing underscores (e.g. `team_alpha.jsonl`) must
+    //    preserve their full stem for both exact lookup and claimed_sids exclusion.
+    let bare_dir = orbit_core::v5::pi_sessions::pi_sessions_dir_for_cwd(&fake_home, "/tmp/pi-bare");
+    fs::create_dir_all(&bare_dir).unwrap();
+    fs::write(
+        bare_dir.join("team_alpha.jsonl"),
+        "{\"type\":\"message\",\"message\":{\"role\":\"toolResult\"}}\n",
+    )
+    .unwrap();
+    let seat_bare_exact = orbit_core::v5::sessions::SessionRecord {
+        acp_session_id: Some("team_alpha".to_string()),
+        cwd: Some("/tmp/pi-bare".to_string()),
+        ..old_seat.clone()
+    };
+    assert_eq!(
+        probe_harness_session_state_scoped(
+            &seat_bare_exact,
+            &std::collections::HashSet::new(),
+            &std::collections::HashSet::new(),
+            Some(&repo.dir),
+        ),
+        HarnessTurnState::Working,
+        "exact lookup for bare headerless team_alpha.jsonl must resolve Working"
+    );
+    let seat_bare_peer = orbit_core::v5::sessions::SessionRecord {
+        acp_session_id: None,
+        cwd: Some("/tmp/pi-bare".to_string()),
+        ..old_seat.clone()
+    };
+    let claimed_team_alpha: std::collections::HashSet<String> =
+        ["team_alpha".to_string()].into_iter().collect();
+    assert_eq!(
+        probe_harness_session_state_scoped(
+            &seat_bare_peer,
+            &claimed_team_alpha,
+            &std::collections::HashSet::new(),
+            Some(&repo.dir),
+        ),
+        HarnessTurnState::Unavailable,
+        "claimed team_alpha must exclude headerless team_alpha.jsonl from unpinned peer fallback"
+    );
+
     unsafe {
         if let Some(v) = prev_home {
             std::env::set_var("ORBIT_HOME", v);

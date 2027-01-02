@@ -8,7 +8,7 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use chrono::{DateTime, Local, NaiveDateTime, TimeZone, Utc};
+use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, TimeZone, Utc};
 use serde_json::Value;
 
 /// Lightweight metadata extracted from a Pi session `.jsonl` file (first line + `stat`).
@@ -153,6 +153,9 @@ fn parse_pi_filename_timestamp_ms(prefix: &str) -> Option<i64> {
 }
 
 /// Extract `(filename_timestamp_ms, fallback_session_id)` from a Pi `.jsonl` file name.
+/// Only strips a `<prefix>_` when `prefix` is a recognizable Pi ISO timestamp or legacy
+/// `YYYY-MM-DD` date prefix so bare session IDs containing underscores (e.g. `team_alpha.jsonl`)
+/// keep their full stem intact.
 fn parse_pi_filename(name: &str) -> Option<(Option<i64>, String)> {
     let stem = name.strip_suffix(".jsonl")?;
     if stem.is_empty() {
@@ -161,7 +164,12 @@ fn parse_pi_filename(name: &str) -> Option<(Option<i64>, String)> {
     if let Some((prefix, sid)) = stem.split_once('_')
         && !sid.is_empty()
     {
-        return Some((parse_pi_filename_timestamp_ms(prefix), sid.to_string()));
+        if let Some(ts_ms) = parse_pi_filename_timestamp_ms(prefix) {
+            return Some((Some(ts_ms), sid.to_string()));
+        }
+        if NaiveDate::parse_from_str(prefix, "%Y-%m-%d").is_ok() {
+            return Some((None, sid.to_string()));
+        }
     }
     Some((None, stem.to_string()))
 }
@@ -281,6 +289,18 @@ mod tests {
                 .ok()
                 .map(|d| d.timestamp_millis())
         );
+
+        let bare_underscore = dir.join("team_alpha.jsonl");
+        fs::write(&bare_underscore, "{\"type\":\"message\"}\n").unwrap();
+        let meta3 = read_pi_session_meta(&bare_underscore).expect("meta3");
+        assert_eq!(meta3.session_id, "team_alpha");
+        assert_eq!(meta3.created_at_epoch_ms, None);
+
+        let legacy_date = dir.join("2026-12-27_pi-bugfix.jsonl");
+        fs::write(&legacy_date, "{\"type\":\"message\"}\n").unwrap();
+        let meta4 = read_pi_session_meta(&legacy_date).expect("meta4");
+        assert_eq!(meta4.session_id, "pi-bugfix");
+        assert_eq!(meta4.created_at_epoch_ms, None);
 
         let _ = fs::remove_dir_all(&dir);
     }
