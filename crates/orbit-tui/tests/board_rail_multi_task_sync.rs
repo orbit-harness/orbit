@@ -1520,7 +1520,24 @@ fn pi_unclaimed_probe_guards_post_bind_bleed_multi_active_slug_and_stale_agent_s
         "claimed hook agent_session_id on wt_hooked must prevent bleed onto peer_idle"
     );
 
-    // 5. Replacing `wt_hooked/executor` with a new `session_id` must NOT reuse the old seat's
+    // 5. Header-first canonical identity (custom --session filenames, mismatched filename vs
+    //    header id, and claimed_sids matching header id rather than filename):
+    //    Rename `new-active-sid` transcript to `custom.jsonl` -> stale hook
+    //    `agent_session_id = "new-active-sid"` must STILL resolve `custom.jsonl`!
+    fs::rename(
+        pi_dir.join("2026-12-30T12-00-00-000Z_new-active-sid.jsonl"),
+        pi_dir.join("custom.jsonl"),
+    )
+    .unwrap();
+    let wt_custom = orbit_core::v5::sessions::list_sessions(&repo.dir, Some("wt_hooked")).unwrap();
+    let wt_custom_rt = load_live_runtime(&repo.dir, Some("wt_hooked"), None, &wt_custom);
+    assert_eq!(
+        wt_custom_rt.role_activity.get("executor").copied(),
+        Some(RoleActivity::Working),
+        "stale hook agent_session_id must locate custom-named Pi transcript via header.id"
+    );
+
+    // 6. Replacing `wt_hooked/executor` with a new `session_id` must NOT reuse the old seat's
     //    `agent_session_id`.
     bind_role(
         &repo.dir,
@@ -1550,6 +1567,104 @@ fn pi_unclaimed_probe_guards_post_bind_bleed_multi_active_slug_and_stale_agent_s
         wt_replaced_rt.role_activity.get("executor").copied(),
         Some(RoleActivity::Idle),
         "replaced seat with new session_id must not inherit old seat-status agent_session_id"
+    );
+
+    // File named with `sid-a` suffix whose header has `id = "sid-b"`:
+    // exact lookup for `sid-a` must NOT match; exact lookup for `sid-b` MUST match;
+    // claimed_sids = {"sid-a"} must NOT exclude `sid-b`, while claimed_sids = {"sid-b"} MUST.
+    let mismatch_dir =
+        orbit_core::v5::pi_sessions::pi_sessions_dir_for_cwd(&fake_home, "/tmp/pi-mismatch");
+    fs::create_dir_all(&mismatch_dir).unwrap();
+    fs::write(
+        mismatch_dir.join("2026-12-27T12-00-00-000Z_sid-a.jsonl"),
+        "{\"type\":\"session\",\"version\":3,\"id\":\"sid-b\",\"timestamp\":\"2026-12-27T12:00:00.000Z\",\"cwd\":\"/tmp/pi-mismatch\"}\n\
+         {\"type\":\"message\",\"message\":{\"role\":\"toolResult\"}}\n",
+    )
+    .unwrap();
+    let seat_sid_a = orbit_core::v5::sessions::SessionRecord {
+        acp_session_id: Some("sid-a".to_string()),
+        cwd: Some("/tmp/pi-mismatch".to_string()),
+        ..old_seat.clone()
+    };
+    let seat_sid_b = orbit_core::v5::sessions::SessionRecord {
+        acp_session_id: Some("sid-b".to_string()),
+        cwd: Some("/tmp/pi-mismatch".to_string()),
+        ..old_seat.clone()
+    };
+    assert_eq!(
+        probe_harness_session_state_scoped(
+            &seat_sid_a,
+            &std::collections::HashSet::new(),
+            &std::collections::HashSet::new(),
+            Some(&repo.dir),
+        ),
+        HarnessTurnState::Unavailable,
+        "exact lookup must not match a file whose header.id differs from filename suffix"
+    );
+    assert_eq!(
+        probe_harness_session_state_scoped(
+            &seat_sid_b,
+            &std::collections::HashSet::new(),
+            &std::collections::HashSet::new(),
+            Some(&repo.dir),
+        ),
+        HarnessTurnState::Working,
+        "exact lookup must resolve a file by its canonical header.id even when filename differs"
+    );
+    let unpinned_mismatch = orbit_core::v5::sessions::SessionRecord {
+        acp_session_id: None,
+        cwd: Some("/tmp/pi-mismatch".to_string()),
+        ..old_seat.clone()
+    };
+    let claim_a: std::collections::HashSet<String> = ["sid-a".to_string()].into_iter().collect();
+    let claim_b: std::collections::HashSet<String> = ["sid-b".to_string()].into_iter().collect();
+    assert_eq!(
+        probe_harness_session_state_scoped(
+            &unpinned_mismatch,
+            &claim_a,
+            &std::collections::HashSet::new(),
+            Some(&repo.dir),
+        ),
+        HarnessTurnState::Working,
+        "claiming filename suffix sid-a must not exclude a file whose canonical header.id is sid-b"
+    );
+    assert_eq!(
+        probe_harness_session_state_scoped(
+            &unpinned_mismatch,
+            &claim_b,
+            &std::collections::HashSet::new(),
+            Some(&repo.dir),
+        ),
+        HarnessTurnState::Unavailable,
+        "claiming canonical header.id sid-b must exclude the file from unclaimed fallback"
+    );
+
+    // 7. Slug collision guard: `/tmp/alpha` and `/tmp-alpha` both map to `--tmp-alpha--`.
+    //    An unpinned seat for `/tmp/alpha` must NOT inherit Working from a transcript whose
+    //    header records `cwd = "/tmp-alpha"`.
+    let alpha_slug_dir =
+        orbit_core::v5::pi_sessions::pi_sessions_dir_for_cwd(&fake_home, "/tmp/alpha");
+    fs::create_dir_all(&alpha_slug_dir).unwrap();
+    fs::write(
+        alpha_slug_dir.join("2026-12-27T12-00-00-000Z_dash-alpha-sid.jsonl"),
+        "{\"type\":\"session\",\"version\":3,\"id\":\"dash-alpha-sid\",\"timestamp\":\"2026-12-27T12:00:00.000Z\",\"cwd\":\"/tmp-alpha\"}\n\
+         {\"type\":\"message\",\"message\":{\"role\":\"toolResult\"}}\n",
+    )
+    .unwrap();
+    let seat_slash_alpha = orbit_core::v5::sessions::SessionRecord {
+        acp_session_id: None,
+        cwd: Some("/tmp/alpha".to_string()),
+        ..old_seat.clone()
+    };
+    assert_eq!(
+        probe_harness_session_state_scoped(
+            &seat_slash_alpha,
+            &std::collections::HashSet::new(),
+            &std::collections::HashSet::new(),
+            Some(&repo.dir),
+        ),
+        HarnessTurnState::Unavailable,
+        "slug-colliding /tmp-alpha transcript must not bleed Working onto /tmp/alpha seat"
     );
 
     unsafe {

@@ -490,15 +490,18 @@ fn probe_latest_unclaimed_pi_session_state(
         if !name.ends_with(".jsonl") {
             continue;
         }
-        let stem = &name[..name.len() - ".jsonl".len()];
-        let filename_sid = stem.split_once('_').map_or(stem, |(_, sid)| sid);
-        if claimed_sids.contains(stem) || claimed_sids.contains(filename_sid) {
-            continue;
-        }
         let Some(meta) = orbit_core::v5::pi_sessions::read_pi_session_meta(&path) else {
             continue;
         };
+        // Canonical session identity is valid header `id` (filename fallback only when absent).
         if claimed_sids.contains(&meta.session_id) {
+            continue;
+        }
+        // Guard against Pi slug collisions (e.g. `/tmp/alpha` vs `/tmp-alpha` both mapping to
+        // `--tmp-alpha--`): when the session header records `cwd`, require an exact cwd match.
+        if let Some(ref transcript_cwd) = meta.cwd
+            && !orbit_core::v5::pi_sessions::pi_cwd_matches(transcript_cwd, cwd_str)
+        {
             continue;
         }
         // Reject unclaimed transcripts created strictly after this seat was bound (e.g. another

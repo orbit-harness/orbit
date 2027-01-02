@@ -17,6 +17,7 @@ pub struct PiSessionMeta {
     pub path: PathBuf,
     pub session_id: String,
     pub created_at_epoch_ms: Option<i64>,
+    pub cwd: Option<String>,
     pub mtime: SystemTime,
     pub mtime_epoch_ms: i64,
 }
@@ -47,26 +48,51 @@ pub fn pi_sessions_dir_for_cwd(home: &Path, cwd: &str) -> PathBuf {
         .join(pi_cwd_slug(cwd))
 }
 
-/// Locate a Pi session `.jsonl` file by exact `session_id`, checking `cwd`'s slug directory
-/// first and falling back to scanning all cwd subdirectories under `~/.pi/agent/sessions/`.
+/// Normalize a directory path for equality checks across trailing slashes, Unix/Windows
+/// separators, and local symlinks (e.g. macOS `/tmp` vs `/private/tmp`) so slug-colliding
+/// directories like `/tmp/alpha` and `/tmp-alpha` never cross-match.
+pub fn pi_cwd_matches(transcript_cwd: &str, seat_cwd: &str) -> bool {
+    let normalize = |raw: &str| -> String {
+        let trimmed = raw.trim();
+        let resolved = fs::canonicalize(trimmed)
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|_| trimmed.to_string());
+        let unified = resolved.replace('\\', "/");
+        let stripped = unified.trim_end_matches('/');
+        if stripped.is_empty() && unified.starts_with('/') {
+            "/".to_string()
+        } else {
+            stripped.to_string()
+        }
+    };
+    normalize(transcript_cwd) == normalize(seat_cwd)
+}
+
+/// Locate a Pi session `.jsonl` file by canonical `session_id` (valid header `id` first,
+/// filename fallback only when header `id` is absent), checking `cwd`'s slug directory first
+/// and falling back to scanning all cwd subdirectories under `~/.pi/agent/sessions/`.
 pub fn find_pi_session_file(home: &Path, cwd: Option<&str>, sid: &str) -> Option<PathBuf> {
     let base = home.join(".pi").join("agent").join("sessions");
-    let suffix_under = format!("_{sid}.jsonl");
-    let exact = format!("{sid}.jsonl");
     let scan_dir = |dir: &Path| -> Option<PathBuf> {
         let entries = fs::read_dir(dir).ok()?;
+        let mut matched: Option<(SystemTime, PathBuf)> = None;
         for ent in entries.flatten() {
             let p = ent.path();
-            if let Some(name) = p.file_name().and_then(|n| n.to_str())
-                && (name.ends_with(&suffix_under) || name == exact)
+            if p.extension().and_then(|e| e.to_str()) != Some("jsonl") {
+                continue;
+            }
+            if let Some(meta) = read_pi_session_meta(&p)
+                && meta.session_id == sid
+                && matched.as_ref().is_none_or(|(best, _)| meta.mtime > *best)
             {
-                return Some(p);
+                matched = Some((meta.mtime, p));
             }
         }
-        None
+        matched.map(|(_, p)| p)
     };
-    if let Some(c) = cwd
-        && let Some(found) = scan_dir(&base.join(pi_cwd_slug(c)))
+    let preferred_dir = cwd.map(|c| base.join(pi_cwd_slug(c)));
+    if let Some(ref dir) = preferred_dir
+        && let Some(found) = scan_dir(dir)
     {
         return Some(found);
     }
@@ -74,6 +100,7 @@ pub fn find_pi_session_file(home: &Path, cwd: Option<&str>, sid: &str) -> Option
     for ent in dirs.flatten() {
         let p = ent.path();
         if p.is_dir()
+            && preferred_dir.as_ref().is_none_or(|pref| pref != &p)
             && let Some(found) = scan_dir(&p)
         {
             return Some(found);
@@ -149,6 +176,7 @@ pub fn read_pi_session_meta(path: &Path) -> Option<PiSessionMeta> {
 
     let mut session_id = fallback_sid;
     let mut created_at_epoch_ms = filename_ts_ms;
+    let mut cwd: Option<String> = None;
 
     if let Ok(file) = File::open(path) {
         let mut reader = BufReader::new(file);
@@ -172,6 +200,14 @@ pub fn read_pi_session_meta(path: &Path) -> Option<PiSessionMeta> {
                 {
                     created_at_epoch_ms = Some(dt.timestamp_millis());
                 }
+                if let Some(c) = val
+                    .get("cwd")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    cwd = Some(c.to_string());
+                }
             }
         }
     }
@@ -180,6 +216,7 @@ pub fn read_pi_session_meta(path: &Path) -> Option<PiSessionMeta> {
         path: path.to_path_buf(),
         session_id,
         created_at_epoch_ms,
+        cwd,
         mtime,
         mtime_epoch_ms,
     })
@@ -197,6 +234,8 @@ mod tests {
             pi_cwd_slug("C:\\Users\\dev\\orbit\\"),
             "--C--Users-dev-orbit--"
         );
+        assert!(pi_cwd_matches("/tmp/alpha", "/tmp/alpha/"));
+        assert!(!pi_cwd_matches("/tmp/alpha", "/tmp-alpha"));
     }
 
     #[test]
