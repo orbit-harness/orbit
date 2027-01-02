@@ -15,10 +15,11 @@ use orbit_core::v5::sessions::SessionRecord;
 
 use crate::i18n::UiLang;
 use crate::v5_adapter::{
-    LiveRuntimeState, RoleActivity, compute_ambiguous_unclaimed_buckets,
-    compute_stage_progress_for_path, compute_task_live_runtime, load_all_sessions,
-    load_daemon_runtime_snapshot, load_v5_task_detail, parse_stage_file_header,
-    stage_is_completed_with_progress_and_header, stage_number_from_stem,
+    LiveRuntimeState, RoleActivity, collect_claimed_session_ids,
+    compute_ambiguous_unclaimed_buckets_with_reports, compute_stage_progress_for_path,
+    compute_task_live_runtime, load_all_sessions, load_daemon_runtime_snapshot,
+    load_v5_task_detail, parse_stage_file_header, stage_is_completed_with_progress_and_header,
+    stage_number_from_stem,
 };
 
 /// Pre-computed stage row badge metadata for `views/rail.rs` (zero I/O at render time).
@@ -207,14 +208,9 @@ pub fn sync_all_tasks_live(
 ) -> (BTreeMap<String, TaskLiveSnapshot>, bool) {
     let daemon = load_daemon_runtime_snapshot(root);
     let all_sessions = load_all_sessions(root);
-    let all_claimed_sids: HashSet<String> = all_sessions
-        .iter()
-        .filter_map(|s| s.acp_session_id.as_deref())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .collect();
-    let ambiguous_buckets = compute_ambiguous_unclaimed_buckets(&all_sessions, Some(root));
+    let all_claimed_sids = collect_claimed_session_ids(&all_sessions, &daemon);
+    let ambiguous_buckets =
+        compute_ambiguous_unclaimed_buckets_with_reports(&all_sessions, &daemon, Some(root));
 
     let mut sessions_by_task: BTreeMap<String, Vec<SessionRecord>> = BTreeMap::new();
     for s in all_sessions {

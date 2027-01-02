@@ -7,6 +7,7 @@ pub mod acp_catalog;
 pub mod acp_events;
 pub mod dag;
 pub mod migrate;
+pub mod pi_sessions;
 pub mod policy;
 pub mod projector;
 pub mod roles;
