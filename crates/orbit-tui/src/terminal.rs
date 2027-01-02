@@ -2,6 +2,7 @@ use std::io::{self, Stdout, Write};
 use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use base64::Engine as _;
 use orbit_core::OrbitError;
@@ -20,10 +21,93 @@ use ratatui::{Terminal, TerminalOptions, Viewport};
 
 static KITTY_KEYBOARD_PUSHED: AtomicBool = AtomicBool::new(false);
 
-pub type OrbitTerminal = Terminal<CrosstermBackend<Stdout>>;
+pub type OrbitTerminal = Terminal<CrosstermBackend<SyncFrameWriter<Stdout>>>;
+
+struct SyncFrameInner<W: Write> {
+    inner: W,
+    buffering: bool,
+    buf: Vec<u8>,
+}
+
+/// Best-effort stdout buffer that accumulates a full synchronized frame (`CSI ?2026h` + optional
+/// `CSI 2J` resize clear + ratatui diff + `CSI ?2026l`) in memory and submits it in one
+/// `write_all` + `flush` pass after `views::render` completes, eliminating the CPU gap between
+/// `CSI 2J` and frame bytes even on terminals without DEC 2026 support (note: large frames may
+/// still span multiple OS `write(2)` calls inside `write_all`).
+pub struct SyncFrameWriter<W: Write> {
+    state: Arc<Mutex<SyncFrameInner<W>>>,
+}
+
+impl<W: Write> Clone for SyncFrameWriter<W> {
+    fn clone(&self) -> Self {
+        Self {
+            state: Arc::clone(&self.state),
+        }
+    }
+}
+
+impl<W: Write> SyncFrameWriter<W> {
+    pub fn new(inner: W) -> Self {
+        Self {
+            state: Arc::new(Mutex::new(SyncFrameInner {
+                inner,
+                buffering: false,
+                buf: Vec::with_capacity(64 * 1024),
+            })),
+        }
+    }
+
+    pub fn begin_frame(&self) {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        guard.buf.clear();
+        guard.buffering = true;
+        guard.buf.extend_from_slice(b"\x1b[?2026h");
+    }
+
+    pub fn finish_frame(&self) -> io::Result<()> {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        guard.buffering = false;
+        guard.buf.extend_from_slice(b"\x1b[?2026l");
+        let payload = std::mem::take(&mut guard.buf);
+        let write_res = guard.inner.write_all(&payload);
+        let flush_res = guard.inner.flush();
+        guard.buf = payload;
+        guard.buf.clear();
+        write_res?;
+        flush_res
+    }
+
+    #[cfg(test)]
+    fn with_inner<R>(&self, f: impl FnOnce(&W) -> R) -> R {
+        let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        f(&guard.inner)
+    }
+}
+
+impl<W: Write> Write for SyncFrameWriter<W> {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.buffering {
+            guard.buf.extend_from_slice(data);
+            Ok(data.len())
+        } else {
+            guard.inner.write(data)
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.buffering {
+            Ok(())
+        } else {
+            guard.inner.flush()
+        }
+    }
+}
 
 pub struct TerminalGuard {
     pub terminal: OrbitTerminal,
+    frame_writer: SyncFrameWriter<Stdout>,
     inline: bool,
     mouse_capture: bool,
 }
@@ -32,6 +116,9 @@ impl TerminalGuard {
     pub fn enter(inline: bool) -> Result<Self, OrbitError> {
         install_panic_hook(inline);
         enable_raw_mode()?;
+        // Probe keyboard enhancement BEFORE entering alt-screen so the terminal never sits
+        // on a blank alternate screen while waiting on the capability query round-trip.
+        let kitty_kb = !inline && supports_keyboard_enhancement().unwrap_or(false);
         let mut stdout = io::stdout();
         let mouse_capture = !inline;
         if inline {
@@ -44,7 +131,7 @@ impl TerminalGuard {
                 EnableFocusChange,
                 EnableBracketedPaste
             )?;
-            if supports_keyboard_enhancement().unwrap_or(false)
+            if kitty_kb
                 && execute!(
                     stdout,
                     PushKeyboardEnhancementFlags(
@@ -56,7 +143,8 @@ impl TerminalGuard {
                 KITTY_KEYBOARD_PUSHED.store(true, Ordering::Release);
             }
         }
-        let backend = CrosstermBackend::new(stdout);
+        let frame_writer = SyncFrameWriter::new(stdout);
+        let backend = CrosstermBackend::new(frame_writer.clone());
         let terminal = if inline {
             Terminal::with_options(
                 backend,
@@ -69,6 +157,7 @@ impl TerminalGuard {
         };
         Ok(Self {
             terminal,
+            frame_writer,
             inline,
             mouse_capture,
         })
@@ -111,15 +200,18 @@ impl TerminalGuard {
     {
         let inline = self.inline;
         let terminal = &mut self.terminal;
-        let mut out = io::stdout();
-        run_synced_output(&mut out, || {
+        self.frame_writer.begin_frame();
+        let body_res: io::Result<()> = (|| {
             if full_clear && !inline {
                 let size = terminal.size()?;
                 terminal.resize(ratatui::layout::Rect::new(0, 0, size.width, size.height))?;
             }
             terminal.draw(render_fn)?;
             Ok(())
-        })?;
+        })();
+        let finish_res = self.frame_writer.finish_frame();
+        body_res?;
+        finish_res?;
         Ok(())
     }
 
@@ -175,6 +267,7 @@ impl TerminalGuard {
 
     fn resume(&mut self) -> Result<(), OrbitError> {
         enable_raw_mode()?;
+        let kitty_kb = !self.inline && supports_keyboard_enhancement().unwrap_or(false);
         let mut stdout = io::stdout();
         if self.inline {
             execute!(stdout, EnableFocusChange, EnableBracketedPaste)?;
@@ -188,7 +281,7 @@ impl TerminalGuard {
             if self.mouse_capture {
                 execute!(stdout, EnableMouseCapture)?;
             }
-            if supports_keyboard_enhancement().unwrap_or(false)
+            if kitty_kb
                 && execute!(
                     stdout,
                     PushKeyboardEnhancementFlags(
@@ -267,29 +360,6 @@ pub fn write_osc52(text: &str) -> io::Result<()> {
     stdout.flush()
 }
 
-fn begin_synced_output<W: Write>(writer: &mut W) -> io::Result<()> {
-    writer.write_all(b"\x1b[?2026h")?;
-    writer.flush()
-}
-
-fn end_synced_output<W: Write>(writer: &mut W) -> io::Result<()> {
-    writer.write_all(b"\x1b[?2026l")?;
-    writer.flush()
-}
-
-fn run_synced_output<W, T, F>(writer: &mut W, body: F) -> io::Result<T>
-where
-    W: Write,
-    F: FnOnce() -> io::Result<T>,
-{
-    let begin_res = begin_synced_output(writer);
-    let body_res = begin_res.and_then(|()| body());
-    let end_res = end_synced_output(writer);
-    let val = body_res?;
-    end_res?;
-    Ok(val)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -303,18 +373,56 @@ mod tests {
     }
 
     #[test]
-    fn synced_block_always_closes_csi_2026_on_error() {
-        let mut buf: Vec<u8> = Vec::new();
-        let res: io::Result<()> =
-            run_synced_output(&mut buf, || Err(io::Error::other("simulated draw error")));
-        assert!(res.is_err());
-        assert!(
-            buf.starts_with(b"\x1b[?2026h"),
-            "sync start marker missing: {buf:?}"
-        );
-        assert!(
-            buf.ends_with(b"\x1b[?2026l"),
-            "sync end marker MUST be emitted even on error: {buf:?}"
-        );
+    fn sync_frame_writer_buffers_clear_and_frame_into_single_atomic_flush() {
+        struct CountingWriter {
+            writes: Vec<Vec<u8>>,
+            flushes: usize,
+        }
+        impl Write for CountingWriter {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                self.writes.push(buf.to_vec());
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                self.flushes += 1;
+                Ok(())
+            }
+        }
+
+        let mut writer = SyncFrameWriter::new(CountingWriter {
+            writes: Vec::new(),
+            flushes: 0,
+        });
+        writer.begin_frame();
+        writer.write_all(b"\x1b[2J").unwrap();
+        writer.flush().unwrap();
+        writer.write_all(b"FRAME_BODY").unwrap();
+        writer.flush().unwrap();
+        // Nothing must hit the underlying writer before finish_frame().
+        writer.with_inner(|inner| {
+            assert!(inner.writes.is_empty());
+            assert_eq!(inner.flushes, 0);
+        });
+
+        writer.finish_frame().unwrap();
+        writer.with_inner(|inner| {
+            assert_eq!(inner.writes.len(), 1);
+            assert_eq!(inner.flushes, 1);
+            assert_eq!(inner.writes[0], b"\x1b[?2026h\x1b[2JFRAME_BODY\x1b[?2026l");
+        });
+    }
+
+    #[test]
+    fn sync_frame_writer_closes_csi_2026_on_error_and_restores_unbuffered_mode() {
+        let mut writer = SyncFrameWriter::new(Vec::<u8>::new());
+        writer.begin_frame();
+        writer.write_all(b"\x1b[2J").unwrap();
+        // Simulate caller catching a draw error and still calling finish_frame().
+        writer.finish_frame().unwrap();
+        writer.write_all(b"POST").unwrap();
+        writer.with_inner(|out| {
+            assert!(out.starts_with(b"\x1b[?2026h\x1b[2J\x1b[?2026l"));
+            assert!(out.ends_with(b"POST"));
+        });
     }
 }

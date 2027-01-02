@@ -721,6 +721,11 @@ fn terminal_view_cjk_emoji_colors_clipping_resync_scrollback_and_exited_banner()
         "expected stitched remote history row, got {top_row:?}"
     );
     assert_eq!(buf.cell((0, 0)).unwrap().fg, Color::Indexed(3));
+    let copied_remote = mirror.visible_plain_text();
+    assert!(
+        copied_remote.starts_with("REMOTE-0\nREMOTE-1"),
+        "visible_plain_text must include stitched remote history rows, got {copied_remote:?}"
+    );
 
     // Remote scrollback rows rendered via render_into_frame inherit theme default_fg/default_bg
     // for WireColor::Default (preventing host-terminal black stripes during scrollback).
@@ -938,8 +943,8 @@ fn agents_tab_mouse_matrix_spawn_modal_and_inline_readonly_guards() {
     );
     let attach_actions = app.reduce(AppEvent::Termd(native_attached_event(
         "term_demo",
-        expected_dims.0,
-        expected_dims.1,
+        expected_dims.0.saturating_sub(10).max(40),
+        expected_dims.1.saturating_sub(4).max(12),
     )));
     assert!(
         attach_actions.iter().any(|a| matches!(
@@ -947,12 +952,24 @@ fn agents_tab_mouse_matrix_spawn_modal_and_inline_readonly_guards() {
             AppAction::TermdResize { term_id, cols, rows }
                 if term_id == "term_demo" && (*cols, *rows) == expected_dims
         )),
-        "Attach ACK must emit TermdResize with latest viewport dims: {attach_actions:?}"
+        "Attach ACK with differing server dims must emit TermdResize with latest viewport dims: {attach_actions:?}"
+    );
+    assert!(
+        app.term_mirrors
+            .get("term_demo")
+            .is_some_and(|m| m.awaiting_initial_snapshot),
+        "mirror must await initial snapshot until DataOut arrives"
     );
     let data_actions = app.reduce(AppEvent::Termd(TermdClientEvent::DataOut {
         term_id: "term_demo".to_string(),
         bytes: b"\x1b[2J\x1b[HHELLO_AGENTS_TERMINAL\r\nlive prompt> ".to_vec(),
     }));
+    assert!(
+        app.term_mirrors
+            .get("term_demo")
+            .is_some_and(|m| !m.awaiting_initial_snapshot),
+        "initial DataOut must clear awaiting_initial_snapshot"
+    );
     assert!(
         data_actions.iter().any(|a| matches!(
             a,
@@ -2319,5 +2336,687 @@ fn live_u_retires_selected_native_or_external_seat_and_clean_exit_renders_exited
         ext_state.next.starts_with("human"),
         "retiring seat owning Next must reset Next to human, got: {}",
         ext_state.next
+    );
+}
+
+// ---------------------------------------------------------------------------
+// 11. Multi-client viewport bottom-anchoring + Size Leader handoff on TERMINAL
+// ---------------------------------------------------------------------------
+
+#[test]
+fn shorter_non_leader_viewport_anchors_to_bottom_and_scrolls_up_seamlessly() {
+    use orbit_tui::terminal_view::TerminalMirror;
+
+    let mut mirror = TerminalMirror::new("term_tall", 80, 24);
+    // Emit 34 lines (10 lines into scrollback + 24 live rows: L00..L33).
+    let mut payload = String::new();
+    for i in 0..34 {
+        if i > 0 {
+            payload.push_str("\r\n");
+        }
+        payload.push_str(&format!("LINE_{i:02}"));
+    }
+    mirror.apply_data_out(payload.as_bytes());
+    assert_eq!(mirror.vt.scrollback_len(), 10);
+
+    // Render 24-row PTY into a shorter 10-row local viewport at live bottom (`scroll_offset = 0`).
+    let area = Rect::new(0, 0, 80, 10);
+    let mut buf = Buffer::empty(area);
+    let cursor = mirror.render_cells_to_buffer(&mut buf, area, TerminalInputMode::Passthrough);
+    let rendered: Vec<String> = (0..10)
+        .map(|y| {
+            (0..80)
+                .map(|x| cell_text(&buf, x, y))
+                .collect::<String>()
+                .trim_end()
+                .to_string()
+        })
+        .collect();
+    assert_eq!(
+        rendered[0], "LINE_24",
+        "top visible row should be live row 14 (LINE_24)"
+    );
+    assert_eq!(
+        rendered[9], "LINE_33",
+        "bottom input row (LINE_33) must stay visible"
+    );
+    assert_eq!(
+        cursor.map(|(_, y)| y),
+        Some(9),
+        "cursor on PTY row 23 must remap to viewport row 9"
+    );
+    assert!(
+        mirror.visible_plain_text().contains("LINE_33")
+            && !mirror.visible_plain_text().contains("LINE_10"),
+        "visible_plain_text must reflect anchored viewport slice"
+    );
+
+    // Growing viewport 10 -> 11 rows after scrolling up 2 (`LINE_22` at row 0) must keep
+    // `LINE_22` pinned at row 0 instead of jumping to `LINE_21`, and subsequent scroll steps
+    // must rebase cleanly.
+    mirror.scroll_up(2);
+    let mut buf_s2 = Buffer::empty(area);
+    mirror.render_cells_to_buffer(&mut buf_s2, area, TerminalInputMode::CopyScrollback);
+    let top_before_grow: String = (0..80).map(|x| cell_text(&buf_s2, x, 0)).collect();
+    assert_eq!(top_before_grow.trim_end(), "LINE_22");
+
+    let area_11 = Rect::new(0, 0, 80, 11);
+    let mut buf_grow = Buffer::empty(area_11);
+    mirror.render_cells_to_buffer(&mut buf_grow, area_11, TerminalInputMode::CopyScrollback);
+    let top_after_grow: String = (0..80).map(|x| cell_text(&buf_grow, x, 0)).collect();
+    assert_eq!(
+        top_after_grow.trim_end(),
+        "LINE_22",
+        "growing pane from 10 to 11 rows must preserve absolute top row LINE_22"
+    );
+    // One more scroll_up steps cleanly from LINE_22 -> LINE_21; scrolling down 2 reaches bottom.
+    mirror.scroll_up(1);
+    let mut buf_up1 = Buffer::empty(area_11);
+    mirror.render_cells_to_buffer(&mut buf_up1, area_11, TerminalInputMode::CopyScrollback);
+    let top_up1: String = (0..80).map(|x| cell_text(&buf_up1, x, 0)).collect();
+    assert_eq!(top_up1.trim_end(), "LINE_21");
+    mirror.scroll_down(2);
+    assert_eq!(mirror.scroll_offset, 0);
+    // Restore 10-row viewport for the remaining continuity assertions.
+    let mut buf_10_again = Buffer::empty(area);
+    mirror.render_cells_to_buffer(&mut buf_10_again, area, TerminalInputMode::Passthrough);
+
+    // Scrolling up 14 lines reaches top of live screen (LINE_10), then 1 more enters scrollback (LINE_09).
+    mirror.scroll_up(14);
+    let mut buf_top = Buffer::empty(area);
+    mirror.render_cells_to_buffer(&mut buf_top, area, TerminalInputMode::CopyScrollback);
+    let row0_live: String = (0..80).map(|x| cell_text(&buf_top, x, 0)).collect();
+    assert!(
+        row0_live.trim_end() == "LINE_10",
+        "expected LINE_10, got {row0_live:?}"
+    );
+
+    mirror.scroll_up(1);
+    let mut buf_hist = Buffer::empty(area);
+    mirror.render_cells_to_buffer(&mut buf_hist, area, TerminalInputMode::CopyScrollback);
+    let row0_hist: String = (0..80).map(|x| cell_text(&buf_hist, x, 0)).collect();
+    assert!(
+        row0_hist.trim_end() == "LINE_09",
+        "scrolling past top of live screen must seamlessly enter scrollback: got {row0_hist:?}"
+    );
+
+    // Hidden hardware cursor at (0,0) must NOT drag bottom-anchored content back to row 0.
+    mirror.jump_to_bottom();
+    mirror.apply_data_out(b"\x1b[?25l\x1b[1;1H");
+    let mut buf_hidden = Buffer::empty(area);
+    let hidden_cursor =
+        mirror.render_cells_to_buffer(&mut buf_hidden, area, TerminalInputMode::Passthrough);
+    assert!(hidden_cursor.is_none());
+    let bottom_row: String = (0..80).map(|x| cell_text(&buf_hidden, x, 9)).collect();
+    assert_eq!(
+        bottom_row.trim_end(),
+        "LINE_33",
+        "hidden cursor at (0,0) must keep bottom input box visible"
+    );
+
+    // Sparse/fresh screen (only 3 lines written in 24-row PTY) stays anchored at row 0 (not blank).
+    let mut sparse = TerminalMirror::new("term_sparse", 80, 24);
+    sparse.apply_data_out(b"FRESH_TOP\r\nPROMPT_ROW_1");
+    let mut buf_sparse = Buffer::empty(area);
+    let sparse_cursor =
+        sparse.render_cells_to_buffer(&mut buf_sparse, area, TerminalInputMode::Passthrough);
+    let sparse_r0: String = (0..80).map(|x| cell_text(&buf_sparse, x, 0)).collect();
+    assert_eq!(sparse_r0.trim_end(), "FRESH_TOP");
+    assert_eq!(sparse_cursor.map(|(_, y)| y), Some(1));
+
+    // PTY resize (SizeControl 80x24 -> 80x25 -> 80x23) pulls/pushes VT history; scrolled-up
+    // viewport MUST keep the exact absolute top line (`LINE_22`) pinned across both resizes.
+    use orbit_protocol::{SizeControlAction, SizeControlPayload};
+    let mut pty_resize = TerminalMirror::new("term_pty_resize", 80, 24);
+    pty_resize.apply_data_out(payload.as_bytes());
+    pty_resize.sync_viewport_rows(10);
+    pty_resize.scroll_up(2);
+    let read_top = |m: &TerminalMirror| -> String {
+        let mut b = Buffer::empty(area);
+        m.render_cells_to_buffer(&mut b, area, TerminalInputMode::CopyScrollback);
+        (0..80)
+            .map(|x| cell_text(&b, x, 0))
+            .collect::<String>()
+            .trim_end()
+            .to_string()
+    };
+    assert_eq!(read_top(&pty_resize), "LINE_22");
+
+    pty_resize.apply_size_control(SizeControlPayload {
+        action: SizeControlAction::Status,
+        leader_client_id: Some("orbit-tui#1".to_string()),
+        cols: 80,
+        rows: 25,
+    });
+    assert_eq!(
+        read_top(&pty_resize),
+        "LINE_22",
+        "PTY grow 80x24 -> 80x25 pulling a scrollback row must keep LINE_22 pinned at row 0"
+    );
+
+    pty_resize.apply_size_control(SizeControlPayload {
+        action: SizeControlAction::Status,
+        leader_client_id: Some("orbit-tui#1".to_string()),
+        cols: 80,
+        rows: 23,
+    });
+    assert_eq!(
+        read_top(&pty_resize),
+        "LINE_22",
+        "PTY shrink 80x25 -> 80x23 pushing a row into scrollback must keep LINE_22 pinned at row 0"
+    );
+
+    // Split chunks moving cursor to (0,0) (`ESC[H`) then writing `X` while scrolled up must
+    // NOT recompute the live anchor from transient cursor position or clear `scroll_offset`.
+    let mut split_chunks = TerminalMirror::new("term_split_chunks", 80, 24);
+    split_chunks.apply_data_out(payload.as_bytes());
+    split_chunks.sync_viewport_rows(10);
+    split_chunks.scroll_up(2);
+    assert_eq!(read_top(&split_chunks), "LINE_22");
+    assert_eq!(split_chunks.scroll_offset, 2);
+
+    split_chunks.apply_data_out(b"\x1b[H");
+    split_chunks.apply_data_out(b"X");
+    assert_eq!(
+        split_chunks.scroll_offset, 2,
+        "split ESC[H] + X chunks must not clear scroll_offset"
+    );
+    assert_eq!(
+        read_top(&split_chunks),
+        "LINE_22",
+        "split ESC[H] + X chunks must keep scrolled top pinned at LINE_22"
+    );
+
+    // Sparse screen (12 lines LINE_00..11 in 80x24 PTY) must preserve sparse bottom boundary
+    // across unchanged SizeControl Status and host viewport growth (no blank-bottom offset inflation).
+    let mut sparse_payload = String::new();
+    for i in 0..12 {
+        if i > 0 {
+            sparse_payload.push_str("\r\n");
+        }
+        sparse_payload.push_str(&format!("LINE_{i:02}"));
+    }
+    let mut sparse_scroll = TerminalMirror::new("term_sparse_scroll", 80, 24);
+    sparse_scroll.apply_data_out(sparse_payload.as_bytes());
+    sparse_scroll.sync_viewport_rows(10);
+    sparse_scroll.scroll_up(2);
+    assert_eq!(sparse_scroll.scroll_offset, 2);
+    assert_eq!(read_top(&sparse_scroll), "LINE_00");
+
+    // Unchanged same-size SizeControl Status must NOT inflate scroll_offset from 2 -> 14.
+    sparse_scroll.apply_size_control(SizeControlPayload {
+        action: SizeControlAction::Status,
+        leader_client_id: Some("orbit-tui#1".to_string()),
+        cols: 80,
+        rows: 24,
+    });
+    assert_eq!(
+        sparse_scroll.scroll_offset, 2,
+        "unchanged SizeControl Status must not inflate sparse scroll_offset"
+    );
+    sparse_scroll.scroll_down(3);
+    assert_eq!(sparse_scroll.scroll_offset, 0);
+    assert_eq!(
+        read_top(&sparse_scroll),
+        "LINE_02",
+        "scroll_down(3) from top of sparse 12-line screen must land on live LINE_02"
+    );
+
+    // Growing sparse viewport 10 -> 11 while scrolled up 2 rebases offset 2 -> 1 so scroll_down(1) reaches 0.
+    sparse_scroll.scroll_up(2);
+    assert_eq!(sparse_scroll.scroll_offset, 2);
+    sparse_scroll.sync_viewport_rows(11);
+    assert_eq!(sparse_scroll.scroll_offset, 1);
+    sparse_scroll.scroll_down(1);
+    assert_eq!(
+        sparse_scroll.scroll_offset, 0,
+        "growing sparse viewport 10 -> 11 then scroll_down(1) must return to live bottom (0)"
+    );
+
+    // Trailing CRLF sparse screen (LINE_00..11 each ending with CRLF, leaving visible cursor on
+    // empty row 12): growing viewport 10 -> 11 while scrolled up 2 must keep LINE_01 pinned with
+    // offset 1 (not clear offset to 0 / jump to LINE_02).
+    let mut crlf_payload = String::new();
+    for i in 0..12 {
+        crlf_payload.push_str(&format!("LINE_{i:02}\r\n"));
+    }
+    let mut crlf_mirror = TerminalMirror::new("term_sparse_crlf", 80, 24);
+    crlf_mirror.apply_data_out(crlf_payload.as_bytes());
+    crlf_mirror.sync_viewport_rows(10);
+    assert_eq!(read_top(&crlf_mirror), "LINE_03");
+    crlf_mirror.scroll_up(2);
+    assert_eq!(crlf_mirror.scroll_offset, 2);
+    assert_eq!(read_top(&crlf_mirror), "LINE_01");
+
+    crlf_mirror.sync_viewport_rows(11);
+    assert_eq!(
+        crlf_mirror.scroll_offset, 1,
+        "growing CRLF sparse viewport 10 -> 11 must preserve trailing blank cursor row (offset 2 -> 1)"
+    );
+    let mut buf_crlf_11 = Buffer::empty(area_11);
+    crlf_mirror.render_cells_to_buffer(
+        &mut buf_crlf_11,
+        area_11,
+        TerminalInputMode::CopyScrollback,
+    );
+    let crlf_top_11: String = (0..80).map(|x| cell_text(&buf_crlf_11, x, 0)).collect();
+    assert_eq!(
+        crlf_top_11.trim_end(),
+        "LINE_01",
+        "growing CRLF sparse viewport 10 -> 11 must keep LINE_01 pinned at row 0"
+    );
+}
+
+#[test]
+fn non_leader_entering_passthrough_claims_size_leader_and_shows_pty_size_pill() {
+    use orbit_protocol::{SizeControlAction, SizeControlPayload};
+
+    let (_repo, mut app) = fixture_with_native_seat("non-leader-claim", false, false);
+    app.terminal_size = (100, 24);
+    select_native_agents(&mut app);
+
+    // Attach as a NON-leader viewer to a taller/wider 160x48 PTY owned by another terminal.
+    let mut attached = native_attached_event("term_demo", 160, 48);
+    if let TermdClientEvent::Attached {
+        ref mut size_control,
+        ..
+    } = attached
+    {
+        size_control.action = SizeControlAction::Status;
+        size_control.leader_client_id = Some("orbit-tui#1".to_string());
+    }
+    app.reduce(AppEvent::Termd(attached));
+
+    // Fill the 48-row PTY so row 47 holds the bottom input prompt.
+    let mut out = String::new();
+    for i in 0..48 {
+        if i > 0 {
+            out.push_str("\r\n");
+        }
+        out.push_str(&format!("ROW_{i:02}"));
+    }
+    app.reduce(AppEvent::Termd(TermdClientEvent::DataOut {
+        term_id: "term_demo".to_string(),
+        bytes: out.into_bytes(),
+    }));
+
+    // In NAV mode, header displays mismatched `PTY 160×48` pill AND bottom ROW_47 is visible.
+    let nav_screen = render_text(&app, 100, 24);
+    assert!(
+        nav_screen.contains("PTY 160×48"),
+        "mismatched non-leader PTY size pill missing:\n{nav_screen}"
+    );
+    assert!(
+        nav_screen.contains("ROW_47"),
+        "bottom input row ROW_47 must be visible in shorter viewer:\n{nav_screen}"
+    );
+
+    // Pressing Enter to enter TERMINAL mode emits TermdFocus + TermdClaimSizeLeader.
+    let expected_dims = app.native_terminal_viewport_dims().expect("viewport dims");
+    let enter_actions = press(&mut app, KeyCode::Enter);
+    assert_eq!(app.term_input.mode, TerminalInputMode::Passthrough);
+    assert!(
+        enter_actions.contains(&AppAction::TermdFocus {
+            term_id: "term_demo".to_string(),
+            focused: true,
+        }),
+        "missing TermdFocus: {enter_actions:?}"
+    );
+    assert!(
+        enter_actions.contains(&AppAction::TermdClaimSizeLeader {
+            term_id: "term_demo".to_string(),
+            cols: expected_dims.0,
+            rows: expected_dims.1,
+        }),
+        "non-leader entering TERMINAL must claim size leader: {enter_actions:?}"
+    );
+
+    // Server confirms claim + resized PTY matching our local viewport.
+    app.reduce(AppEvent::Termd(TermdClientEvent::SizeLeaderClaimed {
+        term_id: "term_demo".to_string(),
+        payload: SizeControlPayload {
+            action: SizeControlAction::Grant,
+            leader_client_id: Some("orbit-tui#2".to_string()),
+            cols: expected_dims.0,
+            rows: expected_dims.1,
+        },
+    }));
+    let fitted_screen = render_text(&app, 100, 24);
+    assert!(
+        !fitted_screen.contains("PTY 160×48"),
+        "mismatched PTY pill should disappear once fitted:\n{fitted_screen}"
+    );
+
+    // Exiting and re-entering TERMINAL while STILL confirmed leader at exact dims emits NO claim.
+    app.term_input.exit_to_navigation();
+    let reenter_actions = press(&mut app, KeyCode::Enter);
+    assert_eq!(
+        reenter_actions,
+        vec![AppAction::TermdFocus {
+            term_id: "term_demo".to_string(),
+            focused: true,
+        }],
+        "already-leader at matching size should not re-claim: {reenter_actions:?}"
+    );
+
+    // If another client steals leadership, our mirror clears is_self_size_leader so entering
+    // TERMINAL via `Ctrl+]` in NAV mode also reclaims size leader AND jumps scroll to bottom.
+    app.reduce(AppEvent::Termd(TermdClientEvent::SizeControl {
+        term_id: "term_demo".to_string(),
+        payload: SizeControlPayload {
+            action: SizeControlAction::Grant,
+            leader_client_id: Some("orbit-tui#3".to_string()),
+            cols: 160,
+            rows: 48,
+        },
+    }));
+    app.term_input.exit_to_navigation();
+    if let Some(m) = app.term_mirrors.get_mut("term_demo") {
+        m.scroll_up(5);
+        assert!(m.scroll_offset > 0);
+    }
+    let ctrl_bracket = KeyEvent::new(KeyCode::Char(']'), KeyModifiers::CONTROL);
+    let reclaim_actions = app.reduce(AppEvent::Key(ctrl_bracket));
+    assert_eq!(app.term_input.mode, TerminalInputMode::Passthrough);
+    assert_eq!(
+        app.term_mirrors.get("term_demo").unwrap().scroll_offset,
+        0,
+        "NAV Ctrl+] entering Passthrough must snap scrollback to live bottom"
+    );
+    assert!(
+        reclaim_actions
+            .iter()
+            .any(|a| matches!(a, AppAction::TermdClaimSizeLeader { .. })),
+        "NAV Ctrl+] entering TERMINAL after losing leadership must reclaim: {reclaim_actions:?}"
+    );
+}
+
+#[tokio::test]
+async fn termd_client_claim_size_leader_rpc_sends_resize_only_when_dimensions_differ() {
+    use orbit_protocol::{
+        ClientRole, Frame, FrameDecoder, FrameKind, HelloResult, METHOD_SESSION_CLAIM_SIZE_LEADER,
+        ProtocolCapabilities, RpcRequest, RpcResponse, SessionAttachResult, SizeControlAction,
+        SizeControlPayload, TERMD_PROTOCOL_VERSION, encode_ndjson_line,
+    };
+    use orbit_tui::termd_client::{TermdClientEvent, TermdClientHandle};
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+    let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+    let (ev_tx, mut ev_rx) = tokio::sync::mpsc::unbounded_channel();
+    let client = TermdClientHandle::spawn_on_stream(client_io, ClientRole::Interactive, ev_tx);
+
+    let server_task = tokio::spawn(async move {
+        let mut reader = BufReader::new(server_io);
+        let mut hello_line = String::new();
+        reader.read_line(&mut hello_line).await.unwrap();
+        let hello_req: RpcRequest = serde_json::from_str(&hello_line).unwrap();
+        let hello_res = HelloResult {
+            accepted: true,
+            server_name: "fake-termd".to_string(),
+            server_instance_id: "srv-claim-test".to_string(),
+            negotiated_version: TERMD_PROTOCOL_VERSION,
+            framed: true,
+            capabilities: ProtocolCapabilities::default(),
+            rejection_reason: None,
+        };
+        let hello_resp = RpcResponse::ok(hello_req.id, serde_json::to_value(hello_res).unwrap());
+        let wire = encode_ndjson_line(&hello_resp).unwrap();
+        let mut server_io = reader.into_inner();
+        server_io.write_all(&wire).await.unwrap();
+        server_io.flush().await.unwrap();
+
+        let mut decoder = FrameDecoder::new();
+        let mut buf = [0u8; 4096];
+        let mut next_frame =
+            async |s: &mut tokio::io::DuplexStream, d: &mut FrameDecoder| -> Frame {
+                loop {
+                    if let Some(f) = d.next_frame().unwrap() {
+                        return f;
+                    }
+                    let n = s.read(&mut buf).await.unwrap();
+                    assert!(n > 0, "unexpected EOF on server stream");
+                    d.try_push(&buf[..n]).unwrap();
+                }
+            };
+
+        // 1. Handle Attach RPC (return non-leader Status with 160x48).
+        let attach_frame = next_frame(&mut server_io, &mut decoder).await;
+        let attach_req: RpcRequest = attach_frame.decode_json().unwrap();
+        let attach_res = SessionAttachResult {
+            term_id: "term_claim".to_string(),
+            channel_id: 7,
+            generation: 1,
+            history_end_line: 0,
+            modes: WireTermModes::default(),
+            facts: SessionFacts::default(),
+            size_control: SizeControlPayload {
+                action: SizeControlAction::Status,
+                leader_client_id: Some("orbit-tui#1".to_string()),
+                cols: 160,
+                rows: 48,
+            },
+            required_credit_bytes: None,
+        };
+        let resp = RpcResponse::ok(attach_req.id, serde_json::to_value(attach_res).unwrap());
+        server_io
+            .write_all(&Frame::control_json(&resp).unwrap().encode().unwrap())
+            .await
+            .unwrap();
+
+        // 2. Expect first ClaimSizeLeader RPC (originally 100x24, superseded by Resize 110x30
+        //    before Grant arrives) -> reply Grant (still 160x48) -> expect ONLY Resize(110x30).
+        let claim1 = next_frame(&mut server_io, &mut decoder).await;
+        let claim1_req: RpcRequest = claim1.decode_json().unwrap();
+        assert_eq!(claim1_req.method, METHOD_SESSION_CLAIM_SIZE_LEADER);
+        assert_eq!(claim1_req.params.unwrap()["channel_id"], 7);
+        // Pause briefly so the client's queued `resize(110, 30)` supersedes the pending claim
+        // BEFORE we send the Grant response.
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        let ctrl1 = SizeControlPayload {
+            action: SizeControlAction::Grant,
+            leader_client_id: Some("orbit-tui#2".to_string()),
+            cols: 160,
+            rows: 48,
+        };
+        let resp1 = RpcResponse::ok(claim1_req.id, serde_json::to_value(ctrl1).unwrap());
+        server_io
+            .write_all(&Frame::control_json(&resp1).unwrap().encode().unwrap())
+            .await
+            .unwrap();
+
+        let resize_frame = next_frame(&mut server_io, &mut decoder).await;
+        assert_eq!(resize_frame.kind, FrameKind::Resize);
+        assert_eq!(resize_frame.channel_id, 7);
+        let rpayload = resize_frame.decode_resize().unwrap();
+        assert_eq!(
+            (rpayload.cols, rpayload.rows),
+            (110, 30),
+            "superseded pending claim must send latest 110x30 resize, never stale 100x24"
+        );
+
+        // 3. Second ClaimSizeLeader RPC when server is ALREADY 110x30 -> must NOT emit Resize.
+        let claim2 = next_frame(&mut server_io, &mut decoder).await;
+        let claim2_req: RpcRequest = claim2.decode_json().unwrap();
+        assert_eq!(claim2_req.method, METHOD_SESSION_CLAIM_SIZE_LEADER);
+        let ctrl2 = SizeControlPayload {
+            action: SizeControlAction::Grant,
+            leader_client_id: Some("orbit-tui#2".to_string()),
+            cols: 110,
+            rows: 30,
+        };
+        let resp2 = RpcResponse::ok(claim2_req.id, serde_json::to_value(ctrl2).unwrap());
+        server_io
+            .write_all(&Frame::control_json(&resp2).unwrap().encode().unwrap())
+            .await
+            .unwrap();
+
+        let unexpected = tokio::time::timeout(
+            std::time::Duration::from_millis(80),
+            server_io.read(&mut buf),
+        )
+        .await;
+        assert!(
+            unexpected.is_err(),
+            "client must not send redundant Resize when PTY already matches target size"
+        );
+    });
+
+    client.attach("term_claim".to_string(), true);
+    loop {
+        match tokio::time::timeout(std::time::Duration::from_secs(2), ev_rx.recv())
+            .await
+            .expect("attach event timeout")
+            .expect("event channel open")
+        {
+            TermdClientEvent::Attached { term_id, .. } if term_id == "term_claim" => break,
+            _ => continue,
+        }
+    }
+
+    // Send claim(100, 24) immediately followed by resize(110, 30) before Grant arrives.
+    client.claim_size_leader("term_claim".to_string(), 100, 24);
+    client.resize("term_claim".to_string(), 110, 30);
+    match tokio::time::timeout(std::time::Duration::from_secs(2), ev_rx.recv())
+        .await
+        .expect("claim1 event timeout")
+        .expect("event channel open")
+    {
+        TermdClientEvent::SizeLeaderClaimed { term_id, payload } => {
+            assert_eq!(term_id, "term_claim");
+            assert_eq!(payload.leader_client_id.as_deref(), Some("orbit-tui#2"));
+        }
+        other => panic!("expected SizeLeaderClaimed, got {other:?}"),
+    }
+
+    client.claim_size_leader("term_claim".to_string(), 110, 30);
+    match tokio::time::timeout(std::time::Duration::from_secs(2), ev_rx.recv())
+        .await
+        .expect("claim2 event timeout")
+        .expect("event channel open")
+    {
+        TermdClientEvent::SizeLeaderClaimed { term_id, payload } => {
+            assert_eq!(term_id, "term_claim");
+            assert_eq!((payload.cols, payload.rows), (110, 30));
+        }
+        other => panic!("expected SizeLeaderClaimed #2, got {other:?}"),
+    }
+
+    server_task.await.unwrap();
+    client.shutdown();
+}
+
+#[test]
+fn attach_skips_spurious_same_size_or_non_leader_resize_and_tracks_initial_snapshot_flag() {
+    let (_repo, mut app) = fixture_with_native_seat("reopen-no-spurious-resize", false, false);
+    let _ = select_native_agents(&mut app);
+    let viewport = app.native_terminal_viewport_dims().expect("viewport dims");
+    assert!(
+        app.term_mirrors
+            .get("term_demo")
+            .is_some_and(|m| m.awaiting_initial_snapshot),
+        "TermdAttach must mark mirror awaiting_initial_snapshot"
+    );
+
+    // 1. Reopen as Size Leader with IDENTICAL PTY dimensions -> must NOT emit spurious TermdResize
+    //    (which would trigger a redundant SIGWINCH redraw flash in orbit-termd).
+    let same_size_actions = app.reduce(AppEvent::Termd(native_attached_event(
+        "term_demo",
+        viewport.0,
+        viewport.1,
+    )));
+    assert!(
+        !same_size_actions
+            .iter()
+            .any(|a| matches!(a, AppAction::TermdResize { .. })),
+        "same-size Grant must not emit spurious TermdResize: {same_size_actions:?}"
+    );
+    assert_eq!(
+        app.term_mirrors.get("term_demo").unwrap().last_sent_resize,
+        Some(viewport)
+    );
+    assert!(
+        app.term_mirrors
+            .get("term_demo")
+            .unwrap()
+            .awaiting_initial_snapshot
+    );
+
+    // Initial DataOut clears awaiting_initial_snapshot.
+    app.reduce(AppEvent::Termd(TermdClientEvent::DataOut {
+        term_id: "term_demo".to_string(),
+        bytes: b"\x1b[2J\x1b[HREADY".to_vec(),
+    }));
+    assert!(
+        !app.term_mirrors
+            .get("term_demo")
+            .unwrap()
+            .awaiting_initial_snapshot
+    );
+
+    // 2. Reopen as NON-LEADER (SizeControlAction::Status) with differing PTY dimensions ->
+    //    must NOT emit doomed TermdResize.
+    let status_actions = app.reduce(AppEvent::Termd(TermdClientEvent::Attached {
+        term_id: "term_demo".to_string(),
+        channel_id: 2,
+        generation: 1,
+        history_end_line: 0,
+        modes: orbit_protocol::WireTermModes::default(),
+        facts: orbit_protocol::SessionFacts::default(),
+        size_control: SizeControlPayload {
+            action: SizeControlAction::Status,
+            leader_client_id: Some("other-terminal".to_string()),
+            cols: viewport.0.saturating_add(20),
+            rows: viewport.1.saturating_add(8),
+        },
+    }));
+    assert!(
+        !status_actions
+            .iter()
+            .any(|a| matches!(a, AppAction::TermdResize { .. })),
+        "non-leader Status attach must not emit doomed TermdResize: {status_actions:?}"
+    );
+    assert!(
+        app.term_mirrors
+            .get("term_demo")
+            .unwrap()
+            .awaiting_initial_snapshot
+    );
+
+    // Disconnected clears awaiting_initial_snapshot cleanly.
+    app.reduce(AppEvent::Termd(TermdClientEvent::Disconnected {
+        reason: "closed".to_string(),
+    }));
+    assert!(
+        !app.term_mirrors
+            .get("term_demo")
+            .unwrap()
+            .awaiting_initial_snapshot
+    );
+
+    // 3. Exited session Attach ACK does not stay stuck awaiting_initial_snapshot.
+    app.reduce(AppEvent::Termd(TermdClientEvent::Attached {
+        term_id: "term_demo".to_string(),
+        channel_id: 3,
+        generation: 1,
+        history_end_line: 0,
+        modes: orbit_protocol::WireTermModes::default(),
+        facts: orbit_protocol::SessionFacts {
+            liveness: orbit_protocol::TermLiveness::Exited,
+            exit_code: Some(0),
+            ..Default::default()
+        },
+        size_control: SizeControlPayload {
+            action: SizeControlAction::Grant,
+            leader_client_id: Some("orbit-tui".to_string()),
+            cols: viewport.0,
+            rows: viewport.1,
+        },
+    }));
+    assert!(
+        !app.term_mirrors
+            .get("term_demo")
+            .unwrap()
+            .awaiting_initial_snapshot,
+        "exited session attach must not wait for initial snapshot"
     );
 }

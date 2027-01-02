@@ -14,13 +14,14 @@ use orbit_protocol::{
     DEFAULT_ATTACH_CREDIT_BYTES, EVENT_CREDIT_NEEDED, EVENT_FACTS_CHANGED, EVENT_SESSION_CREATED,
     EVENT_SESSION_EXITED, EndpointEnv, EndpointPlatform, Frame, FrameDecoder, FrameKind,
     HelloParams, HelloResult, INITIAL_REPAINT_BURST_CAP_BYTES, METHOD_HELLO, METHOD_PING,
-    METHOD_SESSION_ATTACH, METHOD_SESSION_CREATE, METHOD_SESSION_DETACH,
-    METHOD_SESSION_READ_SCREEN, METHOD_SESSION_TERMINATE, MIN_TERMD_PROTOCOL_VERSION,
-    PHASE1_MAX_LINE_BYTES, ResizePayload, ResyncPayload, RpcNotification, RpcRequest, RpcResponse,
-    SessionAttachParams, SessionAttachResult, SessionCreateParams, SessionCreateResult,
-    SessionFacts, SessionReadScreenParams, SessionReadScreenResult, SizeControlPayload,
-    SnapshotMode, TERMD_PROTOCOL_VERSION, TermdEndpoint, WireTermModes, decode_ndjson_line,
-    encode_ndjson_line, resolve_termd_endpoint, verify_server_hello,
+    METHOD_SESSION_ATTACH, METHOD_SESSION_CLAIM_SIZE_LEADER, METHOD_SESSION_CREATE,
+    METHOD_SESSION_DETACH, METHOD_SESSION_READ_SCREEN, METHOD_SESSION_TERMINATE,
+    MIN_TERMD_PROTOCOL_VERSION, PHASE1_MAX_LINE_BYTES, ResizePayload, ResyncPayload,
+    RpcNotification, RpcRequest, RpcResponse, SessionAttachParams, SessionAttachResult,
+    SessionCreateParams, SessionCreateResult, SessionFacts, SessionReadScreenParams,
+    SessionReadScreenResult, SizeControlPayload, SnapshotMode, TERMD_PROTOCOL_VERSION,
+    TermdEndpoint, WireTermModes, decode_ndjson_line, encode_ndjson_line, resolve_termd_endpoint,
+    verify_server_hello,
 };
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
@@ -117,6 +118,13 @@ pub enum TermdClientCommand {
         cols: u16,
         rows: u16,
     },
+    /// Claim Size Leader for `term_id` and resize the PTY to `(cols, rows)` once granted
+    /// (only emits `RESIZE` if the server's current PTY size differs).
+    ClaimSizeLeader {
+        term_id: String,
+        cols: u16,
+        rows: u16,
+    },
     Focus {
         term_id: String,
         focused: bool,
@@ -168,6 +176,11 @@ pub enum TermdClientEvent {
         facts: SessionFacts,
     },
     SizeControl {
+        term_id: String,
+        payload: SizeControlPayload,
+    },
+    /// Emitted when our own `session.claim_size_leader` RPC succeeds.
+    SizeLeaderClaimed {
         term_id: String,
         payload: SizeControlPayload,
     },
@@ -269,6 +282,14 @@ impl TermdClientHandle {
 
     pub fn resize(&self, term_id: String, cols: u16, rows: u16) {
         self.send(TermdClientCommand::Resize {
+            term_id,
+            cols,
+            rows,
+        });
+    }
+
+    pub fn claim_size_leader(&self, term_id: String, cols: u16, rows: u16) {
+        self.send(TermdClientCommand::ClaimSizeLeader {
             term_id,
             cols,
             rows,
@@ -646,8 +667,18 @@ pub async fn terminate_session_oneshot(endpoint: &TermdEndpoint, term_id: &str) 
 }
 
 enum PendingRpc {
-    Attach { term_id: String, epoch: u64 },
-    ReadScreen { term_id: String },
+    Attach {
+        term_id: String,
+        epoch: u64,
+    },
+    ClaimSizeLeader {
+        term_id: String,
+        channel_id: u32,
+        resize: Option<(u16, u16)>,
+    },
+    ReadScreen {
+        term_id: String,
+    },
     Ignore,
 }
 
@@ -994,8 +1025,30 @@ fn handle_cmd(
             if role == ClientRole::Observer {
                 return;
             }
-            if let Some(&ch) = term_to_ch.get(&term_id)
-                && let Ok(frame) = Frame::resize(
+            if let Some(&ch) = term_to_ch.get(&term_id) {
+                // If a `session.claim_size_leader` RPC is already in flight for this channel,
+                // supersede its pending post-Grant resize target with the latest size intent
+                // instead of racing a pre-Grant resize against a stale post-Grant resize.
+                let mut superseded_pending_claim = false;
+                for pending in pending_rpcs.values_mut() {
+                    if let PendingRpc::ClaimSizeLeader {
+                        term_id: pending_tid,
+                        channel_id: pending_ch,
+                        resize,
+                    } = pending
+                        && *pending_tid == term_id
+                        && *pending_ch == ch
+                    {
+                        if resize.is_some() {
+                            *resize = Some((cols, rows));
+                        }
+                        superseded_pending_claim = true;
+                    }
+                }
+                if superseded_pending_claim {
+                    return;
+                }
+                if let Ok(frame) = Frame::resize(
                     ch,
                     ResizePayload {
                         cols,
@@ -1003,9 +1056,51 @@ fn handle_cmd(
                         pixel_w: cols.saturating_mul(8),
                         pixel_h: rows.saturating_mul(16),
                     },
-                )
-            {
-                let _ = out_tx.send(frame);
+                ) {
+                    let _ = out_tx.send(frame);
+                }
+            }
+        }
+        TermdClientCommand::ClaimSizeLeader {
+            term_id,
+            cols,
+            rows,
+        } => {
+            if role == ClientRole::Observer {
+                return;
+            }
+            if let Some(&ch) = term_to_ch.get(&term_id) {
+                // Supersede any earlier in-flight claim's resize target so stale dimensions
+                // can never overwrite a newer claim.
+                for pending in pending_rpcs.values_mut() {
+                    if let PendingRpc::ClaimSizeLeader {
+                        term_id: pending_tid,
+                        channel_id: pending_ch,
+                        resize,
+                    } = pending
+                        && *pending_tid == term_id
+                        && *pending_ch == ch
+                    {
+                        *resize = None;
+                    }
+                }
+                let id = next_rpc_id.fetch_add(1, Ordering::Relaxed);
+                let req = RpcRequest::new(
+                    id,
+                    METHOD_SESSION_CLAIM_SIZE_LEADER,
+                    Some(json!({ "channel_id": ch })),
+                );
+                if let Ok(frame) = Frame::control_json(&req) {
+                    pending_rpcs.insert(
+                        id,
+                        PendingRpc::ClaimSizeLeader {
+                            term_id,
+                            channel_id: ch,
+                            resize: Some((cols, rows)),
+                        },
+                    );
+                    let _ = out_tx.send(frame);
+                }
             }
         }
         TermdClientCommand::Focus { term_id, focused } => {
@@ -1120,6 +1215,38 @@ fn handle_incoming_frame(
                                 facts: attached.facts,
                                 size_control: attached.size_control,
                             });
+                        }
+                    }
+                    PendingRpc::ClaimSizeLeader {
+                        term_id,
+                        channel_id,
+                        resize,
+                    } => {
+                        if term_to_ch.get(&term_id) != Some(&channel_id) {
+                            return;
+                        }
+                        if let Some(val) = resp.result
+                            && let Ok(ctrl) = serde_json::from_value::<SizeControlPayload>(val)
+                        {
+                            let need_resize = resize
+                                .filter(|&(cols, rows)| ctrl.cols != cols || ctrl.rows != rows);
+                            let _ = event_tx.send(TermdClientEvent::SizeLeaderClaimed {
+                                term_id,
+                                payload: ctrl,
+                            });
+                            if let Some((cols, rows)) = need_resize
+                                && let Ok(frame) = Frame::resize(
+                                    channel_id,
+                                    ResizePayload {
+                                        cols,
+                                        rows,
+                                        pixel_w: cols.saturating_mul(8),
+                                        pixel_h: rows.saturating_mul(16),
+                                    },
+                                )
+                            {
+                                let _ = out_tx.send(frame);
+                            }
                         }
                     }
                     PendingRpc::ReadScreen { term_id } => {

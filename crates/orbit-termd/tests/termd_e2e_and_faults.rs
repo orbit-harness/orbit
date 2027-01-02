@@ -1821,3 +1821,297 @@ async fn credit_needed_rearms_for_growing_snapshot_and_retries_on_full_outbox() 
 
     let _ = handle.terminate().await;
 }
+
+#[tokio::test]
+async fn seat_skips_same_size_resize_and_applies_idle_leading_edge_resize_immediately() {
+    let _serial = SERIAL.lock().await;
+    let temp = TempArea::new("resize-leading");
+    let (events_tx, _) = tokio::sync::broadcast::channel(32);
+    // Use a large coalesce window (300 ms) so we can distinguish immediate leading-edge apply
+    // from trailing-edge debouncing cleanly.
+    let cfg = SeatRuntimeConfig {
+        resize_coalesce: Duration::from_millis(300),
+        pending_enter_settle: Duration::from_millis(100),
+        auto_write_timeout: Duration::from_secs(2),
+        ctrl_c_sigint_fallback: Duration::from_millis(100),
+        scrollback_limit: 200,
+    };
+    let (handle, created) = orbit_termd::seat::spawn_seat(
+        "term_resize_leading".to_string(),
+        1,
+        SessionCreateParams {
+            cwd: temp.path().display().to_string(),
+            argv: vec![
+                "/bin/sh".to_string(),
+                "-c".to_string(),
+                "sleep 30".to_string(),
+            ],
+            env: BTreeMap::new(),
+            cols: 120,
+            rows: 36,
+            labels: BTreeMap::new(),
+        },
+        cfg,
+        events_tx,
+    )
+    .expect("spawn seat");
+
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<Frame>(32);
+    let slot = orbit_protocol::ClientSlotKey::new(1, 1);
+    let attached = handle
+        .attach(
+            slot,
+            "leader".to_string(),
+            ClientRole::Interactive,
+            SessionAttachParams {
+                term_id: created.term_id.clone(),
+                snapshot: SnapshotMode::None,
+                initial_credit_bytes: 65_536,
+                size_leader_eligible: true,
+            },
+            tx,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        attached.result.size_control.action,
+        orbit_protocol::SizeControlAction::Grant
+    );
+
+    // 1. Same-size Resize (120x36) must be a no-op (no spurious SizeControl broadcast).
+    handle
+        .resize(
+            slot,
+            ResizePayload {
+                cols: 120,
+                rows: 36,
+                pixel_w: 960,
+                pixel_h: 576,
+            },
+        )
+        .await;
+    let spurious = tokio::time::timeout(Duration::from_millis(80), rx.recv()).await;
+    assert!(
+        spurious.is_err(),
+        "same-size Resize must not broadcast spurious SizeControl, got {spurious:?}"
+    );
+
+    // 2. First differing-size Resize while idle (100x28) must apply IMMEDIATELY (leading-edge,
+    //    well under the 300 ms coalesce window).
+    let t0 = Instant::now();
+    handle
+        .resize(
+            slot,
+            ResizePayload {
+                cols: 100,
+                rows: 28,
+                pixel_w: 800,
+                pixel_h: 448,
+            },
+        )
+        .await;
+    let sc1 = tokio::time::timeout(Duration::from_millis(150), rx.recv())
+        .await
+        .expect("leading-edge resize should apply well before 300 ms coalesce window")
+        .expect("size_control frame");
+    assert_eq!(sc1.kind, FrameKind::SizeControl);
+    let p1: orbit_protocol::SizeControlPayload = sc1.decode_json().unwrap();
+    assert_eq!((p1.cols, p1.rows), (100, 28));
+    assert!(
+        t0.elapsed() < Duration::from_millis(200),
+        "leading-edge resize took too long: {:?}",
+        t0.elapsed()
+    );
+
+    // 3. Mid-coalesce attach & cancellation invariance: while a pending resize (90x24) is queued
+    //    inside the 300 ms coalesce window, a newly attached second viewer MUST observe the
+    //    actual applied VT dimensions (100x28) — never unapplied pending dimensions — and
+    //    canceling back to 100x28 before the deadline leaves everyone consistent at 100x28.
+    handle
+        .resize(
+            slot,
+            ResizePayload {
+                cols: 90,
+                rows: 24,
+                pixel_w: 720,
+                pixel_h: 384,
+            },
+        )
+        .await;
+    let (tx2, mut rx2) = tokio::sync::mpsc::channel::<Frame>(32);
+    let slot2 = orbit_protocol::ClientSlotKey::new(2, 1);
+    let attached2 = handle
+        .attach(
+            slot2,
+            "viewer-2".to_string(),
+            ClientRole::Interactive,
+            SessionAttachParams {
+                term_id: created.term_id.clone(),
+                snapshot: SnapshotMode::None,
+                initial_credit_bytes: 65_536,
+                size_leader_eligible: true,
+            },
+            tx2,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        (
+            attached2.result.size_control.cols,
+            attached2.result.size_control.rows
+        ),
+        (100, 28),
+        "mid-coalesce attach must report actual applied VT dims (100x28), not pending 90x24"
+    );
+    // Cancel pending 90x24 by returning to 100x28 before the 300 ms deadline.
+    handle
+        .resize(
+            slot,
+            ResizePayload {
+                cols: 100,
+                rows: 28,
+                pixel_w: 800,
+                pixel_h: 448,
+            },
+        )
+        .await;
+    let unexpected_v2 = tokio::time::timeout(Duration::from_millis(380), rx2.recv()).await;
+    assert!(
+        unexpected_v2.is_err(),
+        "canceled pending resize must not emit stale SizeControl to viewer-2: {unexpected_v2:?}"
+    );
+    let summary = handle.summary().await.expect("summary");
+    assert_eq!((summary.cols, summary.rows), (100, 28));
+
+    // 4. Rapid follow-up resizes (leading-edge 96x26 -> trailing-edge 90x24) coalesce cleanly
+    //    and broadcast the final committed dimensions to both leader and viewer-2.
+    handle
+        .resize(
+            slot,
+            ResizePayload {
+                cols: 96,
+                rows: 26,
+                pixel_w: 768,
+                pixel_h: 416,
+            },
+        )
+        .await;
+    let sc_lead = tokio::time::timeout(Duration::from_millis(150), rx.recv())
+        .await
+        .expect("idle leading-edge resize #2 timeout")
+        .expect("size_control frame lead");
+    let p_lead: orbit_protocol::SizeControlPayload = sc_lead.decode_json().unwrap();
+    assert_eq!((p_lead.cols, p_lead.rows), (96, 26));
+    let sc_lead_v2 = tokio::time::timeout(Duration::from_millis(150), rx2.recv())
+        .await
+        .expect("viewer-2 leading-edge resize timeout")
+        .expect("viewer-2 size_control");
+    let p_lead_v2: orbit_protocol::SizeControlPayload = sc_lead_v2.decode_json().unwrap();
+    assert_eq!((p_lead_v2.cols, p_lead_v2.rows), (96, 26));
+
+    handle
+        .resize(
+            slot,
+            ResizePayload {
+                cols: 94,
+                rows: 25,
+                pixel_w: 752,
+                pixel_h: 400,
+            },
+        )
+        .await;
+    handle
+        .resize(
+            slot,
+            ResizePayload {
+                cols: 90,
+                rows: 24,
+                pixel_w: 720,
+                pixel_h: 384,
+            },
+        )
+        .await;
+    let sc2 = tokio::time::timeout(Duration::from_secs(1), rx.recv())
+        .await
+        .expect("coalesced trailing-edge resize timeout")
+        .expect("size_control frame #2");
+    assert_eq!(sc2.kind, FrameKind::SizeControl);
+    let p2: orbit_protocol::SizeControlPayload = sc2.decode_json().unwrap();
+    assert_eq!((p2.cols, p2.rows), (90, 24));
+    let sc2_v2 = tokio::time::timeout(Duration::from_secs(1), rx2.recv())
+        .await
+        .expect("viewer-2 trailing-edge resize timeout")
+        .expect("viewer-2 size_control #2");
+    let p2_v2: orbit_protocol::SizeControlPayload = sc2_v2.decode_json().unwrap();
+    assert_eq!((p2_v2.cols, p2_v2.rows), (90, 24));
+
+    // 5. Leadership handoff & detach invalidate stale pending resizes:
+    //    Leader A queues a debounced resize (84x20) inside the 300 ms coalesce window, then
+    //    viewer-2 claims Size Leader (receiving Grant at actual 90x24 and sending no resize).
+    //    After 380 ms, Leader A's stale 84x20 MUST NOT fire under Leader B.
+    handle
+        .resize(
+            slot,
+            ResizePayload {
+                cols: 84,
+                rows: 20,
+                pixel_w: 672,
+                pixel_h: 320,
+            },
+        )
+        .await;
+    let claimed = handle.claim_size_leader(slot2).await.expect("claim leader");
+    assert_eq!((claimed.cols, claimed.rows), (90, 24));
+    // Drain the ClaimSizeLeader broadcast from rx2.
+    let _ = tokio::time::timeout(Duration::from_millis(150), rx2.recv())
+        .await
+        .expect("claim broadcast on rx2");
+    let stale_after_claim = tokio::time::timeout(Duration::from_millis(380), rx2.recv()).await;
+    assert!(
+        stale_after_claim.is_err(),
+        "stale pending resize from previous leader must be canceled on ClaimSizeLeader: {stale_after_claim:?}"
+    );
+    let summary_after_claim = handle.summary().await.expect("summary after claim");
+    assert_eq!(
+        (summary_after_claim.cols, summary_after_claim.rows),
+        (90, 24)
+    );
+
+    // Likewise, if Leader B queues a debounced resize and then detaches before the deadline,
+    // the detached leader's pending resize MUST NOT fire after detach.
+    handle
+        .resize(
+            slot2,
+            ResizePayload {
+                cols: 92,
+                rows: 25,
+                pixel_w: 736,
+                pixel_h: 400,
+            },
+        )
+        .await;
+    let _ = tokio::time::timeout(Duration::from_millis(150), rx2.recv())
+        .await
+        .expect("leader B leading-edge resize");
+    handle
+        .resize(
+            slot2,
+            ResizePayload {
+                cols: 82,
+                rows: 19,
+                pixel_w: 656,
+                pixel_h: 304,
+            },
+        )
+        .await;
+    handle.detach(slot2).await;
+    tokio::time::sleep(Duration::from_millis(380)).await;
+    let summary_after_detach = handle.summary().await.expect("summary after detach");
+    assert_eq!(
+        (summary_after_detach.cols, summary_after_detach.rows),
+        (92, 25),
+        "detached leader's pending 82x19 resize must not commit after detach"
+    );
+
+    let _ = handle.terminate().await;
+}

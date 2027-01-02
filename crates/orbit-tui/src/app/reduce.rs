@@ -32,25 +32,30 @@ impl AppState {
                     );
                 }
                 self.dirty = true;
-                if !self.readonly
-                    && !self.inline
-                    && let Some(term_id) = self.selected_native_term_id()
-                    && self.is_native_term_ready(&term_id)
+                if let Some(term_id) = self.selected_native_term_id()
                     && let Some((w, h)) = self.native_terminal_viewport_dims()
-                    && self
-                        .term_mirrors
-                        .get(&term_id)
-                        .and_then(|m| m.last_sent_resize)
-                        != Some((w, h))
                 {
                     if let Some(m) = self.term_mirrors.get_mut(&term_id) {
-                        m.last_sent_resize = Some((w, h));
+                        m.sync_viewport_rows(h as usize);
                     }
-                    return vec![AppAction::TermdResize {
-                        term_id,
-                        cols: w,
-                        rows: h,
-                    }];
+                    if !self.readonly
+                        && !self.inline
+                        && self.is_native_term_ready(&term_id)
+                        && self
+                            .term_mirrors
+                            .get(&term_id)
+                            .and_then(|m| m.last_sent_resize)
+                            != Some((w, h))
+                    {
+                        if let Some(m) = self.term_mirrors.get_mut(&term_id) {
+                            m.last_sent_resize = Some((w, h));
+                        }
+                        return vec![AppAction::TermdResize {
+                            term_id,
+                            cols: w,
+                            rows: h,
+                        }];
+                    }
                 }
                 Vec::new()
             }
@@ -280,10 +285,7 @@ impl AppState {
                             if self.is_native_term_ready(&term_id) {
                                 self.term_input
                                     .enter_passthrough(self.inline, self.readonly);
-                                actions.push(AppAction::TermdFocus {
-                                    term_id,
-                                    focused: true,
-                                });
+                                actions.extend(self.on_enter_native_passthrough(term_id));
                             } else {
                                 self.pending_auto_passthrough = Some(term_id);
                             }
@@ -440,20 +442,20 @@ impl AppState {
                             return Vec::new();
                         }
                         crate::input_router::KeyRouteDecision::ModeChanged(mode) => {
-                            if mode == crate::input_router::TerminalInputMode::Passthrough
-                                && !self.is_native_term_ready(&term_id)
-                            {
-                                self.term_input.exit_to_navigation();
-                                self.set_toast(
-                                    ToastLevel::Warn,
-                                    "Waiting for native termd attach before typing",
-                                );
-                                return Vec::new();
+                            if mode == crate::input_router::TerminalInputMode::Passthrough {
+                                if !self.is_native_term_ready(&term_id) {
+                                    self.term_input.exit_to_navigation();
+                                    self.set_toast(
+                                        ToastLevel::Warn,
+                                        "Waiting for native termd attach before typing",
+                                    );
+                                    return Vec::new();
+                                }
+                                return self.on_enter_native_passthrough(term_id);
                             }
                             return vec![AppAction::TermdFocus {
                                 term_id,
-                                focused: mode
-                                    == crate::input_router::TerminalInputMode::Passthrough,
+                                focused: false,
                             }];
                         }
                         crate::input_router::KeyRouteDecision::ToggleSidebar => {

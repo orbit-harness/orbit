@@ -2962,7 +2962,31 @@ fn render_native_terminal_pane(
         ));
 
         let pfx = state.term_input.prefix.label.as_str();
-        let right_spans = if state.term_input.prefix_pending {
+        let mut right_spans = Vec::new();
+        let effective_vt_rows = if (state.inline || mirror.is_some_and(|m| m.exited.is_some()))
+            && areas.body.height >= 2
+        {
+            areas.body.height.saturating_sub(1)
+        } else {
+            areas.body.height
+        };
+        if areas.header_line1.width >= 56
+            && let Some(m) = mirror
+            && m.channel_id.is_some()
+        {
+            let (pc, pr) = m.pty_size();
+            let vc = areas.body.width;
+            let vr = effective_vt_rows;
+            if vc >= 20 && vr >= 6 && (pc != vc || pr != vr) {
+                let times = if state.ascii { "x" } else { "×" };
+                right_spans.push(Span::styled(
+                    format!(" PTY {pc}{times}{pr} "),
+                    Style::default().fg(theme.muted).bg(theme.surface_2),
+                ));
+                right_spans.push(Span::styled(" ", Style::default().bg(theme.surface_1)));
+            }
+        }
+        let mode_spans = if state.term_input.prefix_pending {
             vec![
                 Span::styled(
                     format!(" PREFIX {pfx} ... "),
@@ -3020,6 +3044,7 @@ fn render_native_terminal_pane(
                 }
             }
         };
+        right_spans.extend(mode_spans);
         render_main_header(frame, areas.header_line1, left_spans, right_spans, theme);
     }
 

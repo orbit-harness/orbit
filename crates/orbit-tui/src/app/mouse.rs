@@ -135,10 +135,17 @@ impl AppState {
                             self.search.open && self.search.pane == Some(SearchPane::Live);
                         let body = split_transcript_inner(inner, search_open).body;
                         if rect_contains(body, col, row) {
-                            let (modes, scroll_offset) = self
+                            let (modes, scroll_offset, top_row, pty_rows) = self
                                 .term_mirrors
                                 .get(&term_id)
-                                .map(|tm| (tm.modes, tm.scroll_offset))
+                                .map(|tm| {
+                                    (
+                                        tm.modes,
+                                        tm.scroll_offset,
+                                        tm.viewport_top_row(),
+                                        tm.pty_size().1,
+                                    )
+                                })
                                 .unwrap_or_default();
                             if self.term_input.mode
                                 == crate::input_router::TerminalInputMode::Passthrough
@@ -147,7 +154,9 @@ impl AppState {
                                 && let Some(bytes) = crate::input_router::encode_sgr_mouse(
                                     m,
                                     col.saturating_sub(body.x),
-                                    row.saturating_sub(body.y),
+                                    row.saturating_sub(body.y)
+                                        .saturating_add(top_row as u16)
+                                        .min(pty_rows.saturating_sub(1)),
                                     modes,
                                 )
                             {
@@ -516,10 +525,7 @@ impl AppState {
                                     .enter_passthrough(self.inline, self.readonly)
                                 {
                                     crate::input_router::KeyRouteDecision::ModeChanged(_) => {
-                                        return vec![AppAction::TermdFocus {
-                                            term_id,
-                                            focused: true,
-                                        }];
+                                        return self.on_enter_native_passthrough(term_id);
                                     }
                                     crate::input_router::KeyRouteDecision::BlockedNotice(msg) => {
                                         self.set_toast(ToastLevel::Warn, msg);
@@ -579,10 +585,10 @@ impl AppState {
         if !rect_contains(body, m.column, m.row) {
             return None;
         }
-        let modes = self
+        let (modes, top_row, pty_rows) = self
             .term_mirrors
             .get(&term_id)
-            .map(|tm| tm.modes)
+            .map(|tm| (tm.modes, tm.viewport_top_row(), tm.pty_size().1))
             .unwrap_or_default();
         if !modes.mouse_tracking() {
             return None;
@@ -590,7 +596,10 @@ impl AppState {
         let bytes = crate::input_router::encode_sgr_mouse(
             m,
             m.column.saturating_sub(body.x),
-            m.row.saturating_sub(body.y),
+            m.row
+                .saturating_sub(body.y)
+                .saturating_add(top_row as u16)
+                .min(pty_rows.saturating_sub(1)),
             modes,
         )?;
         Some(vec![AppAction::TermdDataIn { term_id, bytes }])

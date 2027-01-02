@@ -76,10 +76,7 @@ impl AppState {
                 if self.is_native_term_ready(&term_id) {
                     self.term_input
                         .enter_passthrough(self.inline, self.readonly);
-                    actions.push(AppAction::TermdFocus {
-                        term_id,
-                        focused: true,
-                    });
+                    actions.extend(self.on_enter_native_passthrough(term_id));
                 } else {
                     self.pending_auto_passthrough = Some(term_id);
                 }
@@ -158,25 +155,30 @@ impl AppState {
     /// Emit one deduped `AppAction::TermdResize` if an eligible (`!readonly && !inline`) ready
     /// native `termd` terminal is active and its viewport dimensions changed since `last_sent_resize`.
     pub fn emit_deduped_native_term_resize(&mut self) -> Vec<AppAction> {
-        if !self.readonly
-            && !self.inline
-            && let Some(term_id) = self.selected_native_term_id()
-            && self.is_native_term_ready(&term_id)
+        if let Some(term_id) = self.selected_native_term_id()
             && let Some((cols, rows)) = self.native_terminal_viewport_dims()
-            && self
-                .term_mirrors
-                .get(&term_id)
-                .and_then(|m| m.last_sent_resize)
-                != Some((cols, rows))
         {
             if let Some(m) = self.term_mirrors.get_mut(&term_id) {
-                m.last_sent_resize = Some((cols, rows));
+                m.sync_viewport_rows(rows as usize);
             }
-            return vec![AppAction::TermdResize {
-                term_id,
-                cols,
-                rows,
-            }];
+            if !self.readonly
+                && !self.inline
+                && self.is_native_term_ready(&term_id)
+                && self
+                    .term_mirrors
+                    .get(&term_id)
+                    .and_then(|m| m.last_sent_resize)
+                    != Some((cols, rows))
+            {
+                if let Some(m) = self.term_mirrors.get_mut(&term_id) {
+                    m.last_sent_resize = Some((cols, rows));
+                }
+                return vec![AppAction::TermdResize {
+                    term_id,
+                    cols,
+                    rows,
+                }];
+            }
         }
         Vec::new()
     }
@@ -712,6 +714,71 @@ impl AppState {
         Some((body.width.clamp(20, 500), body.height.clamp(6, 200)))
     }
 
+    /// Emit `TermdFocus { focused: true }` and—when this interactive non-inline TUI is not yet
+    /// the confirmed Size Leader or its local pane differs from the PTY size—claim Size Leader
+    /// and fit the PTY to the current viewport. Also snaps scrollback to live bottom.
+    pub(super) fn on_enter_native_passthrough(&mut self, term_id: String) -> Vec<AppAction> {
+        let mut actions = vec![AppAction::TermdFocus {
+            term_id: term_id.clone(),
+            focused: true,
+        }];
+        if let Some(m) = self.term_mirrors.get_mut(&term_id) {
+            m.jump_to_bottom();
+        }
+        if !self.readonly
+            && !self.inline
+            && let Some((cols, rows)) = self.native_terminal_viewport_dims()
+        {
+            let needs_claim = self
+                .term_mirrors
+                .get(&term_id)
+                .is_none_or(|m| !m.is_self_size_leader || m.pty_size() != (cols, rows));
+            if needs_claim {
+                if let Some(m) = self.term_mirrors.get_mut(&term_id) {
+                    m.last_sent_resize = Some((cols, rows));
+                }
+                actions.push(AppAction::TermdClaimSizeLeader {
+                    term_id,
+                    cols,
+                    rows,
+                });
+            }
+        }
+        actions
+    }
+
+    /// Explicitly claim Size Leader and fit the selected native `termd` PTY to this window.
+    pub(super) fn claim_native_size_leader_and_fit(&mut self) -> Vec<AppAction> {
+        if self.readonly || self.inline {
+            self.set_toast(
+                ToastLevel::Warn,
+                "Fitting PTY size is disabled in --readonly / --inline mode",
+            );
+            return Vec::new();
+        }
+        let Some(term_id) = self.selected_native_term_id() else {
+            self.set_toast(ToastLevel::Info, "Select a native agent terminal first");
+            return Vec::new();
+        };
+        if !self.is_native_term_ready(&term_id) {
+            self.set_toast(ToastLevel::Warn, "Waiting for native termd attach");
+            return Vec::new();
+        }
+        let Some((cols, rows)) = self.native_terminal_viewport_dims() else {
+            return Vec::new();
+        };
+        if let Some(m) = self.term_mirrors.get_mut(&term_id) {
+            m.last_sent_resize = Some((cols, rows));
+            m.jump_to_bottom();
+        }
+        self.set_toast(ToastLevel::Info, format!("Fitting PTY to {cols}x{rows}"));
+        vec![AppAction::TermdClaimSizeLeader {
+            term_id,
+            cols,
+            rows,
+        }]
+    }
+
     /// Whether `term_id` has an active acknowledged channel ready to accept `DATA_IN` / `RESIZE`.
     pub fn is_native_term_ready(&self, term_id: &str) -> bool {
         self.term_mirrors
@@ -751,6 +818,7 @@ impl AppState {
             if let Some(m) = self.term_mirrors.get_mut(&old) {
                 m.channel_id = None;
                 m.last_sent_resize = None;
+                m.awaiting_initial_snapshot = false;
             }
             actions.push(AppAction::TermdDetach { term_id: old });
         }
@@ -764,6 +832,7 @@ impl AppState {
                 .or_insert_with(|| crate::terminal_view::TerminalMirror::new(&new_id, cols, rows));
             mirror.channel_id = None;
             mirror.last_sent_resize = None;
+            mirror.awaiting_initial_snapshot = true;
             let eligible = !self.readonly && !self.inline;
             actions.push(AppAction::TermdAttach {
                 term_id: new_id.clone(),
@@ -908,6 +977,9 @@ impl AppState {
                 for m in self.term_mirrors.values_mut() {
                     m.channel_id = None;
                     m.last_sent_resize = None;
+                    m.self_client_id = None;
+                    m.is_self_size_leader = false;
+                    m.awaiting_initial_snapshot = false;
                 }
                 self.term_input.exit_to_navigation();
                 Vec::new()
@@ -942,15 +1014,19 @@ impl AppState {
                     && !self.inline
                     && self.attached_term_id.as_deref() == Some(term_id.as_str())
                     && let Some((cols, rows)) = self.native_terminal_viewport_dims()
+                    && let Some(m) = self.term_mirrors.get_mut(&term_id)
+                    && m.is_self_size_leader
                 {
-                    if let Some(m) = self.term_mirrors.get_mut(&term_id) {
-                        m.last_sent_resize = Some((cols, rows));
+                    m.last_sent_resize = Some((cols, rows));
+                    // Only send RESIZE when the server PTY actually differs from our viewport;
+                    // avoiding same-size RESIZE prevents a spurious SIGWINCH redraw flash on reopen.
+                    if m.pty_size() != (cols, rows) {
+                        actions.push(AppAction::TermdResize {
+                            term_id: term_id.clone(),
+                            cols,
+                            rows,
+                        });
                     }
-                    actions.push(AppAction::TermdResize {
-                        term_id: term_id.clone(),
-                        cols,
-                        rows,
-                    });
                 }
                 if self.pending_auto_passthrough.as_deref() == Some(term_id.as_str()) {
                     self.pending_auto_passthrough = None;
@@ -963,10 +1039,7 @@ impl AppState {
                             crate::input_router::KeyRouteDecision::ModeChanged(_)
                         )
                     {
-                        actions.push(AppAction::TermdFocus {
-                            term_id,
-                            focused: true,
-                        });
+                        actions.extend(self.on_enter_native_passthrough(term_id));
                     }
                 }
                 actions
@@ -1018,6 +1091,13 @@ impl AppState {
                 mirror.apply_size_control(payload);
                 Vec::new()
             }
+            TermdClientEvent::SizeLeaderClaimed { term_id, payload } => {
+                let mirror = self.term_mirrors.entry(term_id.clone()).or_insert_with(|| {
+                    crate::terminal_view::TerminalMirror::new(&term_id, payload.cols, payload.rows)
+                });
+                mirror.apply_size_leader_claimed(payload);
+                Vec::new()
+            }
             TermdClientEvent::SessionExited {
                 term_id,
                 exit_code,
@@ -1043,6 +1123,9 @@ impl AppState {
                 if let Some(mirror) = self.term_mirrors.get_mut(&term_id) {
                     mirror.channel_id = None;
                     mirror.last_sent_resize = None;
+                    mirror.self_client_id = None;
+                    mirror.is_self_size_leader = false;
+                    mirror.awaiting_initial_snapshot = false;
                 }
                 if self.attached_term_id.as_deref() == Some(term_id.as_str()) {
                     self.term_input.exit_to_navigation();
