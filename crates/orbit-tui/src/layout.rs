@@ -765,8 +765,12 @@ fn compute_diff_sublayout(state: &AppState, ui: &mut UiLayout) {
     let main_inner = pane_inner_rect(ui.main_area, bordered);
     if main_inner.height > 0 && main_inner.width >= 16 {
         let branch_range = state.diff.branch_range_label();
-        let pills =
-            diff_header_scope_pills(main_inner.width, state.diff.scope, branch_range.as_deref());
+        let pills = diff_header_scope_pills(
+            main_inner.width,
+            state.diff.scope,
+            branch_range.as_deref(),
+            state.ascii,
+        );
         let total_w: u16 = pills
             .iter()
             .map(|(_, lbl)| UnicodeWidthStr::width(lbl.as_str()) as u16 + 2)
@@ -791,6 +795,7 @@ pub fn diff_header_scope_pills(
     header_w: u16,
     active: DiffScope,
     branch_range: Option<&str>,
+    ascii: bool,
 ) -> Vec<(DiffScope, String)> {
     if header_w >= 76 {
         vec![
@@ -811,14 +816,24 @@ pub fn diff_header_scope_pills(
             (DiffScope::History, "Hist".to_string()),
         ]
     } else {
-        let lbl = if active == DiffScope::Branch
+        // Reserve 2 padding spaces around the pill + 1 trailing space so `total_w <= header_w` always holds.
+        let max_lbl_w = (header_w as usize).saturating_sub(3).max(1);
+        let raw_lbl = if active == DiffScope::Branch
             && let Some(range) = branch_range
         {
-            let clipped: String = range.chars().take(24).collect();
-            format!("[m] {clipped}")
+            if max_lbl_w >= 8 {
+                let range_budget = max_lbl_w.saturating_sub(4).min(24);
+                format!(
+                    "[m] {}",
+                    crate::views::truncate_display(range, range_budget, ascii)
+                )
+            } else {
+                "[m] Br".to_string()
+            }
         } else {
             diff_header_scope_badge(active).to_string()
         };
+        let lbl = crate::views::truncate_display(&raw_lbl, max_lbl_w, ascii);
         vec![(active.next(), lbl)]
     }
 }

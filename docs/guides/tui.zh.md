@@ -29,12 +29,12 @@ ORBIT_LANG=zh orbit tui                 # 临时切换中文界面（或在 orbi
 
 | 配置项 | CLI 参数 | 环境变量 | 配置文件（`settings.json`） |
 |---|---|---|---|
-| **主题** | `--theme obsidian\|slate\|light\|terminal` | `ORBIT_THEME` | `"tui_theme"`（默认 `"obsidian"`） |
+| **主题** | `--theme obsidian\|slate\|light\|terminal` | `ORBIT_THEME` | `"tui": { "theme": "obsidian" }` |
 | **ASCII 降级** | `--ascii` | `ORBIT_ASCII=1` | 非 UTF-8 终端自动启用 |
 | **界面语言** | `orbit install --lang en\|zh` | `ORBIT_LANG=en\|zh` | `"language": "en" \| "zh"` |
 | **智能体 `[THOUGHT]` 显隐** | 智能体（ACP）内按 `v` | `ORBIT_LIVE_SHOW_THOUGHTS` | `orbit acp config --live-thoughts on\|off` |
 | **智能体历史行数上限** | — | `ORBIT_LIVE_HISTORY_LINES` | `orbit acp config --live-history 500` |
-| **终端转义前缀键** | — | — | `"terminal_prefix": "ctrl+]"` |
+| **终端转义前缀键** | — | — | `"tui": { "terminal_prefix": "ctrl+]" }` |
 
 完整配置文件结构与优先级见 [配置文件说明](../reference/configuration.md)。
 

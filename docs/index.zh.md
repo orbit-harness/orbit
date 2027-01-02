@@ -45,7 +45,7 @@ Orbit 是一套轻量、本地优先的多 Agent 协同层，**与你现有的�
 **为什么需要：** **`orbit tui`** 是纯 Rust 一体化驾驶舱（`看板`、`智能体`、`文件`、`差异`），既能监控任务与 Diff，也能通过内置 **`native_termd`** 直接承载交互式 Agent 终端（无需 `tmux`/`Herdr`/`Rex`），同时也支持放在外部复用器旁作为伴随面板。现在无需先手动运行 `orbit init`、`orbit daemon start` 或 `orbit termd serve`。
 **运行后会发生什么：**
 1. **内置工作区初始化弹窗（Workspace Init）：** 若目录尚无 `ORBIT.md` / `.orbit/`，`orbit tui` 会弹窗询问——按 **`Enter`** 自动执行 `orbit init`（支持 Git 仓库、linked worktree 或普通目录；按 `Esc` 零写入退出）。
-2. **`<1ms` 自动检测 `orbitd` 与 `termd` 健康状态：** 若 `orbitd`（或原生内嵌席位所需的 `orbit-termd`）未启动或失效，直接弹出 **`orbitd & termd Health Check`**，按 **`Enter`** 一键后台同时启动 **`orbitd + termd`** *（无 TUI 的纯命令行场景仍可手动运行 `orbit init` 与 `orbit daemon start --background --root .`）*。
+2. **有界 `orbitd` 与 `termd` 健康检测：** 在 `auto-wake` 工作区中若 `orbitd` 未启动（且启用了 `auto`/`native_termd` 而 `orbit-termd` 未启动），直接弹出 **`orbitd & termd Health Check`**，按 **`Enter`** 一键后台同时启动 **`orbitd + termd`** *（纯 `manual` 与 `--readonly` 仓库绝不打扰；无 TUI 的纯命令行场景仍可手动运行 `orbit init` 与 `orbit daemon start --background --root .`）*。
 3. **单键建任务与拉起 Agent：** 空看板按 **`n`** 直接创建任务；切到 **`2 智能体（Agents）`** 按 **`n`** 即可直接在 `orbit tui` 内启动并绑定交互式编程 Agent！
 
 ```bash

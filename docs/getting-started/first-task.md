@@ -196,7 +196,7 @@ Whenever you open a **second terminal** (for an Executor), a **fresh chat** (aft
 orbit tui
 ```
 
-On startup, `orbit tui` runs an instant `<1ms` **`orbitd` & `termd`** health scan. If either daemon isn't running yet, press **`Enter`** on the **`orbitd & termd Health Check`** dialog to start them in the background (or click the bottom-left `orbitd` / `termd` chips anytime).
+On startup, `orbit tui` runs a bounded read-only **`orbitd` & `termd`** health probe. When `orbitd` is stopped on an `auto-wake` workspace (and `orbit-termd` is stopped with `auto`/`native_termd` enabled — or when `orbitd` is running with active `auto-wake` `native_termd` seats), press **`Enter`** on the **`orbitd & termd Health Check`** dialog to start them in the background (or click the bottom-left `orbitd` / `termd` chips anytime; pure `manual` and `--readonly` repos are never nagged).
 
 *What you should see:*
 

@@ -1320,15 +1320,42 @@ fn render_viewer(state: &AppState, frame: &mut Frame, area: Rect) {
                 d,
             )
         };
-        let mut left_spans = vec![Span::styled(
-            format!(" {path_label}"),
-            Style::default()
-                .fg(theme.fg)
-                .bg(theme.surface_1)
-                .add_modifier(Modifier::BOLD),
-        )];
-        if let Some(range) = state.diff.branch_range_label() {
-            let badge = truncate_display(&range, 36, state.ascii);
+        let branch_range = state.diff.branch_range_label();
+        let pills = diff_header_scope_pills(
+            hdr.width,
+            state.diff.scope,
+            branch_range.as_deref(),
+            state.ascii,
+        );
+        let single_pill = pills.len() == 1;
+        let mut right_spans: Vec<Span<'static>> = Vec::with_capacity(pills.len() + 1);
+        for (scope, lbl) in pills {
+            let is_active = single_pill || scope == state.diff.scope;
+            let style = if is_active {
+                Style::default()
+                    .fg(theme.accent)
+                    .bg(theme.surface_2)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(theme.muted).bg(theme.surface_1)
+            };
+            right_spans.push(Span::styled(format!(" {lbl} "), style));
+        }
+        right_spans.push(Span::styled(" ", Style::default().bg(theme.surface_1)));
+
+        let right_w: usize = right_spans
+            .iter()
+            .map(|s| UnicodeWidthStr::width(s.content.as_ref()))
+            .sum();
+        let left_budget = (hdr.width as usize).saturating_sub(right_w.saturating_add(1));
+
+        let mut left_spans: Vec<Span<'static>> = Vec::new();
+        if let Some(ref range) = branch_range
+            && !single_pill
+            && left_budget >= 5
+        {
+            let badge_budget = left_budget.saturating_sub(3).clamp(1, 36);
+            let badge = truncate_display(range, badge_budget, state.ascii);
             left_spans.push(Span::styled(
                 format!(" [{badge}]"),
                 Style::default()
@@ -1338,6 +1365,13 @@ fn render_viewer(state: &AppState, frame: &mut Frame, area: Rect) {
             ));
         }
         left_spans.extend([
+            Span::styled(
+                format!(" {path_label}"),
+                Style::default()
+                    .fg(theme.fg)
+                    .bg(theme.surface_1)
+                    .add_modifier(Modifier::BOLD),
+            ),
             Span::styled(
                 format!("  +{added}"),
                 Style::default()
@@ -1366,23 +1400,6 @@ fn render_viewer(state: &AppState, frame: &mut Frame, area: Rect) {
                     .add_modifier(Modifier::BOLD),
             ));
         }
-        let branch_range = state.diff.branch_range_label();
-        let pills = diff_header_scope_pills(hdr.width, state.diff.scope, branch_range.as_deref());
-        let single_pill = pills.len() == 1;
-        let mut right_spans: Vec<Span<'static>> = Vec::with_capacity(pills.len() + 1);
-        for (scope, lbl) in pills {
-            let is_active = single_pill || scope == state.diff.scope;
-            let style = if is_active {
-                Style::default()
-                    .fg(theme.accent)
-                    .bg(theme.surface_2)
-                    .add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(theme.muted).bg(theme.surface_1)
-            };
-            right_spans.push(Span::styled(format!(" {lbl} "), style));
-        }
-        right_spans.push(Span::styled(" ", Style::default().bg(theme.surface_1)));
         render_main_header(frame, hdr, left_spans, right_spans, theme);
     }
 

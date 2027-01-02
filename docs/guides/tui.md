@@ -29,12 +29,12 @@ ORBIT_LANG=zh orbit tui                 # Chinese UI chrome (or set permanently 
 
 | Setting | CLI flag | Env var | Config (`settings.json`) |
 |---|---|---|---|
-| **Theme** | `--theme obsidian\|slate\|light\|terminal` | `ORBIT_THEME` | `"tui_theme"` (default `"obsidian"`) |
+| **Theme** | `--theme obsidian\|slate\|light\|terminal` | `ORBIT_THEME` | `"tui": { "theme": "obsidian" }` |
 | **ASCII fallback** | `--ascii` | `ORBIT_ASCII=1` | auto-enabled on non-UTF-8 terminals |
 | **UI language** | — *(set via `orbit install --lang`)* | `ORBIT_LANG=en\|zh` | `"language": "en" \| "zh"` |
 | **Agents `[THOUGHT]` visibility** | `v` key inside Agents tab (ACP stream) | — | `orbit acp config --live-thoughts on\|off` |
 | **Agents history cap** | — | `ORBIT_LIVE_HISTORY_LINES` | `orbit acp config --live-history 500` |
-| **Terminal escape prefix** | — | — | `"terminal_prefix": "ctrl+]"` |
+| **Terminal escape prefix** | — | — | `"tui": { "terminal_prefix": "ctrl+]" }` |
 
 See [Configuration Files](../reference/configuration.md) for all `~/.config/orbit/` and `.orbit/` config files and precedence rules.
 

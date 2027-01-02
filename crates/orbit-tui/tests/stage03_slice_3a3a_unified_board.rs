@@ -961,6 +961,83 @@ fn startup_daemon_health_check_modal_handles_healthy_stopped_stale_readonly_and_
             .is_empty()
     );
     assert!(termd_needed.modal.is_none());
+
+    // 3c. Running daemon WITH a bound native_termd seat on a `manual`-only task -> MUST NOT prompt or auto-start termd.
+    set_task_execution_policy(
+        root,
+        "ao_task",
+        "planner/p1",
+        ExecutionMode::Manual,
+        None,
+        None,
+        None,
+        false,
+        None,
+        5.0,
+    )
+    .unwrap();
+    let mut manual_with_native_seat = new_state(root, "ao_task", false, 140, 34);
+    assert!(
+        manual_with_native_seat
+            .check_startup_daemon_health_with_termd(false)
+            .is_empty()
+    );
+    assert!(
+        manual_with_native_seat.modal.is_none(),
+        "manual-only task with native_termd seat must not prompt for termd when orbitd is running"
+    );
+
+    // 3d. Explicit `backends.native_termd.enabled = false` under `transport.default = "auto"` ->
+    //     never offers or starts termd (falls back to 3-option orbitd-only modal).
+    set_task_execution_policy(
+        root,
+        "ao_task",
+        "planner/p1",
+        ExecutionMode::AlwaysOn,
+        None,
+        None,
+        None,
+        false,
+        None,
+        5.0,
+    )
+    .unwrap();
+    let repo_settings_path = root.join(".orbit/settings.json");
+    fs::write(
+        &repo_settings_path,
+        r#"{"schema_version":1,"transport":{"default":"auto","backends":{"native_termd":{"enabled":false}}}}"#,
+    )
+    .unwrap();
+    let mut disabled_termd_up_orbitd = new_state(root, "ao_task", false, 140, 34);
+    assert!(
+        disabled_termd_up_orbitd
+            .check_startup_daemon_health_with_termd(false)
+            .is_empty()
+    );
+    assert!(
+        disabled_termd_up_orbitd.modal.is_none(),
+        "disabled native_termd must not prompt for termd when orbitd is running"
+    );
+    fs::remove_file(root.join(".orbit/daemon/pid.json")).unwrap();
+    let mut disabled_termd_down_orbitd = new_state(root, "ao_task", false, 140, 34);
+    assert!(
+        disabled_termd_down_orbitd
+            .check_startup_daemon_health_with_termd(false)
+            .is_empty()
+    );
+    assert!(disabled_termd_down_orbitd.modal.is_some());
+    let disabled_screen = buf_text(&render_buf(&disabled_termd_down_orbitd, 140, 34));
+    assert!(
+        disabled_screen.contains("[1] Start orbitd (background)")
+            && !disabled_screen.contains("Start orbitd + termd"),
+        "disabled native_termd must show 3-option orbitd-only modal: {disabled_screen}"
+    );
+    assert_eq!(
+        disabled_termd_down_orbitd.reduce(key(KeyCode::Enter)),
+        vec![AppAction::StartDaemon]
+    );
+    let _ = fs::remove_file(&repo_settings_path);
+
     orbit_core::v5::sessions::unbind_role(
         root,
         orbit_core::v5::sessions::UnbindRoleRequest {
@@ -974,7 +1051,6 @@ fn startup_daemon_health_check_modal_handles_healthy_stopped_stale_readonly_and_
     .unwrap();
 
     // 4. Pure `manual` repo with cleanly stopped daemon -> never nags.
-    fs::remove_file(root.join(".orbit/daemon/pid.json")).unwrap();
     set_task_execution_policy(
         root,
         "ao_task",

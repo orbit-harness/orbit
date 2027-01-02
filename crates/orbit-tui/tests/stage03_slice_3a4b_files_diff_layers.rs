@@ -537,4 +537,47 @@ fn diff_clickable_multi_layer_bar_switches_all_six_scopes() {
         detached_screen.contains(&format!("[{base}...{detached_head}]")),
         "Detached HEAD diff header must show [{base}...<sha>]: {detached_screen}"
     );
+
+    // Narrow headers (50-col compact 6-pill header & 24-col single-pill header) keep branch range visible & clickable.
+    git_ok(
+        &repo,
+        &[
+            "checkout",
+            "-b",
+            "feat/very-long-branch-name-for-narrow-header-budget-check",
+        ],
+    );
+    state.diff.scope = DiffScope::Branch;
+    state.diff.sidebar_visible = false;
+    state.reload_diff();
+
+    // 50-col inner header (54 cols total with 1-col margins + 1-col borders): branch range reserved before path.
+    state.terminal_size = (54, 24);
+    let ui_50 = ui_for(&state);
+    assert_eq!(ui_50.diff_scope_tabs.len(), 6);
+    let screen_50 = render_screen(&state, 54, 24);
+    assert!(
+        screen_50.contains(&format!("[{base}...")) && screen_50.contains("Br"),
+        "50-col Diff header must keep branch range visible alongside compact pills: {screen_50}"
+    );
+
+    // 24-col inner header (28 cols total): single collapsed badge fits inside header with valid click rect.
+    state.terminal_size = (28, 24);
+    let ui_24 = ui_for(&state);
+    assert_eq!(
+        ui_24.diff_scope_tabs.len(),
+        1,
+        "24-col Diff header must still expose clickable scope pill"
+    );
+    let (pill_rect, _) = ui_24.diff_scope_tabs[0];
+    assert!(
+        pill_rect.right() <= ui_24.main_area.right(),
+        "pill rect {pill_rect:?} must stay within main_area {:?}",
+        ui_24.main_area
+    );
+    let screen_24 = render_screen(&state, 28, 24);
+    assert!(
+        screen_24.contains("[m]"),
+        "24-col Diff header must render clipped [m] branch badge instead of dropping it: {screen_24}"
+    );
 }

@@ -243,21 +243,39 @@ impl AppState {
 
         let transport_cfg =
             orbit_core::install::resolve_effective_transport_settings(Some(&self.root));
+        let native_termd_enabled = transport_cfg
+            .backends
+            .get("native_termd")
+            .and_then(|b| b.enabled)
+            .unwrap_or(true);
         let default_t = transport_cfg.default.trim().to_ascii_lowercase();
-        let prefers_native_termd = default_t.is_empty()
-            || matches!(
-                default_t.as_str(),
-                "auto" | "native_termd" | "native" | "termd"
-            );
-        let has_native_termd_seats = self.task_live.values().any(|s| {
-            s.sessions
-                .iter()
-                .any(|rec| rec.transport == orbit_core::v5::sessions::TransportKind::NativeTermd)
-        }) || self
-            .selected_task_sessions
-            .iter()
-            .any(|rec| rec.transport == orbit_core::v5::sessions::TransportKind::NativeTermd);
-        let offer_termd = !termd_running && (prefers_native_termd || has_native_termd_seats);
+        let prefers_native_termd = native_termd_enabled
+            && (default_t.is_empty()
+                || matches!(
+                    default_t.as_str(),
+                    "auto" | "native_termd" | "native" | "termd"
+                ));
+        let has_active_native_termd_seats = self.status.tasks.iter().any(|t| {
+            if t.archived_only.unwrap_or(false)
+                || matches!(t.state.as_str(), "done" | "cancelled" | "archived")
+            {
+                return false;
+            }
+            let Some(live) = self.task_live.get(&t.task) else {
+                return false;
+            };
+            let is_always_on = live
+                .v5
+                .as_ref()
+                .is_some_and(|v5| v5.execution_mode == ExecutionMode::AlwaysOn);
+            is_always_on
+                && live.sessions.iter().any(|rec| {
+                    rec.transport == orbit_core::v5::sessions::TransportKind::NativeTermd
+                })
+        });
+        let offer_termd = !termd_running
+            && native_termd_enabled
+            && (prefers_native_termd || has_active_native_termd_seats);
 
         let stale_pid = snap.daemon_pid;
         let queued_wakes: usize = snap.pending_by_task_role.values().sum();
@@ -285,7 +303,7 @@ impl AppState {
             always_on_tasks > 0 || (active_tasks == 0 && default_mode == ExecutionMode::AlwaysOn);
 
         if snap.daemon_running {
-            if !termd_running && has_native_termd_seats {
+            if !termd_running && native_termd_enabled && has_active_native_termd_seats {
                 if policy == orbit_core::install::DaemonStartupPolicy::Always {
                     return self.trigger_start_termd();
                 }
