@@ -2560,6 +2560,39 @@ fn shorter_non_leader_viewport_anchors_to_bottom_and_scrolls_up_seamlessly() {
         sparse_scroll.scroll_offset, 0,
         "growing sparse viewport 10 -> 11 then scroll_down(1) must return to live bottom (0)"
     );
+
+    // Trailing CRLF sparse screen (LINE_00..11 each ending with CRLF, leaving visible cursor on
+    // empty row 12): growing viewport 10 -> 11 while scrolled up 2 must keep LINE_01 pinned with
+    // offset 1 (not clear offset to 0 / jump to LINE_02).
+    let mut crlf_payload = String::new();
+    for i in 0..12 {
+        crlf_payload.push_str(&format!("LINE_{i:02}\r\n"));
+    }
+    let mut crlf_mirror = TerminalMirror::new("term_sparse_crlf", 80, 24);
+    crlf_mirror.apply_data_out(crlf_payload.as_bytes());
+    crlf_mirror.sync_viewport_rows(10);
+    assert_eq!(read_top(&crlf_mirror), "LINE_03");
+    crlf_mirror.scroll_up(2);
+    assert_eq!(crlf_mirror.scroll_offset, 2);
+    assert_eq!(read_top(&crlf_mirror), "LINE_01");
+
+    crlf_mirror.sync_viewport_rows(11);
+    assert_eq!(
+        crlf_mirror.scroll_offset, 1,
+        "growing CRLF sparse viewport 10 -> 11 must preserve trailing blank cursor row (offset 2 -> 1)"
+    );
+    let mut buf_crlf_11 = Buffer::empty(area_11);
+    crlf_mirror.render_cells_to_buffer(
+        &mut buf_crlf_11,
+        area_11,
+        TerminalInputMode::CopyScrollback,
+    );
+    let crlf_top_11: String = (0..80).map(|x| cell_text(&buf_crlf_11, x, 0)).collect();
+    assert_eq!(
+        crlf_top_11.trim_end(),
+        "LINE_01",
+        "growing CRLF sparse viewport 10 -> 11 must keep LINE_01 pinned at row 0"
+    );
 }
 
 #[test]

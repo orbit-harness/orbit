@@ -726,28 +726,11 @@ fn row_has_visible_content(row: &[VtCell]) -> bool {
     })
 }
 
-/// Content-only bottom anchor: `(last_non_empty_row + 1).saturating_sub(view_rows)` clamped to
-/// `pty_rows - view_rows`. Preserves the sparse screen bottom boundary across dimension changes
-/// without reacting to transient cursor moves (`ESC[H]`).
+/// Content+bottom-cursor anchor: `(content_bottom + 1).saturating_sub(view_rows)` clamped to
+/// `pty_rows - view_rows`, where `content_bottom` includes a visible cursor sitting below the
+/// last non-empty row (e.g. a trailing CRLF prompt line) while remaining immune to transient
+/// cursor moves *above* content (`ESC[H]`).
 fn compute_content_bottom_anchor(snap: &ScreenSnapshot, view_rows: usize) -> usize {
-    let pty_rows = snap.cells.len();
-    if pty_rows <= view_rows || view_rows == 0 {
-        return 0;
-    }
-    let max_top = pty_rows - view_rows;
-    let last_non_empty = snap
-        .cells
-        .iter()
-        .rposition(|row| row_has_visible_content(row))
-        .unwrap_or(0);
-    (last_non_empty + 1).saturating_sub(view_rows).min(max_top)
-}
-
-/// Compute the top row inside `snap` to anchor in a shorter local viewport (`pty_rows > view_rows`).
-/// Anchors to the bottom-most visible content/cursor row so a smaller non-leader viewer always
-/// sees the live output & input box instead of clipping them off the bottom, while keeping a
-/// sparse/fresh screen anchored at row 0 and keeping an active visible cursor in view.
-fn compute_live_top_row(snap: &ScreenSnapshot, view_rows: usize) -> usize {
     let pty_rows = snap.cells.len();
     if pty_rows <= view_rows || view_rows == 0 {
         return 0;
@@ -764,7 +747,20 @@ fn compute_live_top_row(snap: &ScreenSnapshot, view_rows: usize) -> usize {
     } else {
         last_non_empty
     };
-    let mut top = (content_bottom + 1).saturating_sub(view_rows).min(max_top);
+    (content_bottom + 1).saturating_sub(view_rows).min(max_top)
+}
+
+/// Compute the top row inside `snap` to anchor in a shorter local viewport (`pty_rows > view_rows`).
+/// Anchors to the bottom-most visible content/cursor row so a smaller non-leader viewer always
+/// sees the live output & input box instead of clipping them off the bottom, while keeping a
+/// sparse/fresh screen anchored at row 0 and keeping an active visible cursor in view.
+fn compute_live_top_row(snap: &ScreenSnapshot, view_rows: usize) -> usize {
+    let pty_rows = snap.cells.len();
+    if pty_rows <= view_rows || view_rows == 0 {
+        return 0;
+    }
+    let mut top = compute_content_bottom_anchor(snap, view_rows);
+    let cursor_row = (snap.cursor_row as usize).min(pty_rows.saturating_sub(1));
     if snap.cursor_visible && cursor_row < top {
         top = cursor_row;
     }
