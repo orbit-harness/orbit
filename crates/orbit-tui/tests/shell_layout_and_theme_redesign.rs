@@ -1245,4 +1245,97 @@ fn board_seat_click_two_tasks_matches_exact_task_and_clears_missing_seat() {
         a,
         AppAction::TermdAttach { .. } | AppAction::TermdFocus { .. }
     )));
+
+    // 4. Multi-slot same-role routing: `executor` (`executor/zzz`, term_exec1) vs
+    // `executor:2` (`executor/aaa`, term_exec2). Even though `executor/aaa` sorts alphabetically
+    // before `executor/zzz`, clicking slot 1 (`executor`) on Board MUST attach/arm `term_exec1`
+    // and clicking slot 2 (`executor:2`) MUST attach/arm `term_exec2`.
+    bind_role(
+        repo.path(),
+        BindRoleRequest {
+            task_id: "task_b".to_string(),
+            role: "executor".to_string(),
+            session_id: "executor/zzz".to_string(),
+            harness: Some("pi".to_string()),
+            transport: TransportKind::NativeTermd,
+            handle: Some("termd://term_exec1".to_string()),
+            acp_session_id: None,
+            cwd: Some(repo.path().to_string_lossy().to_string()),
+            model: None,
+            thinking: None,
+            host: None,
+            pid: Some(std::process::id()),
+            replace: true,
+            liveness_override: None,
+        },
+        5.0,
+    )
+    .expect("bind executor slot 1");
+    bind_role(
+        repo.path(),
+        BindRoleRequest {
+            task_id: "task_b".to_string(),
+            role: "executor:2".to_string(),
+            session_id: "executor/aaa".to_string(),
+            harness: Some("pi".to_string()),
+            transport: TransportKind::NativeTermd,
+            handle: Some("termd://term_exec2".to_string()),
+            acp_session_id: None,
+            cwd: Some(repo.path().to_string_lossy().to_string()),
+            model: None,
+            thinking: None,
+            host: None,
+            pid: Some(std::process::id()),
+            replace: true,
+            liveness_override: None,
+        },
+        5.0,
+    )
+    .expect("bind executor slot 2");
+
+    let refreshed = load_status_auto(repo.path()).unwrap();
+    let _ = app.reduce(AppEvent::RefreshDone(Ok(refreshed)));
+    let _ = app.reduce(key(KeyCode::Char('1')));
+    app.select_task("task_b".to_string());
+
+    let ui_slots = compute_layout(&app, Rect::new(0, 0, 110, 34));
+    let (exec1_rect, _) = ui_slots
+        .board_seat_rows
+        .iter()
+        .find(|(_, r)| r == "executor")
+        .expect("executor slot 1 row on Board")
+        .clone();
+    let (exec2_rect, _) = ui_slots
+        .board_seat_rows
+        .iter()
+        .find(|(_, r)| r == "executor:2")
+        .expect("executor:2 slot 2 row on Board")
+        .clone();
+
+    let slot1_actions = app.reduce(AppEvent::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: exec1_rect.x + 1,
+        row: exec1_rect.y,
+        modifiers: KeyModifiers::NONE,
+    }));
+    assert_eq!(app.selected_native_term_id().as_deref(), Some("term_exec1"));
+    assert!(slot1_actions.iter().any(|a| matches!(
+        a,
+        AppAction::TermdAttach { term_id, .. } if term_id == "term_exec1"
+    )));
+    assert_eq!(app.pending_auto_passthrough.as_deref(), Some("term_exec1"));
+
+    let _ = app.reduce(key(KeyCode::Char('1')));
+    let slot2_actions = app.reduce(AppEvent::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: exec2_rect.x + 1,
+        row: exec2_rect.y,
+        modifiers: KeyModifiers::NONE,
+    }));
+    assert_eq!(app.selected_native_term_id().as_deref(), Some("term_exec2"));
+    assert!(slot2_actions.iter().any(|a| matches!(
+        a,
+        AppAction::TermdAttach { term_id, .. } if term_id == "term_exec2"
+    )));
+    assert_eq!(app.pending_auto_passthrough.as_deref(), Some("term_exec2"));
 }

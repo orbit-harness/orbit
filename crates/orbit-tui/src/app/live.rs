@@ -12,31 +12,46 @@ impl AppState {
 
     pub fn enter_live_mode_for_role(&mut self, role: &str) -> Vec<AppAction> {
         let board_task_id = self.selected_task.clone();
+        // Resolve exact v5 SessionRecord from Board's selected task BEFORE switching tabs so
+        // same-role multi-slot seats (e.g. `executor` vs `executor:2`) never cross-route.
+        let exact_session = self
+            .selected_task_sessions
+            .iter()
+            .find(|s| s.seat_key() == role || s.session_id == role)
+            .cloned();
         if let Some(ref tid) = board_task_id {
             self.live.selected_task_id = Some(tid.clone());
             self.live.collapsed_tasks.remove(tid);
         }
         self.enter_live_mode();
-        // Enforce exact match within the Board's currently selected task so clicking a seat
-        // on Task B can never match or arm passthrough for Task A's seat.
+        // Enforce exact match within the Board's currently selected task (and exact session_id +
+        // handle whenever a v5 SessionRecord exists) so clicking a seat on Task B or slot 1 can
+        // never match or arm passthrough for Task A or slot 2.
         let matched = board_task_id.as_deref().and_then(|tid| {
             self.live
                 .tasks
                 .iter()
                 .find(|t| t.task_id == tid)
                 .and_then(|group| {
-                    group
-                        .roles
-                        .iter()
-                        .flat_map(|rg| rg.seats.iter())
-                        .find(|r| {
-                            r.seat_key() == role
-                                || r.role == role
-                                || r.session_id.as_deref().is_some_and(|sid| {
-                                    sid == role || sid.starts_with(&format!("{role}/"))
-                                })
-                        })
-                        .cloned()
+                    let mut seats = group.roles.iter().flat_map(|rg| rg.seats.iter());
+                    if let Some(ref rec) = exact_session {
+                        seats
+                            .find(|r| {
+                                r.session_id.as_deref() == Some(rec.session_id.as_str())
+                                    && r.handle == rec.handle
+                            })
+                            .cloned()
+                    } else {
+                        seats
+                            .find(|r| {
+                                r.seat_key() == role
+                                    || (!role.contains(':') && r.role == role)
+                                    || r.session_id.as_deref().is_some_and(|sid| {
+                                        sid == role || sid.starts_with(&format!("{role}/"))
+                                    })
+                            })
+                            .cloned()
+                    }
                 })
         });
         if let Some(entry) = matched {
@@ -48,9 +63,10 @@ impl AppState {
             if self.board_click_enters_terminal
                 && !self.inline
                 && !self.readonly
-                && let Some(expected_tid) = entry
-                    .handle
-                    .as_deref()
+                && let Some(expected_tid) = exact_session
+                    .as_ref()
+                    .and_then(|s| s.handle.as_deref())
+                    .or(entry.handle.as_deref())
                     .and_then(crate::termd_client::parse_termd_handle)
                 && let Some(term_id) = self.selected_native_term_id()
                 && term_id == expected_tid

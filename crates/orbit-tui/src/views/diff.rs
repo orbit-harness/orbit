@@ -3,13 +3,16 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 const GIT_CMD_TIMEOUT: Duration = Duration::from_secs(4);
 const GIT_MAX_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
 const GIT_META_MAX_BYTES: usize = 2 * 1024 * 1024;
+const UNTRACKED_FILE_MAX_BYTES: usize = 512 * 1024;
+const UNTRACKED_TOTAL_MAX_BYTES: usize = 4 * 1024 * 1024;
+const UNTRACKED_MAX_ROWS: usize = 20_000;
 const MAX_WORD_DIFF_COMBINED_BYTES: usize = 1024;
 const MAX_HIGHLIGHT_LINE_BYTES: usize = 1024;
 
@@ -489,13 +492,44 @@ impl DiffState {
                     }
                 }
             }
+            let mut remaining_bytes = UNTRACKED_TOTAL_MAX_BYTES;
+            let mut remaining_rows = UNTRACKED_MAX_ROWS;
+            let mut omitted_untracked = 0usize;
             for path in &untracked {
-                let added = fs::read_to_string(workspace.join(path))
-                    .map(|s| s.lines().count())
-                    .unwrap_or(0);
                 status_map.insert(path.clone(), '?');
+                if remaining_bytes == 0 || remaining_rows == 0 {
+                    self.diff_truncated = true;
+                    omitted_untracked += 1;
+                    num_map.insert(path.clone(), (0, 0));
+                    continue;
+                }
+                let file_budget = remaining_bytes.min(UNTRACKED_FILE_MAX_BYTES);
+                let (added, bytes_used, truncated) = append_untracked_rows_bounded(
+                    &mut rows,
+                    workspace,
+                    path,
+                    file_budget,
+                    remaining_rows,
+                );
+                remaining_bytes = remaining_bytes.saturating_sub(bytes_used);
+                remaining_rows = remaining_rows.saturating_sub(added);
+                if truncated {
+                    self.diff_truncated = true;
+                }
                 num_map.insert(path.clone(), (added, 0));
-                append_untracked_rows(&mut rows, workspace, path);
+            }
+            if omitted_untracked > 0 {
+                let msg = format!(
+                    "@@ {omitted_untracked} additional untracked file(s) omitted to stay within budget — select a file in sidebar to view @@"
+                );
+                rows.push(DiffRow {
+                    kind: DiffRowKind::HunkHeader,
+                    file_path: String::new(),
+                    old_line: None,
+                    new_line: None,
+                    old_text: msg.clone(),
+                    new_text: msg,
+                });
             }
         }
 
@@ -605,7 +639,13 @@ impl DiffState {
             .any(|f| f.path == rel_path && f.status == '?');
         if is_untracked && self.scope == DiffScope::Unstaged {
             let mut rows = Vec::new();
-            append_untracked_rows(&mut rows, ws, rel_path);
+            let _ = append_untracked_rows_bounded(
+                &mut rows,
+                ws,
+                rel_path,
+                GIT_MAX_OUTPUT_BYTES,
+                UNTRACKED_MAX_ROWS,
+            );
             return rows;
         }
         if let Ok(rev_args) = scope_rev_args(ws, self.scope) {
@@ -811,41 +851,45 @@ fn read_bounded<R: Read>(mut reader: R, max_bytes: usize) -> (Vec<u8>, bool) {
     (buf, truncated)
 }
 
-fn git_output_bounded(
-    workspace: &Path,
-    args: &[&str],
+fn run_command_bounded(
+    mut cmd: Command,
+    label: &str,
     timeout: Duration,
     max_bytes: usize,
 ) -> Result<(String, bool), String> {
-    let mut child = Command::new("git")
-        .arg("-C")
-        .arg(workspace)
-        .args(args)
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .env("GIT_TERMINAL_PROMPT", "0")
+    let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("failed to invoke git: {e}"))?;
+        .map_err(|e| format!("failed to invoke {label}: {e}"))?;
 
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
     let stdout_truncated_flag = Arc::new(AtomicBool::new(false));
     let flag_for_reader = Arc::clone(&stdout_truncated_flag);
-    let stdout_handle = std::thread::spawn(move || match stdout_pipe {
-        Some(r) => {
-            let (buf, truncated) = read_bounded(r, max_bytes);
-            if truncated {
-                flag_for_reader.store(true, Ordering::Release);
+    let (tx_out, rx_out) = mpsc::channel();
+    let (tx_err, rx_err) = mpsc::channel();
+
+    let _ = std::thread::spawn(move || {
+        let res = match stdout_pipe {
+            Some(r) => {
+                let (buf, truncated) = read_bounded(r, max_bytes);
+                if truncated {
+                    flag_for_reader.store(true, Ordering::Release);
+                }
+                (buf, truncated)
             }
-            (buf, truncated)
-        }
-        None => (Vec::new(), false),
+            None => (Vec::new(), false),
+        };
+        let _ = tx_out.send(res);
     });
-    let stderr_handle = std::thread::spawn(move || match stderr_pipe {
-        Some(r) => read_bounded(r, 64 * 1024).0,
-        None => Vec::new(),
+    let _ = std::thread::spawn(move || {
+        let res = match stderr_pipe {
+            Some(r) => read_bounded(r, 64 * 1024).0,
+            None => Vec::new(),
+        };
+        let _ = tx_err.send(res);
     });
 
     let deadline = Instant::now() + timeout;
@@ -861,27 +905,33 @@ fn git_output_bounded(
                 if Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
-                    break Err(format!(
-                        "git {} timed out after {}s",
-                        args.first().copied().unwrap_or("command"),
-                        timeout.as_secs()
-                    ));
+                    break Err(format!("{label} timed out after {}s", timeout.as_secs()));
                 }
                 std::thread::sleep(Duration::from_millis(5));
             }
             Err(e) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                break Err(format!("failed waiting on git: {e}"));
+                break Err(format!("failed waiting on {label}: {e}"));
             }
         }
     };
 
-    let (stdout_bytes, truncated) = stdout_handle.join().unwrap_or_else(|_| (Vec::new(), false));
-    let stderr_bytes = stderr_handle.join().unwrap_or_default();
-
+    // Never block unconditionally on reader threads after kill/exit: a grandchild process
+    // that inherited stdout/stderr could otherwise hold the pipe open past `timeout`.
     let maybe_st = status?;
     let ok_exit = maybe_st.is_some_and(|st| st.success());
+    let pipe_wait = if stdout_truncated_flag.load(Ordering::Acquire) {
+        Duration::from_millis(200)
+    } else {
+        deadline
+            .saturating_duration_since(Instant::now())
+            .clamp(Duration::from_millis(50), Duration::from_millis(500))
+    };
+    let (stdout_bytes, truncated) = rx_out
+        .recv_timeout(pipe_wait)
+        .unwrap_or_else(|_| (Vec::new(), stdout_truncated_flag.load(Ordering::Acquire)));
+
     if ok_exit || truncated {
         let mut text = String::from_utf8_lossy(&stdout_bytes).to_string();
         if truncated && let Some(last_nl) = text.rfind('\n') {
@@ -889,13 +939,32 @@ fn git_output_bounded(
         }
         Ok((text, truncated))
     } else {
+        let stderr_bytes = rx_err
+            .recv_timeout(Duration::from_millis(50))
+            .unwrap_or_default();
         let err = String::from_utf8_lossy(&stderr_bytes).trim().to_string();
         Err(if err.is_empty() {
-            format!("git {} failed", args.join(" "))
+            format!("{label} failed")
         } else {
             err
         })
     }
+}
+
+fn git_output_bounded(
+    workspace: &Path,
+    args: &[&str],
+    timeout: Duration,
+    max_bytes: usize,
+) -> Result<(String, bool), String> {
+    let mut cmd = Command::new("git");
+    cmd.arg("-C")
+        .arg(workspace)
+        .args(args)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_TERMINAL_PROMPT", "0");
+    let label = format!("git {}", args.first().copied().unwrap_or("command"));
+    run_command_bounded(cmd, &label, timeout, max_bytes)
 }
 
 fn git_output(workspace: &Path, args: &[&str]) -> Result<String, String> {
@@ -1004,11 +1073,19 @@ fn stats_from_rows(rows: &[DiffRow]) -> Vec<DiffFileStat> {
     stats.into_values().collect()
 }
 
-fn append_untracked_rows(rows: &mut Vec<DiffRow>, workspace: &Path, path: &str) {
-    let Ok(content) = fs::read_to_string(workspace.join(path)) else {
-        return;
+fn append_untracked_rows_bounded(
+    rows: &mut Vec<DiffRow>,
+    workspace: &Path,
+    path: &str,
+    max_bytes: usize,
+    max_rows: usize,
+) -> (usize, usize, bool) {
+    let abs = workspace.join(path);
+    let Ok(file) = fs::File::open(&abs) else {
+        return (0, 0, false);
     };
-    let lines: Vec<&str> = content.lines().collect();
+    let (buf, bytes_truncated) = read_bounded(file, max_bytes);
+    let bytes_read = buf.len();
     rows.push(DiffRow {
         kind: DiffRowKind::FileHeader,
         file_path: path.to_string(),
@@ -1017,15 +1094,37 @@ fn append_untracked_rows(rows: &mut Vec<DiffRow>, workspace: &Path, path: &str) 
         old_text: format!("=== {path} ==="),
         new_text: format!("=== {path} ==="),
     });
+    if buf.contains(&0) {
+        let size_note = fs::metadata(&abs)
+            .map(|m| m.len())
+            .unwrap_or(bytes_read as u64);
+        rows.push(DiffRow {
+            kind: DiffRowKind::HunkHeader,
+            file_path: path.to_string(),
+            old_line: None,
+            new_line: None,
+            old_text: format!("@@ Binary untracked file ({size_note} bytes) — skipped @@"),
+            new_text: format!("@@ Binary untracked file ({size_note} bytes) — skipped @@"),
+        });
+        return (0, bytes_read, false);
+    }
+    let mut text = String::from_utf8_lossy(&buf).to_string();
+    if bytes_truncated && let Some(last_nl) = text.rfind('\n') {
+        text.truncate(last_nl);
+    }
+    let all_lines: Vec<&str> = text.lines().collect();
+    let rows_truncated = all_lines.len() > max_rows;
+    let take_lines = all_lines.len().min(max_rows);
+    let truncated = bytes_truncated || rows_truncated;
     rows.push(DiffRow {
         kind: DiffRowKind::HunkHeader,
         file_path: path.to_string(),
         old_line: None,
         new_line: None,
-        old_text: format!("@@ -0,0 +1,{} @@", lines.len()),
-        new_text: format!("@@ -0,0 +1,{} @@", lines.len()),
+        old_text: format!("@@ -0,0 +1,{take_lines} @@"),
+        new_text: format!("@@ -0,0 +1,{take_lines} @@"),
     });
-    for (idx, line) in lines.iter().enumerate() {
+    for (idx, line) in all_lines.iter().take(take_lines).enumerate() {
         rows.push(DiffRow {
             kind: DiffRowKind::Added,
             file_path: path.to_string(),
@@ -1035,6 +1134,17 @@ fn append_untracked_rows(rows: &mut Vec<DiffRow>, workspace: &Path, path: &str) 
             new_text: (*line).to_string(),
         });
     }
+    if truncated {
+        rows.push(DiffRow {
+            kind: DiffRowKind::HunkHeader,
+            file_path: path.to_string(),
+            old_line: None,
+            new_line: None,
+            old_text: "@@ Untracked file truncated to keep TUI responsive — open file directly for full content @@".to_string(),
+            new_text: "@@ Untracked file truncated to keep TUI responsive — open file directly for full content @@".to_string(),
+        });
+    }
+    (take_lines, bytes_read, truncated)
 }
 
 /// Parse unified `git diff` output into aligned rows (pairing adjacent removals/additions
@@ -2110,6 +2220,54 @@ mod tests {
             diff.rows[0].old_text.contains("truncated at 8 MiB"),
             "expected truncation notice for late file, got {:?}",
             diff.rows[0].old_text
+        );
+    }
+
+    #[test]
+    fn untracked_bounded_caps_large_text_and_skips_binary() {
+        let td = std::env::temp_dir().join(format!("orbit-diff-untracked-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&td);
+        fs::create_dir_all(&td).expect("mkdir");
+        fs::write(td.join("big.txt"), "hello world\n".repeat(200)).expect("write big.txt");
+        fs::write(td.join("bin.dat"), b"abc\0def\x01").expect("write bin.dat");
+
+        let mut rows = Vec::new();
+        let (added, bytes_read, truncated) =
+            append_untracked_rows_bounded(&mut rows, &td, "big.txt", 128, 5);
+        assert!(truncated);
+        assert_eq!(bytes_read, 128);
+        assert!(added <= 5);
+        assert!(
+            rows.iter()
+                .any(|r| r.old_text.contains("Untracked file truncated"))
+        );
+
+        let mut bin_rows = Vec::new();
+        let (bin_added, _, bin_trunc) =
+            append_untracked_rows_bounded(&mut bin_rows, &td, "bin.dat", 128, 10);
+        assert_eq!(bin_added, 0);
+        assert!(!bin_trunc);
+        assert!(
+            bin_rows
+                .iter()
+                .any(|r| r.old_text.contains("Binary untracked file"))
+        );
+
+        let _ = fs::remove_dir_all(&td);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_command_bounded_returns_promptly_even_when_grandchild_inherits_pipe() {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "(sleep 5) & sleep 5"]);
+        let start = Instant::now();
+        let res = run_command_bounded(cmd, "sh-timeout", Duration::from_millis(150), 1024);
+        let elapsed = start.elapsed();
+        assert!(res.is_err(), "expected timeout error, got {res:?}");
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "timeout must not block waiting on inherited grandchild pipe: elapsed={elapsed:?}"
         );
     }
 }
