@@ -29,17 +29,59 @@ function detectTermdGeneration() {
   return gen && /^\d+$/.test(gen) ? gen : undefined;
 }
 
-function sanitizeEnvToken(raw: string | undefined, maxLen: number): string {
-  return (raw ?? "").replace(/[\r\n\t]+/g, " ").trim().slice(0, maxLen);
-}
-
-function boundSeatContextNote(): string | undefined {
-  const taskId = sanitizeEnvToken(process.env.ORBIT_TASK_ID, 96);
-  const seatKey = sanitizeEnvToken(process.env.ORBIT_SEAT_KEY || process.env.ORBIT_ROLE, 64);
-  if (!/^[a-zA-Z0-9_-]+$/.test(taskId) || !/^[a-zA-Z0-9_:-]+$/.test(seatKey)) return undefined;
-  const sessionId = sanitizeEnvToken(process.env.ORBIT_SESSION_ID, 96);
-  const sessionPart = sessionId && !sessionId.includes("..") ? ` session=${sessionId}` : "";
-  return `[Orbit bound seat: task=${taskId} role=${seatKey}${sessionPart}] Already bound by Orbit; for task work read .orbit/tasks/${taskId}/state.md directly without asking which task or role to bind.`;
+function queryBoundSeatContext(cwd: string, sessionId?: string): Promise<string | undefined> {
+  return new Promise((resolve) => {
+    let done = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let out = "";
+    const finish = (value?: string) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve(value);
+    };
+    try {
+      const handle = detectPaneHandle();
+      const generation = detectTermdGeneration();
+      const args = [
+        "hook",
+        "context",
+        "--harness",
+        "pi",
+        "--cwd",
+        cwd,
+        "--pid",
+        String(process.pid),
+        ...(handle ? ["--handle", handle] : []),
+        ...(generation ? ["--generation", generation] : []),
+        ...(sessionId ? ["--agent-session-id", sessionId] : []),
+      ];
+      const child = spawn(ORBIT_BIN, args, {
+        stdio: ["ignore", "pipe", "ignore"],
+        windowsHide: true,
+      });
+      timer = setTimeout(() => {
+        try {
+          child.kill("SIGKILL");
+        } catch {
+          // ignore
+        }
+        finish(undefined);
+      }, REPORT_TIMEOUT_MS);
+      timer.unref?.();
+      child.stdout?.setEncoding("utf8");
+      child.stdout?.on("data", (chunk: string) => {
+        if (out.length < 2048) out += chunk;
+      });
+      child.once("error", () => finish(undefined));
+      child.once("close", (code) => {
+        const line = code === 0 ? out.trim() : "";
+        finish(line.startsWith("[Orbit bound seat:") ? line : undefined);
+      });
+    } catch {
+      finish(undefined);
+    }
+  });
 }
 
 // Serialize writes so a slow heartbeat cannot restore Working after agent_end.
@@ -208,9 +250,12 @@ export default function orbitSeatStatusExtension(pi: any): void {
     pi.on("before_agent_start", async (event: any, ctx: any) => {
       try {
         if (!shouldReportSession(ctx)) return;
-        const note = boundSeatContextNote();
-        if (!note || typeof event?.systemPrompt !== "string") return;
+        if (typeof event?.systemPrompt !== "string") return;
         if (event.systemPrompt.includes("[Orbit bound seat:")) return;
+        refreshSessionId(ctx);
+        const cwd = typeof ctx?.cwd === "string" && ctx.cwd.trim() ? ctx.cwd.trim() : process.cwd();
+        const note = await queryBoundSeatContext(cwd, currentSessionId);
+        if (!note) return;
         return { systemPrompt: `${event.systemPrompt}\n\n${note}` };
       } catch {
         // Never fail the Pi session.

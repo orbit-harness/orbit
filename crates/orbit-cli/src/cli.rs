@@ -1277,6 +1277,24 @@ pub(crate) enum ConfigCommands {
 pub(crate) enum HookCommands {
     /// Update a bound seat from flags or a piped native JSON event
     Report(HookReport),
+    /// Print verified bound-seat context for the current process (read-only)
+    Context(HookContext),
+}
+
+#[derive(Debug, clap::Args)]
+pub(crate) struct HookContext {
+    #[arg(long,value_parser=["agy","antigravity","pi","codex","claude-code","opencode"])]
+    pub harness: String,
+    #[arg(long)]
+    pub pid: Option<u32>,
+    #[arg(long)]
+    pub agent_session_id: Option<String>,
+    #[arg(long)]
+    pub cwd: Option<PathBuf>,
+    #[arg(long)]
+    pub handle: Option<String>,
+    #[arg(long)]
+    pub generation: Option<u64>,
 }
 
 #[derive(Debug, clap::Args)]
