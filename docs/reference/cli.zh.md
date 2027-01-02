@@ -89,12 +89,13 @@
 | `orbit acp config` | 查看/设置默认模型、思考档位及 Live 面板显示参数 |
 | `orbit acp logs --task <id>` | 输出合并后的 ACP 实时日志（`acp_events.jsonl`） |
 | `orbit role list\|show\|register\|retire\|restore` | 查看和管理 4 层 `ROLE.md` 角色注册表（内置 `planner`、`executor`、`reviewer`、`tracker`、`solo` 及 `--scope global\|repo\|task` 自定义角色，任务级配合 `--task <id>`） |
-| `orbit bind` / `unbind` / `seats` | 绑定/解绑/查看人类控制的角色席位（`--role`、`--slot <name>` 支持多席位 `<role>:<slot>`、`--notify` 绑定后立即通知在线 planner、`--transport herdr_pane\|rex_block\|tmux_pane\|acp\|external_card`、`--handle`、`--acp-session`、`--replace`）。`orbit seats` 严格只读，支持 `--current` 按当前终端窗格句柄（`$HERDR_PANE_ID`、`$REX_BLOCK`、`$TMUX_PANE`）确定性匹配，并合并 `.orbit/seat-status/` 运行时状态（`ACP > hook > probe`）：JSON 新增 skip-if-none 字段 `runtime_state`、`runtime_source`、`last_event`、`unacked`、`runtime_detail`；文本包含 `handle=` / `acp_session=`（存在时）及 `[live · working]`、`[live · stalled (compact)]`、`[crashed]`、`[unacked]` 等简洁徽标 |
+| `orbit bind` / `unbind` / `seats` | 绑定/解绑/查看人类控制的角色席位（`--role`、`--slot <name>` 支持多席位 `<role>:<slot>`、`--notify` 绑定后立即通知在线 planner、`--transport native_termd\|herdr_pane\|rex_block\|tmux_pane\|acp\|external_card`、`--handle`、`--acp-session`、`--new-session`、`--replace`）。`orbit seats` 严格只读，支持 `--current` 按当前终端窗格句柄（`$ORBIT_TERMD_TERM_ID`、`$HERDR_PANE_ID`、`$REX_BLOCK`、`$TMUX_PANE`）确定性匹配，并合并 `.orbit/seat-status/` 运行时状态（`ACP > hook > termd > probe`）：JSON 新增 skip-if-none 字段 `runtime_state`、`runtime_source`、`last_event`、`unacked`、`runtime_detail`；文本包含 `handle=` / `acp_session=`（存在时）及 `[live · working]`、`[live · stalled (compact)]`、`[crashed]`、`[unacked]` 等简洁徽标 |
 | `orbit hook report --harness <id>` | **内部 / 由 Hook 调用。** 由已安装的 Agent Hook 适配器调用，日常不必手跑。读取 stdin JSON 或 `--event`/`--state`/`--detail`/`--pid`/`--agent-session-id`/`--cwd`/`--handle`；支持 `antigravity`/`agy`、`pi`、`codex`、`claude-code`、`opencode`。写入 `.orbit/seat-status/<task_id>/<seat>.json` 易失状态且不改变 `board_revision`；antigravity 始终输出 `{}` |
 | `orbit seat retire` | 安全退休席位（`--task`、`--seat <role\|role:slot>`）：取消排队唤醒，并在 `Next` 或资源锁未交接前拒绝退休（可用 `--next` / `--release-claims` / `--force` 显式处理） |
-| `orbit mode` | 设置 `auto-wake`（默认；兼容别名 `always-on`）或 `manual`、`--acp-permissions`、`--max-hops`、`--reset-hops`（`--by` 可省略，默认 `human`） |
+| `orbit mode` | 设置 `auto-wake`（默认；兼容别名 `always-on`）或 `manual`、`--acp-permissions`、`--max-hops`（默认 `50`）、`--reset-hops`（`--by` 可省略，默认 `human`） |
 | `orbit wake` | 为已绑定角色显式入队唤醒（`--force` 可绕过草稿/忙碌软延迟，仍保留策略与席位检查） |
 | `orbit daemon start\|status\|stop\|tick` | 管理后台唤醒守护进程 `orbitd` |
+| `orbit termd serve\|ls\|stop` | 管理内置原生 PTY 服务端 `orbit-termd`（驱动 `native_termd` 席位与 `orbit tui`「智能体」内嵌终端） |
 | `orbit run` | 托管运行会话（启动自动绑定、退出自动解绑） |
 
 ---

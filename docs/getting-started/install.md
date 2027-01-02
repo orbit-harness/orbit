@@ -1,6 +1,6 @@
 # Install Orbit
 
-Orbit installs as a single Rust binary (`orbit`) that bundles the CLI, native 4-tab `orbit tui`, optional `orbitd` daemon, and all embedded templates and skills.
+Orbit installs as a single Rust binary (`orbit`) that bundles the CLI, native 4-tab `orbit tui` (with embedded `Agents` terminals), built-in `orbit termd` PTY server, optional `orbitd` wake daemon, and all embedded templates and skills.
 
 Three commands cover setup. They are not interchangeable:
 
@@ -96,7 +96,7 @@ On an interactive terminal, Orbit first **scans for an existing installation** a
     1. **Language *(single-choice)*:** `English` or `中文 (Chinese)` — sets the language for the rest of the wizard and persists `language` in `~/.config/orbit/settings.json` so `orbit tui` displays English or Chinese UI chrome (while keeping machine-parsed `state.md` keys English for cross-language compatibility).
     2. **Profile *(single-choice)*:** `Full` (CLI + `orbit tui` + all skills), `Core` (4 core-lifecycle skills), `Minimal` (CLI + router only), or `Custom` (multi-choice skill picker).
     3. **Harnesses *(multi-choice)*:** auto-detects installed harnesses (`antigravity`, `pi`, `codex`, `claude-code`, `opencode`), installs their skill/prompt adapters, and saves selected harnesses as your default `orbit acp doctor` allowlist.
-    4. **Wake Transport *(single-choice)*:** auto-detects installed terminal multiplexers (`herdr`, `rex`, `tmux`) and lets you choose `Auto` *(recommended)*, `herdr_pane`, `rex_block`, `tmux_pane`, `acp`, or `external_card`. Change anytime via `orbit transport use <backend>`.
+    4. **Wake Transport *(single-choice)*:** recommends **`Auto`** *(prefers `native_termd` first, then `herdr_pane` / `rex_block` / `tmux_pane` / `acp` / `external_card`)* and places **`Orbit Native termd (native_termd)`** right below it as the recommended zero-dependency native transport for `orbit tui`, alongside external multiplexer transports (`herdr_pane`, `rex_block`, `tmux_pane`), `acp`, and `external_card`. Change anytime via `orbit transport use <backend>`.
     5. **UI / TUI *(single-choice)*:** `Native orbit tui` *(recommended)*, `Native orbit tui + tmux popup shortcut`, or `CLI only`.
     6. **Confirm:** `Install`, `Dry-run` preview, `Back`, or `Cancel`.
   - **`[3] Cancel`**
@@ -151,7 +151,7 @@ orbit tui
 ```
 
 - If the directory is not initialized yet, `orbit tui` shows a native **Workspace Init** popup — press **`Enter`** to run `orbit init` automatically (or `Esc` to exit with zero files written).
-- Immediately after, `orbit tui` checks `orbitd` health (1-key `Enter` to start) and on an empty board lets you press **`n`** to create your first task.
+- Immediately after, `orbit tui` checks **`orbitd` & `termd`** health (1-key `Enter` to start both in the background — or start `orbitd` only), and on an empty board lets you press **`n`** to create your first task (or **`n`** in Tab `2` `Agents` to spawn a bound interactive agent).
 
 **CLI-only or headless setups** can initialize directly with `orbit init`:
 
@@ -175,12 +175,13 @@ orbit init
 
 ---
 
-## 4. `orbitd` wake daemon & safety boundary
+## 4. `orbitd` & `termd` daemons and safety boundary
 
-Passive reads, `orbit tui`, and `manual` handoffs work immediately. For automatic `auto-wake` role wake-ups, simply open **`orbit tui`** — its startup health scan detects if `orbitd` is stopped or stale and lets you start it in the background with one keypress (`Enter`). For headless / CLI-only setups without `orbit tui`, run:
+Passive reads, `orbit tui`, and `manual` handoffs work immediately. For automatic `auto-wake` role wake-ups and embedded `native_termd` agent sessions, simply open **`orbit tui`** — its startup health scan detects if `orbitd` or `orbit-termd` is stopped/stale and lets you start them in the background with one keypress (`Enter`). For headless / CLI-only setups without `orbit tui`, run:
 
 ```bash
 orbit daemon start --background --root /path/to/your-repo
+orbit termd serve   # optional: started automatically on demand by `orbit bind --transport native_termd --new-session` or `orbit tui`
 ```
 
 `trust.json` has been sunset — explicitly enabling `auto-wake` (`always-on` alias) on a task is your automation consent, while executable/socket path overrides remain global-only in `~/.config/orbit/settings.json`. See [Trust & Security](../reference/security.md) for the exact security boundary.

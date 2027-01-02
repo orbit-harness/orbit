@@ -2,7 +2,7 @@
 
 **Keep agents in orbit around a single shared board — 让多个 Agent 围绕同一块共享任务板轻量协同。**
 
-Orbit 是一套轻量、本地优先的多 Agent 协同层，**配合你现有的编程 Agent CLI（Antigravity、Pi、Codex CLI、Claude Code）一起使用**——不替代 Agent 原生终端界面，而是让同一任务内的多个角色共享任务板、清晰交接并相互自动唤醒。
+Orbit 是一套轻量、本地优先的多 Agent 协同层，**与你现有的编程 Agent CLI（Antigravity、Pi、Codex CLI、Claude Code、OpenCode）无缝配合**——让同一任务内的多个角色共享任务板、清晰交接并相互自动唤醒：既可以**通过原生 `native_termd` 直接内嵌在 `orbit tui` 的「智能体」标签页中运行（零外部终端复用器依赖）**，也可以作为侧边驾驶舱配合 **Herdr、Rex 或 tmux** 使用。
 
 按下面 3 步打开 `orbit tui`、创建第一个任务并启用自动唤醒——无论在 Git 仓库**还是**普通空目录都可以运行。
 
@@ -40,19 +40,19 @@ Orbit 是一套轻量、本地优先的多 Agent 协同层，**配合你现有�
 
 *需要升级或卸载？* 直接查看 [更新与卸载](getting-started/update-uninstall.md)（`orbit update` / `orbit uninstall` 或 `scripts/update.sh` / `scripts/uninstall.sh`）。
 
-### 2. 进入任意目录直接启动 `orbit tui`（自动初始化工作区并检测 `orbitd`）
+### 2. 进入任意目录直接启动 `orbit tui`（自动初始化工作区并检测 `orbitd` + `termd`）
 
-**为什么需要：** **`orbit tui`** 是纯 Rust 伴随式任务控制面板，放在你的编程 Agent CLI 旁边的侧栏窗格里一起使用——它**不会替代** Antigravity、Pi、Codex 或 Claude Code 原生的对话 TUI。现在无需先手动运行 `orbit init` 或 `orbit daemon start`。
+**为什么需要：** **`orbit tui`** 是纯 Rust 一体化驾驶舱（`看板`、`智能体`、`文件`、`差异`），既能监控任务与 Diff，也能通过内置 **`native_termd`** 直接承载交互式 Agent 终端（无需 `tmux`/`Herdr`/`Rex`），同时也支持放在外部复用器旁作为伴随面板。现在无需先手动运行 `orbit init`、`orbit daemon start` 或 `orbit termd serve`。
 **运行后会发生什么：**
 1. **内置工作区初始化弹窗（Workspace Init）：** 若目录尚无 `ORBIT.md` / `.orbit/`，`orbit tui` 会弹窗询问——按 **`Enter`** 自动执行 `orbit init`（支持 Git 仓库、linked worktree 或普通目录；按 `Esc` 零写入退出）。
-2. **`<1ms` 自动检测 `orbitd` 健康状态：** 若 `orbitd` 未启动或失效，直接弹出 **`orbitd Health Check`**，按 **`Enter`** 一键后台启动*（无 TUI 的纯命令行场景仍可手动运行 `orbit init` 与 `orbit daemon start --background --root .`）*。
-3. **空看板单键建任务：** 尚无活跃任务时，按 **`n`** 即可在 `orbit tui` 内直接弹出 **创建任务** 对话框。
+2. **`<1ms` 自动检测 `orbitd` 与 `termd` 健康状态：** 若 `orbitd`（或原生内嵌席位所需的 `orbit-termd`）未启动或失效，直接弹出 **`orbitd & termd Health Check`**，按 **`Enter`** 一键后台同时启动 **`orbitd + termd`** *（无 TUI 的纯命令行场景仍可手动运行 `orbit init` 与 `orbit daemon start --background --root .`）*。
+3. **单键建任务与拉起 Agent：** 空看板按 **`n`** 直接创建任务；切到 **`2 智能体（Agents）`** 按 **`n`** 即可直接在 `orbit tui` 内启动并绑定交互式编程 Agent！
 
 ```bash
 cd /path/to/your-repo && orbit tui
 ```
 
-*你应该看到：* 首次进入依次确认 **Workspace Init** → **`orbitd Health Check`**，随后进入 4 标签实时驾驶舱（`看板`、`实时`、`文件`、`差异`），左下角常驻显示 **`● orbitd · auto-wake 0/10`**（点击即可启动 `orbitd` 或切换 `auto-wake` / `manual`）：
+*你应该看到：* 首次进入依次确认 **Workspace Init** → **`orbitd & termd Health Check`**，随后进入 4 标签实时驾驶舱（`看板`、`智能体`、`文件`、`差异`），左下角常驻显示 **`● orbitd · ● termd · auto-wake 0/50`**（点击即可启动 `orbitd`/`termd` 或切换 `auto-wake` / `manual`）：
 
 ![Orbit TUI 看板四要素标注：Task、State、Role、Next](assets/tui-board-annotated.svg)
 
@@ -89,9 +89,9 @@ cd /path/to/your-repo && orbit tui
 
     *你应该看到：* 交互终端默认输出简洁可读文本（管道输出自动切换为 JSON，显式 `--format json` 始终优先）。脚本化用法见 [CLI 工作流指南](guides/cli-workflow.md)。
 
-=== "在 `orbit tui` 内直接创建"
+=== "在 `orbit tui` 内一站式创建与启动（零外部复用器）"
 
-    空看板上按 **`n`**（或随时按 `Ctrl-P` → **New task**）即可在驾驶舱内填写目标、可编辑任务 ID、`cowork`/`solo` 与 `auto-wake`/`manual` 并立即落盘。
+    空看板上按 **`n`**（或在 `2 智能体` 标签按 **`N`**，或随时按 `Ctrl-P` → **New task**）即可创建任务（`cowork`/`solo`、`auto-wake`/`manual`），随后在 **`2 智能体`** 按 **`n`** 直接用 `native_termd` 拉起并绑定交互式 Agent 终端。
 
 **下一步：** 继续阅读 [第一个任务](getting-started/first-task.md)（60 秒核心术语与传输协议说明）、[多 Agent 协同（Cowork）](getting-started/cowork.md) 组合 Planner 与 Executor，或 [多角色团队与角色注册表](guides/multi-role.md) 了解自定义角色与多席位协同。
 
@@ -99,22 +99,22 @@ cd /path/to/your-repo && orbit tui
 
 ## `orbit tui` 如何与你的 Agent CLI 配合使用
 
-**`orbit tui` 是伴随式任务驾驶舱，并不替代 Agent 原生 TUI。**
+**`orbit tui` 既可以作为原生一体化驾驶舱（通过 `native_termd` 在「智能体」标签页直接内嵌终端），也可以作为伴随面板与外部终端复用器并排运行。**
 
-- **你的 Agent CLI 继续负责：** 在 **Antigravity、Pi、Codex CLI 或 Claude Code** 中的日常对话、模型/思考档位控制与交互式编程体验。
-- **Orbit 负责提供：** 以任务为单位的共享真相（`.orbit/tasks/<id>/`）、角色席位绑定、`orbitd` 跨角色自动唤醒、实时 `working` / `review` 状态聚合（Agent 暂停等待命令授权时自动上浮提醒）、工作区 `文件` 浏览、6 层 Git `差异` 审计与人工决策卡。
-- **推荐搭配方式：** 在终端复用器（**Rex**、**Herdr** 或 **tmux**）中分屏——一侧打开 **`orbit tui`**，另一侧打开你的 **Planner** 和 **Executor** Agent CLI：
+- **原生内嵌模式（`native_termd`，推荐）：** 在 `orbit tui` 的 `2 智能体` 标签页直接拉起并绑定真实的 **Antigravity、Pi、Codex CLI、Claude Code 或 OpenCode** 交互式终端——零 `tmux`/`Herdr`/`Rex` 依赖，关闭重开 `orbit tui` 会话不断；按 **`Enter`/点击终端** 进入输入透传，按 **`Ctrl+]` `Esc`** 回到驾驶舱导航。
+- **外部终端复用器模式（`herdr_pane` / `rex_block` / `tmux_pane`）：** 更喜欢把 Agent 放在你原有的 **Rex**、**Herdr** 或 **tmux** 分屏里？把 **`orbit tui`** 放在一侧，用 `/bind-task` 或 `orbit bind` 绑定现有窗格即可：
 
 ![Rex 多 Agent 协同引导图：左侧 orbit tui 伴随驾驶舱、右上 Pi Executor、右下 Antigravity Planner 与 orbitd 自动唤醒闭环](assets/display-case01-guided.png)
 
 ### 任务内角色自动互唤醒（`orbitd`）
 
-在同一个任务内，不同角色（**Planner ↔ Executor ↔ Reviewer**）可以在执行 `orbit handoff` 后**自动唤醒对方**——无需人工来回复制粘贴上下文。Orbit 支持四种唤醒传输协议：
+在同一个任务内，不同角色（**Planner ↔ Executor ↔ Reviewer**）可以在执行 `orbit handoff` 后**自动唤醒对方**（默认连续 `50` 跳熔断保护，避免死循环）。Orbit 支持五种唤醒传输协议：
 
 | 传输协议 | 唤醒方式 | 是否支持实时观看？ |
 |---|---|---|
-| **`rex`**（`rex_block`）<br>**`herdr`**（`herdr_pane`）<br>**`tmux`**（`tmux_pane`）*（推荐）* | `orbitd` 直接向你已打开的交互式 Agent 窗格投递唤醒提示（内置流式输出与未发送草稿保护）。 | **支持实时观看**——直接在 Agent 原生 TUI 里看它实时输出，随时无缝接管同一会话。 |
-| **`acp`** *（ACP v1 JSON-RPC）* | `orbitd` 通过 JSON-RPC stdio 在后台无头执行被唤醒轮次（无需终端复用器）。 | **暂不支持终端实时观看**——需在 `orbit tui` 的 `2 实时` 标签观察进度与审批 `[PERM]`，若要直接对话需通过 Agent CLI 恢复对应会话。 |
+| **`native_termd`** *（Orbit 原生 — 推荐）* | 内置 `orbit termd` PTY 运行时；直接在 `orbit tui` 的 `2 智能体` 标签内嵌交互式 Agent TUI，零外部复用器并内置 OSC 7501/7577 保护。 | **支持——内嵌交互式 TUI**（关闭重开 `orbit tui` 后会话持续存活）。 |
+| **`herdr_pane`**（`herdr`）<br>**`rex_block`**（`rex`）<br>**`tmux_pane`**（`tmux`） | `orbitd` 直接向你已打开的外部复用器窗格投递唤醒提示（内置流式输出与未发送草稿保护）。 | **支持实时观看**——在外部 Herdr / Rex / tmux 窗格里实时查看并随时接管同一会话。 |
+| **`acp`** *（ACP v1 JSON-RPC）* | `orbitd` 通过 JSON-RPC stdio 在后台无头执行被唤醒轮次（无需终端窗格）。 | **流式转录监控**——在 `orbit tui` 的 `2 智能体` 标签观察进度与审批 `[PERM]`，若要直接对话需通过 Agent CLI 恢复对应会话。 |
 
 ---
 
@@ -145,11 +145,11 @@ Orbit 以 **`task`**（`.orbit/tasks/<id>/`）作为最小工作单元，一个�
 | 首个任务完整步骤、核心术语与传输协议 | [第一个任务](getting-started/first-task.md) |
 | 安装方式、交互向导与 `orbit init` | [安装指南](getting-started/install.md) |
 | 全局升级（`orbit update` / `update.sh`）与安全卸载（`orbit uninstall` / `uninstall.sh`） | [更新与卸载](getting-started/update-uninstall.md) |
-| 多 Agent `auto-wake` 协同（Herdr / Rex / tmux 与 ACP） | [多 Agent 协同（Cowork）](getting-started/cowork.md) |
+| 多 Agent `auto-wake` 协同（`native_termd`、Herdr / Rex / tmux 与 ACP） | [多 Agent 协同（Cowork）](getting-started/cowork.md) |
 | 自定义角色（`ROLE.md`）、多席位 `<role>:<slot>` 与静默提醒 | [多角色团队与角色注册表](guides/multi-role.md) |
 | 命令行交互与脚本自动化流程 | [CLI 工作流指南](guides/cli-workflow.md) |
 | 真实工作流与典型配方 | [典型用例](guides/use-cases.md) |
-| 4 标签终端驾驶舱（`看板` / `实时` / `文件` / `差异`） | [终端驾驶舱（`orbit tui`）](guides/tui.md) |
+| 4 标签终端驾驶舱（`看板` / `智能体` / `文件` / `差异`） | [终端驾驶舱（`orbit tui`）](guides/tui.md) |
 | 无头 ACP v1 自动唤醒（`orbitd`） | [ACP Always-On 自动唤醒](guides/acp-always-on.md) |
 | 全部按需显式技能 | [技能集](guides/skills.md) |
 | 配置文件与 CLI 命令参考 | [配置文件说明](reference/configuration.md) · [CLI 命令参考](reference/cli.md) |

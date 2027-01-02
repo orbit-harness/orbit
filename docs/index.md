@@ -2,7 +2,7 @@
 
 **Keep agents in orbit around a single shared board.**
 
-Orbit is a lightweight local-first coordination layer that runs **alongside** your existing coding-agent CLIs (**Antigravity, Pi, Codex CLI, Claude Code**) — letting multiple roles inside one task share state, hand off work cleanly, and automatically wake each other without replacing your agent's native TUI.
+Orbit is a lightweight local-first coordination layer that runs **with** your coding-agent CLIs (**Antigravity, Pi, Codex CLI, Claude Code, OpenCode**) — letting multiple roles inside one task share state, hand off work cleanly, and automatically wake each other either **directly embedded inside `orbit tui`'s `Agents` tab (`native_termd`, zero external multiplexer required)** or alongside your panes in **Herdr, Rex, or tmux**.
 
 Run these 3 steps to launch `orbit tui`, create your first task, and enable automatic wake-ups — works in any Git repository **or** plain empty folder.
 
@@ -40,19 +40,19 @@ Downloads the SHA-256 verified single `orbit` binary (bundling the CLI, the comp
 
 *Upgrading or removing Orbit later?* See [Update & Uninstall](getting-started/update-uninstall.md) (`orbit update` / `orbit uninstall` or `scripts/update.sh` / `scripts/uninstall.sh`).
 
-### 2. Enter any folder and start `orbit tui` (auto-inits workspace & checks `orbitd`)
+### 2. Enter any folder and start `orbit tui` (auto-inits workspace & checks `orbitd` + `termd`)
 
-**Why:** **`orbit tui`** is a pure-Rust mission-control cockpit that runs in a side terminal pane **alongside** your coding-agent CLIs — it does **not** replace Antigravity, Pi, Codex, or Claude Code's own interactive TUI. You no longer need to run `orbit init` or `orbit daemon start` manually first.
+**Why:** **`orbit tui`** is a pure-Rust mission-control cockpit (`Board`, `Agents`, `Files`, `Diff`) that both monitors tasks/diffs **and** hosts live embedded agent terminals via **`native_termd`** (zero `tmux`/`Herdr`/`Rex` required) — or runs cleanly in a side pane alongside your existing multiplexer. You no longer need to run `orbit init`, `orbit daemon start`, or `orbit termd serve` manually first.
 **What happens:**
 1. **Native Workspace Init popup:** If the directory does not have `ORBIT.md` / `.orbit/` yet, `orbit tui` asks to initialize it — press **`Enter`** to run `orbit init` (works in any Git repo, linked worktree, or plain folder; `Esc` exits with zero files written).
-2. **Instant `orbitd` Health Check (`<1ms`):** If `orbitd` is stopped or stale, `orbit tui` prompts to start it in the background with one **`Enter`** *(headless/CLI-only setups can still run `orbit init` and `orbit daemon start --background --root .`)*.
-3. **1-key task creation:** On an empty board, press **`n`** to open the native **Create Task** modal right inside `orbit tui`.
+2. **Instant `orbitd` & `termd` Health Check (`<1ms`):** If `orbitd` (or `orbit-termd` for native embedded seats) is stopped or stale, `orbit tui` prompts to start **`orbitd + termd`** in the background with one **`Enter`** *(headless/CLI-only setups can still run `orbit init` and `orbit daemon start --background --root .`)*.
+3. **1-key task creation & native agent spawn:** On an empty board press **`n`** to create your first task, or switch to Tab **`2` (`Agents`)** and press **`n`** (`Spawn & Bind Agent`) to launch an interactive coding agent directly inside `orbit tui`!
 
 ```bash
 cd /path/to/your-repo && orbit tui
 ```
 
-*What you should see:* On first run, the **Workspace Init** popup → **`orbitd Health Check`** → your live 4-tab cockpit (`Board`, `Live`, `Files`, `Diff`) with a permanent bottom-left **`● orbitd · auto-wake 0/10`** control bar (click either chip to start `orbitd` or toggle `auto-wake` / `manual`):
+*What you should see:* On first run, the **Workspace Init** popup → **`orbitd & termd Health Check`** → your live 4-tab cockpit (`Board`, `Agents`, `Files`, `Diff`) with a permanent bottom-left **`● orbitd · ● termd · auto-wake 0/50`** control bar (click any chip to start `orbitd`/`termd` or toggle `auto-wake` / `manual`):
 
 ![Orbit TUI Board annotated with Task, State, Role, and Next](assets/tui-board-annotated.svg)
 
@@ -89,32 +89,32 @@ Press `q` to quit `orbit tui` anytime.
 
     *What you should see:* Human-readable confirmation on a TTY (piped commands default to JSON, and explicit `--format json` always wins). See [CLI Workflow Guide](guides/cli-workflow.md) for scripted/non-TTY examples.
 
-=== "Inside `orbit tui`"
+=== "Inside `orbit tui` (Zero external multiplexer)"
 
-    Press **`n`** on an empty board (or `Ctrl-P` → **New task** anytime) to create a task with goal, auto-slugged ID, `cowork`/`solo`, and `auto-wake`/`manual` directly inside the cockpit.
+    Press **`n`** on an empty board (or **`N`** in Tab `2` `Agents`, or `Ctrl-P` → **New task**) to create a task (`cowork`/`solo`, `auto-wake`/`manual`), then press **`n`** in **`2 Agents`** to spawn and bind a live interactive agent (`native_termd`) directly inside `orbit tui`.
 
 **Next:** Follow [First Task](getting-started/first-task.md) for the 60-second Orbit glossary and wake transport guide, [Cowork (Multi-Agent)](getting-started/cowork.md) to pair a Planner and Executor, or [Multi-Role Teams & Role Registry](guides/multi-role.md) for custom roles and multi-seat teams.
 
 ---
 
-## How `orbit tui` works alongside your Agent CLIs
+## How `orbit tui` works with your Agent CLIs
 
-**`orbit tui` is a companion cockpit, not a replacement for your agent's TUI.**
+**Use `orbit tui` either as an all-in-one native cockpit (`Agents` tab via `native_termd`) or as a side-pane companion alongside your external multiplexer.**
 
-- **What your Agent CLI keeps owning:** Your normal interactive chat, prompt box, model/thinking controls, and coding experience inside **Antigravity, Pi, Codex CLI, or Claude Code**.
-- **What Orbit provides:** Shared per-task truth (`.orbit/tasks/<id>/`), role-seat binding, automatic cross-role wake-ups (`orbitd`), live `working` / `review` triage (including automatic alerts when an agent pauses for command authorization), workspace `Files`, 6-layer Git `Diff`, and HITL Decision Cards.
-- **How to run them together:** Open a terminal multiplexer (**Rex**, **Herdr**, or **tmux**) — place **`orbit tui`** in one side pane and your **Planner** / **Executor** agent CLIs in the other panes:
+- **Native embedded mode (`native_termd`, Recommended):** Spawn and bind your real interactive **Antigravity, Pi, Codex CLI, Claude Code, or OpenCode** TUIs directly inside `orbit tui` Tab `2` (`Agents`) — zero `tmux`/`Herdr`/`Rex` required, persistent across TUI restarts, with instant **`Enter`/click** into Terminal Passthrough and **`Ctrl+]` `Esc`** back to cockpit navigation.
+- **External multiplexer companion mode (`herdr_pane` / `rex_block` / `tmux_pane`):** Prefer keeping your agents in your own **Herdr**, **Rex**, or **tmux** splits? Put **`orbit tui`** in a side pane and bind your existing panes with `/bind-task` or `orbit bind`:
 
 ![Guided multi-agent workspace in Rex showing orbit tui side pane, Pi Executor CLI, Antigravity Planner CLI, and orbitd auto-wake loop](assets/display-case01-guided.png)
 
 ### Automatic role-to-role wake-ups (`orbitd`)
 
-Inside a single task, roles (**Planner ↔ Executor ↔ Reviewer**) can **wake each other automatically on `orbit handoff`** — no manual copy-pasting between terminals. Orbit supports four wake transports:
+Inside a single task, roles (**Planner ↔ Executor ↔ Reviewer**) can **wake each other automatically on `orbit handoff`** (up to `50` consecutive agent-to-agent wakes by default before pausing for human review). Orbit supports five wake transports:
 
 | Transport | How wake-ups work | Real-time watching? |
 |---|---|---|
-| **`rex`** (`rex_block`)<br>**`herdr`** (`herdr_pane`)<br>**`tmux`** (`tmux_pane`) *(Recommended)* | `orbitd` injects the wake prompt directly into your already-open interactive agent pane (with streaming & unsent-draft guards). | **Yes — real-time watching** inside your native agent TUI, plus instant human takeover in the exact same chat. |
-| **`acp`** *(ACP v1 JSON-RPC)* | `orbitd` runs the woken turn headlessly in the background over JSON-RPC stdio (no multiplexer required). | **No live terminal pane watching yet** — monitor turns & approve `[PERM]` gates in `orbit tui` Tab `2` (`Live`), and resume the agent's CLI session to converse directly. |
+| **`native_termd`** *(Orbit Native — Recommended)* | Built-in `orbit termd` PTY runtime; embeds interactive agent TUIs right inside `orbit tui` Tab `2` (`Agents`) with zero external multiplexer and native OSC 7501/7577 guards. | **Yes — embedded interactive TUI** inside `orbit tui` (survives closing/reopening `orbit tui`). |
+| **`herdr_pane`** (`herdr`)<br>**`rex_block`** (`rex`)<br>**`tmux_pane`** (`tmux`) | `orbitd` injects the wake prompt directly into your already-open external multiplexer pane (with streaming & unsent-draft guards). | **Yes — real-time watching** in your external Herdr / Rex / tmux pane, plus instant human takeover. |
+| **`acp`** *(ACP v1 JSON-RPC)* | `orbitd` runs the woken turn headlessly in the background over JSON-RPC stdio (no terminal pane required). | **Transcript streaming** — monitor turns & approve `[PERM]` gates in `orbit tui` Tab `2` (`Agents`), and resume the agent's CLI session to converse directly. |
 
 ---
 
@@ -145,11 +145,11 @@ Orbit organizes all work around a **`task`** (`.orbit/tasks/<id>/`). One task is
 | Step-by-step first task, Orbit terms & wake transports | [First Task](getting-started/first-task.md) |
 | Install channels, interactive wizard & `orbit init` | [Install](getting-started/install.md) |
 | Upgrade globally (`orbit update` / `update.sh`) & safe uninstall (`orbit uninstall` / `uninstall.sh`) | [Update & Uninstall](getting-started/update-uninstall.md) |
-| Multi-agent `auto-wake` Cowork (Herdr / Rex / tmux & ACP) | [Cowork (Multi-Agent)](getting-started/cowork.md) |
+| Multi-agent `auto-wake` Cowork (`native_termd`, Herdr/Rex/tmux & ACP) | [Cowork (Multi-Agent)](getting-started/cowork.md) |
 | Custom roles (`ROLE.md`), multi-seat `<role>:<slot>` & notify | [Multi-Role Teams & Role Registry](guides/multi-role.md) |
 | Shell-first interactive CLI & scripting workflow | [CLI Workflow Guide](guides/cli-workflow.md) |
 | Real-world workflows & recipes | [Use Cases & Recipes](guides/use-cases.md) |
-| 4-tab terminal cockpit (`Board`, `Live`, `Files`, `Diff`) | [Terminal Cockpit (`orbit tui`)](guides/tui.md) |
+| 4-tab terminal cockpit (`Board`, `Agents`, `Files`, `Diff`) | [Terminal Cockpit (`orbit tui`)](guides/tui.md) |
 | Headless ACP v1 wake-ups (`orbitd`) | [ACP Always-On](guides/acp-always-on.md) |
 | All explicit skills | [Skills Kit](guides/skills.md) |
 | Config files & CLI reference | [Configuration Files](reference/configuration.md) · [CLI Reference](reference/cli.md) |

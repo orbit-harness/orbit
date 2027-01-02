@@ -15,8 +15,8 @@ Orbit strictly separates two seat models (enforced by `orbit transport doctor`, 
 
 | Seat Model | Transports | Live Same-Session Window (`orbit watch`) | How Wakes Arrive |
 | --- | --- | --- | --- |
-| **Interactive Terminal** | `rex_block`, `herdr_pane`, `tmux_pane`, `native_termd` *(planned)* | **Yes** — jumps focus or attaches the same live terminal pane/block | Single-line wake prompt injected into the agent's live terminal input after readiness checks pass |
-| **Headless ACP / RPC** | `acp`, `pi_rpc` | **No** (`WatchTarget::NotSupported`) — monitor in `orbit tui` Tab `2` (`Live`) | JSON-RPC `session/resume` (or `session/load`) + `session/prompt` over stdio; no terminal input box |
+| **Interactive Terminal** | `native_termd` *(built-in, recommended)*, `herdr_pane`, `rex_block`, `tmux_pane` | **Yes** — embedded directly inside `orbit tui` `Agents` (`native_termd`), or focuses/attaches your live external pane | Single-line wake prompt injected into the agent's live terminal input after readiness checks pass |
+| **Headless ACP / RPC** | `acp`, `pi_rpc` | **No** (`WatchTarget::NotSupported`) — monitor in `orbit tui` Tab `2` (`Agents`) | JSON-RPC `session/resume` (or `session/load`) + `session/prompt` over stdio; no terminal input box |
 | **Managed / Fallback** | `orbit_pty`, `cold_resume`, `external_card` | **No** | In-process PTY, bounded cold resume, or Decision Card fallback |
 
 Default transport selection / fallback order:
@@ -36,7 +36,7 @@ orbit handoff / orbit wake
   │
   ▼  1. Policy & Enqueue (.orbit/inbox/<role>.jsonl)
   │     • task.execution_mode == always_on
-  │     • hop_count < max_hops (default 10) & !confirm_wake
+  │     • hop_count < max_hops (default 50) & !confirm_wake
   │     • target seat bound & live (else Decision Card)
   │     • records target_seat (seat / session ID) + origin_event_id + force flag
   │
@@ -105,7 +105,7 @@ If Agent B finishes and enqueues a wake while Agent A is still working, and Agen
 
 ## 3. Terminal & Transport Behavior Matrix
 
-| Condition / Signal | `rex_block` (Rex `1.0.1`, API `>= 31`) | `herdr_pane` (Herdr `0.7.4`, proto `>= 16`) | `tmux_pane` | `native_termd` *(planned, RFC 0004)* | `acp` (Headless JSON-RPC) |
+| Condition / Signal | `rex_block` (Rex `1.0.1`, API `>= 31`) | `herdr_pane` (Herdr `0.7.4`, proto `>= 16`) | `tmux_pane` | `native_termd` *(built-in `orbit termd`, recommended)* | `acp` (Headless JSON-RPC) |
 | --- | --- | --- | --- | --- | --- |
 | **Seat model** | Interactive Terminal | Interactive Terminal | Interactive Terminal | Interactive Terminal | Headless ACP |
 | **Handle format** | `rex://block:<uuid>[@<server>]` | `herdr://[<session>/]<pane_id>` | `%<pane_id>` (e.g. `%42`) | `termd://<term_id>` | `acp_session_id` (+ optional `cmd:...`) |

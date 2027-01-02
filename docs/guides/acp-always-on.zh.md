@@ -2,7 +2,7 @@
 
 Orbit 的 **`auto-wake`** 模式（兼容别名 `always-on` / `always_on`）让已绑定的 Planner 与 Executor 会话在 `orbit handoff` 时自动互相唤醒——**无需依赖 `tmux`**——底层统一基于 **Agent Client Protocol（ACP v1）** JSON-RPC stdio 通信。
 
-`orbitd` 绝不会擅自拉起未受控的 Agent 进程：每次唤醒只针对 `.orbit/sessions.json` 中由人类显式绑定的席位，受 `auto-wake`（`always_on`）与 `max_hops` 熔断器约束，并将执行过程实时流式推送到 `orbit tui` 的 `2 实时（Live）` 标签。
+`orbitd` 绝不会擅自拉起未受控的 Agent 进程：每次唤醒只针对 `.orbit/sessions.json` 中由人类显式绑定的席位，受 `auto-wake`（`always_on`）与 `max_hops` 熔断器约束，并将执行过程实时流式推送到 `orbit tui` 的 `2 智能体（Agents）` 标签。
 
 !!! tip "更希望在已打开的交互式终端里实时唤醒？"
     ACP 唤醒通过 JSON-RPC stdio 在后台无头执行，**不支持热加载到已打开的交互式 Agent 会话**。若希望唤醒直接出现在当前交互终端中、随时观看并对话，请优先使用 **`herdr_pane`**、**`rex_block`** 或 **`tmux_pane`**——详见 [多 Agent 协同（Cowork）](../getting-started/cowork.md)。
@@ -94,7 +94,7 @@ orbit mode --task my_task \
 | **`supervised`** *（默认）* | 每次工具权限请求都会暂停并生成决策卡，在 `orbit tui` 的 `2 实时` 标签按 `a`/`y`/`n`（或 `orbit card answer`）审批。 |
 | **`workspace_auto`** | 自动放行仓库与 linked worktree 内的安全读/改/测操作；遇到 `git push`、破坏性命令（`rm`/`mv`）、Shell 拼接/重定向、敏感文件（`~/.ssh`/`~/.aws`/`.env`）或越界路径时**依然暂停请人确认**。 |
 
-`max_hops`（默认 `10`）限制连续自治唤醒跳数；人类应答普通决策卡或执行 `orbit mode --reset-hops` 后自动归零。
+`max_hops`（默认 `50`）限制连续自治唤醒跳数；人类应答普通决策卡或执行 `orbit mode --reset-hops` 后自动归零。
 
 ---
 

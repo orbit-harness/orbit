@@ -16,7 +16,7 @@
 | **`handoff`（交接）** | 通过 `orbit handoff` 将当前 `State`、摘要与明确的下一步（`Next`）原子写入 `.orbit/tasks/<id>/state.md`。 |
 | **`stage` 与 `slice`** | 大任务的可选结构化拆分：`stages/NN_*.md` 存放阶段计划；`slice` 追踪可并行的子任务及其依赖。 |
 | **`harness`（宿主）** | 你使用的编程 Agent CLI（如 Antigravity、Pi、Codex CLI、Claude Code 或任意 ACP v1 宿主）。 |
-| **`transport`（传输协议）** | 交接时唤醒目标席位的方式：**实时终端同会话唤醒**（`herdr_pane`、`rex_block`、`tmux_pane`）、**无头 ACP**（`acp`）或**纯手动**（`external_card`）。 |
+| **`transport`（传输协议）** | 交接时唤醒目标席位的方式：**内置原生终端**（`native_termd`，直接内嵌在 `orbit tui`「智能体」页）、**外部终端复用器**（`herdr_pane`、`rex_block`、`tmux_pane`）、**无头 ACP**（`acp`）或**纯手动**（`external_card`）。 |
 | **`auto-wake` / `manual` 与 `orbitd`** | 任务执行模式（**默认 `auto-wake`**，兼容别名 `always-on`）：轻量级本地守护进程 `orbitd` 会在 `orbit handoff` 后自动唤醒下一角色；随时可通过 `orbit mode --task <id> --execution manual\|auto-wake` 或点击 `orbit tui` 左下角切换。 |
 | **`worktree` 与 `claim`** | 并行协作工具：Git linked worktree 隔离并行分支且自动共享同一 `.orbit/`；`claim` 用于给 GPU、端口等共享资源加互斥锁。 |
 
@@ -32,20 +32,21 @@
 
 ---
 
-## 选择唤醒传输协议（`herdr_pane` / `rex_block` / `tmux_pane` 对比 `acp`）
+## 选择唤醒传输协议（`native_termd`、外部复用器对比 `acp`）
 
-新建任务默认启用 **`auto-wake`**，启动 `orbitd`（打开 `orbit tui` 按 `Enter` 即可）后便会在交接时自动唤醒下一角色。按你的使用方式选择传输协议：
+新建任务默认启用 **`auto-wake`**（默认连续 `50` 次唤醒熔断），启动 `orbitd`（打开 `orbit tui` 按 `Enter` 即可）后便会在交接时自动唤醒下一角色。按你的使用方式选择传输协议：
 
 | 传输协议 | 交互体验 | 适用场景 |
 |---|---|---|
-| **`herdr_pane`** *（Herdr）*<br>**`rex_block`** *（Rex）*<br>**`tmux_pane`** *（tmux）* | **实时同会话唤醒（推荐）。** `orbitd` 直接把唤醒指令投递到你已经打开的交互式 Agent 终端窗格中。 | 日常 `cowork` 首选：直接在终端实时看流式输出，随时在同一对话里插话或批准命令。 |
-| **`acp`** *（ACP v1 JSON-RPC）* | **后台无头唤醒。** 无需终端复用器；在 `orbit tui` 的 `2 实时` 标签查看进度并审批 `[PERM]` 权限。 | 无需打开多个终端窗格的后台自动化或服务端执行场景。 |
-| **`external_card`** *（或 `--execution manual`）* | **纯手动切换。** 无需守护进程，由你手动切换窗口并提示各角色。 | 零自动化体验，或无复用器/ACP 的环境。 |
+| **`native_termd`** *（内置 `orbit termd` — 推荐）* | **零外部依赖的内嵌交互终端。** 直接在 `orbit tui` 的 `2 智能体` 标签页拉起并与多个 Agent 交互——无需 `tmux`/`Herdr`/`Rex`，关闭重开 `orbit tui` 会话仍存活。 | 默认单终端一体化工作流与日常 `cowork`：一个 `orbit tui` 窗口同时搞定看板、内嵌 Agent、文件与 Diff。 |
+| **`herdr_pane`** *（Herdr）*<br>**`rex_block`** *（Rex）*<br>**`tmux_pane`** *（tmux）* | **外部复用器实时同会话唤醒。** `orbitd` 直接把唤醒指令投递到你已经打开的外部终端窗格中。 | 更喜欢在自己的 Herdr / Rex / tmux 分屏中并排运行多个 Agent 并配合 `orbit tui`。 |
+| **`acp`** *（ACP v1 JSON-RPC）* | **后台无头唤醒。** 无需终端窗格；在 `orbit tui` 的 `2 智能体` 标签查看进度并审批 `[PERM]` 权限。 | 无需交互终端的后台自动化或服务端执行场景。 |
+| **`external_card`** *（或 `--execution manual`）* | **纯手动切换。** 无需守护进程，由你手动切换窗口并提示各角色。 | 零自动化体验，或受限环境。 |
 
 !!! warning "当前 `acp` 限制：不支持热加载到已打开的交互式 Agent 会话"
-    通过 **`acp`** 触发的唤醒是在后台通过 JSON-RPC stdio 无头执行的，**不会热加载到你当前已经打开的交互式 Agent 终端对话中**。你可以在 `orbit tui` 的 `2 实时` 标签观察执行进度；如果唤醒完成后想与该 Agent 直接对话，需要手动重新进入/恢复它自己的会话（例如 `agy --resume <id>`、`pi --session <id>`、`claude --resume <id>`）。
+    通过 **`acp`** 触发的唤醒是在后台通过 JSON-RPC stdio 无头执行的，**不会热加载到你当前已经打开的交互式 Agent 终端对话中**。你可以在 `orbit tui` 的 `2 智能体` 标签观察执行进度；如果唤醒完成后想与该 Agent 直接对话，需要手动重新进入/恢复它自己的会话（例如 `agy --resume <id>`、`pi --session <id>`、`claude --resume <id>`）。
 
-    如果你希望唤醒直接出现在**当前打开的交互式终端会话里**，请优先选用 **`herdr_pane`**、**`rex_block`** 或 **`tmux_pane`**。
+    如果你希望实时观看并随时直接输入，请优先选用 **`native_termd`**（内置推荐）或 **`herdr_pane`** / **`rex_block`** / **`tmux_pane`**。
 
 ---
 
@@ -99,7 +100,7 @@ orbit tui
 ```
 
 - 若目录尚未初始化，`orbit tui` 会自动弹出原生 **Workspace Init** 对话框——按 **`Enter`** 即可在 1 秒内生成 `ORBIT.md` 与 `.orbit/`（在 Git 仓库中会自动忽略，不污染 `git status`）。
-- 紧接着自动检查 `orbitd` 健康状态（按 `Enter` 一键后台启动），在空看板上按 **`n`** 即可直接创建第一个任务。
+- 紧接着自动检查 **`orbitd` 与 `termd`** 健康状态（按 `Enter` 一键后台同时启动），在空看板上按 **`n`** 即可直接创建第一个任务，或切到 **`2 智能体`** 按 **`n`** 直接拉起原生 Agent。
 
 *纯命令行不打开 `orbit tui`？* 也可以直接执行 `orbit init`：
 
@@ -112,13 +113,20 @@ cd /path/to/your-project && orbit init
 
 ---
 
-## 第 3 步 — 用 `/create-task` 冷启动第一个任务
+## 第 3 步 — 创建第一个任务（在 `orbit tui` 内或用 `/create-task`）
 
-在 **Herdr、Rex 或 tmux**（推荐）中打开你的编程 Agent，直接运行 **`/create-task`** —— 无需背诵任何 CLI 参数：
+任选最顺手的方式——**直接在 `orbit tui` 一站式完成**（内置 `native_termd`，零外部复用器）或在外部 Agent 对话里运行 **`/create-task`**：
 
-=== "引导式技能（推荐）"
+=== "在 `orbit tui` 内一站式创建与拉起（`native_termd` — 推荐）"
 
-    直接输入 `/create-task`（或把目标写在后面，例如 `/create-task 新增健康检查接口`）：
+    1. 空看板按 **`n`**（或按 **`2`** 进入「智能体」标签后按 **`N`**）打开 **Create Task**。
+    2. 填写目标，确认自动生成的 `snake_case` ID、`cowork`（或 `solo`）与 `auto-wake`，按 **`Enter`** 创建。
+    3. 在 **`2 智能体`** 标签按 **`n`**（**Spawn & Bind Agent**）直接用 `native_termd` 拉起并绑定你的 Harness（`antigravity`、`pi`、`codex`、`claude-code`、`opencode`）。
+    4. 按 **`Enter`**（或点击右侧终端区域）进入终端输入透传；按 **`Ctrl+]` 再按 `Esc`** 回到驾驶舱导航，再按 **`Tab`** 在左侧任务树与右侧终端之间切换。
+
+=== "引导式技能（`/create-task`）"
+
+    在编程 Agent 中直接输入 `/create-task`（或把目标写在后面，例如 `/create-task 新增健康检查接口`）：
 
     - **Antigravity / Claude Code：** `/create-task`
     - **Pi：** `/skill:create-task`
@@ -132,21 +140,22 @@ cd /path/to/your-project && orbit init
         - **协作模式：** `cowork（推荐）` 或 `solo`
         - **唤醒模式：** `auto-wake（推荐）` 或 `manual` *（无需 `trust.json` 即可直接启用）*
         - **绑定角色：** `planner（推荐）` / `executor` / `reviewer` / `tracker` / 自定义 `ROLE.md` / `跳过绑定` *（`solo` 模式自动绑定 `solo`；加 `--slot <name>` 可绑定多席位 `<role>:<slot>`）*
-        - **传输协议：** 优先列出已启用的实时终端传输（`herdr_pane`、`rex_block`、`tmux_pane`），其次为 `acp` 与 `external_card`
+        - **传输协议：** 优先列出 `native_termd` 与已启用的外部终端传输（`herdr_pane`、`rex_block`、`tmux_pane`），其次为 `acp` 与 `external_card`
     4. **原子落盘：** 自动生成 `.orbit/tasks/<id>/state.md`，并为所选角色执行 `orbit bind`（并通过 `orbit seats` 确认绑定成功）。
 
 === "交互式 CLI（无需技能）"
 
-    在交互终端直接运行不带参数的 `orbit init-task`，按引导选择目标 → 可编辑任务 ID → `cowork`/`solo` → `auto-wake`/`manual` → 可选立即绑定席位（或在 `orbit tui` 空看板直接按 **`n`**）：
+    在交互终端直接运行不带参数的 `orbit init-task`，按引导选择目标 → 可编辑任务 ID → `cowork`/`solo` → `auto-wake`/`manual` → 可选立即绑定席位：
 
     ```bash
     orbit init-task
     ```
 
-    脚本或非交互管道中可显式传入参数：
+    脚本或非交互管道中可显式传入参数（也可用 `--new-session` 直接拉起 `native_termd` 席位）：
 
     ```bash
     orbit init-task --task hello --goal "完成一处小改动并验证" --by planner --mode solo
+    orbit bind --task hello --role solo --transport native_termd --harness pi --new-session
     ```
 
 *你应该看到：* `.orbit/tasks/<id>/state.md` 已创建（`State: ready`；如通过 `/create-task` 选择了角色，同时会显示已绑定的席位）。
@@ -181,22 +190,20 @@ cd /path/to/your-project && orbit init
 
 ---
 
-## 第 5 步 — 打开 `orbit tui`（自动检测并提示拉起 `orbitd`）
-
-在 Agent CLI 旁边的侧栏窗格里启动 **`orbit tui`**（`orbit tui` 是配合 Antigravity / Pi / Codex / Claude Code 使用的伴随驾驶舱，并非替代它们）：
+## 第 5 步 — 在 `orbit tui` 中监控、对话与审查代码
 
 ```bash
 orbit tui
 ```
 
-启动时 `orbit tui` 会自动执行 `<1ms` 的 **`orbitd`** 健康检测；若 `orbitd` 尚未运行，直接在 **`orbitd Health Check`** 对话框按 **`Enter`** 即可一键后台启动（之后也随时可点左下角 `⚠ orbitd off` 启动，无需再手动输入 `orbit daemon start`）。
+启动时 `orbit tui` 会自动执行 `<1ms` 的 **`orbitd` 与 `termd`** 健康检测；若尚未运行，直接在 **`orbitd & termd Health Check`** 对话框按 **`Enter`** 即可一键后台启动（之后随时可点击左下角 `orbitd` / `termd` 状态块）。
 
 *你应该看到：*
 
-- **顶部栏：** 左侧高对比度胶囊突出显示当前聚焦任务（`◐ hello  working`），右侧固定展示 `看板  实时  文件  差异`。
+- **顶部栏：** 左侧面包屑显示当前聚焦任务（`◈ orbit / [● hello]`），右侧固定展示 `看板  智能体  文件  差异` 胶囊标签。
 - **左侧任务栏（看板模式）：** 按 `NEEDS YOU`（阻塞、待审批或待审核）与 `ACTIVE`（运行中/就绪）分组，实时旋转动画展示工作状态；当 Agent 停下请求授权脚本或让你做选择时，自动切为 `review` 并上浮到 `NEEDS YOU`。
-- **右侧主区：** 实时角色席位表、`state.md`、阶段计划以及 6 层 Git `差异`（标签 `4`）。
-- **左下角状态栏：** 跨 4 个标签页永久展示 **`● orbitd · auto-wake 0/10`**（或 `manual` / `⚠ orbitd off` / `⚠ orbitd stale`）——点击即可启动 `orbitd` 或切换 `auto-wake` / `manual`。随时按 `q` 退出。
+- **右侧主区：** 卡片化角色席位表（点击任意席位直达「智能体」终端）、活跃切片、近期协作动态（`state.md` + `effects.jsonl`）、`2 智能体` 内嵌交互终端、`3 文件` 浏览器，以及 `4 差异` 6 层 Git 审计（`Branch` 模式标题栏显示 `[<base>...<head>]`）。
+- **左下角状态栏：** 跨 4 个标签页永久展示 **`● orbitd · ● termd · auto-wake 0/50`**（或 `manual` / `○ orbitd off` / `⚠ orbitd stale`）——点击即可启动 `orbitd`/`termd` 或切换 `auto-wake` / `manual`。随时按 `q` 退出（`native_termd` Agent 会话在后台持续存活！）。
 
 *（仅用纯命令行不打开 `orbit tui`？可手动执行 `orbit daemon start --background --root .` 并用 `orbit status` 查看状态——交互终端默认输出易读文本，管道自动输出 JSON。）*
 
@@ -204,6 +211,6 @@ orbit tui
 
 ## 下一步
 
-- 准备用 **Herdr / Rex / tmux** 跑通 **Planner + Executor** 实时同会话 `auto-wake` 自动协同？继续阅读 [多 Agent 协同（Cowork）](cowork.md)。
+- 准备用内置 **`native_termd`**（或 Herdr / Rex / tmux）跑通 **Planner + Executor** 实时 `auto-wake` 自动协同？继续阅读 [多 Agent 协同（Cowork）](cowork.md)。
 - 查看并行 worktree、GPU/端口锁与无头 ACP 的完整配方：[典型用例](../guides/use-cases.md)。
 - 了解完整安装选项请参阅 [安装指南](install.md)；升级与安全卸载请参阅 [更新与卸载](update-uninstall.md)。

@@ -1,6 +1,6 @@
 # 安装指南
 
-Orbit 以单一 Rust 二进制（`orbit`）交付，内置 CLI、原生 4 标签 `orbit tui`、可选 `orbitd` 守护进程以及全部模板与技能。
+Orbit 以单一 Rust 二进制（`orbit`）交付，内置 CLI、原生 4 标签 `orbit tui`（含内嵌「智能体」终端）、内置 `orbit termd` PTY 服务端、可选 `orbitd` 守护进程以及全部模板与技能。
 
 安装相关有三条命令，职责不同：
 
@@ -94,7 +94,7 @@ orbit install --global
     1. **语言（单选）：** `English` 或 `中文 (Chinese)` —— 后续提示与 `orbit tui` 界面 chrome 自动切换，并将 `language` 持久化至 `~/.config/orbit/settings.json`（`state.md` 协议键保持英文以兼容跨语言 Agent）。
     2. **安装档位（单选）：** `Full`（CLI + `orbit tui` + 全部技能）、`Core`（4 个核心生命周期技能）、`Minimal`（仅 CLI 与路由）或 `Custom`（多选技能清单）。
     3. **目标 Harness（多选）：** 自动检测本机已装工具（`antigravity`、`pi`、`codex`、`claude-code`、`opencode`），安装技能/提示词适配器，并将其保存为 `orbit acp doctor` 默认检测列表。
-    4. **唤醒传输协议（单选）：** 自动探测本机已装终端复用器（`herdr`、`rex`、`tmux`），可选 `Auto` *（推荐）*、`herdr_pane`、`rex_block`、`tmux_pane`、`acp` 或 `external_card`。之后随时可用 `orbit transport use <backend>` 修改。
+    4. **唤醒传输协议（单选）：** 默认推荐 **`Auto`** *（优先顺序：`native_termd > herdr_pane > rex_block > tmux_pane > acp > external_card`）*，并紧随其后将 **`Orbit 原生 termd (native_termd)`** 置顶推荐作为 `orbit tui` 零外部依赖的原生传输，同时支持外部终端复用器（`herdr_pane`、`rex_block`、`tmux_pane`）、`acp` 与 `external_card`。之后随时可用 `orbit transport use <backend>` 修改。
     5. **UI / TUI（单选）：** `原生 orbit tui` *（推荐）*、`原生 orbit tui + tmux 弹窗快捷键` 或 `仅 CLI`。
     6. **确认：** `安装`、`预演（Dry-run）`、`返回` 或 `取消`。
   - **`[3] 取消`**
@@ -149,7 +149,7 @@ orbit tui
 ```
 
 - 若目录尚未初始化，`orbit tui` 会自动弹出原生 **Workspace Init** 弹窗——按 **`Enter`** 自动执行 `orbit init`（按 `Esc` 零写入退出）。
-- 紧接着自动检查 `orbitd` 健康状态（按 `Enter` 一键启动），空看板上按 **`n`** 即可创建第一个任务。
+- 紧接着自动检查 **`orbitd` 与 `termd`** 健康状态（按 `Enter` 一键后台同时启动两者，或仅启动 `orbitd`），空看板上按 **`n`** 即可创建第一个任务（或在 `2 智能体` 标签按 **`n`** 直接拉起绑定 Agent）。
 
 **纯 CLI 或无头环境**也可直接运行 `orbit init`：
 
@@ -173,12 +173,13 @@ orbit init
 
 ---
 
-## 4. `orbitd` 守护进程与安全边界
+## 4. `orbitd` 与 `termd` 守护进程与安全边界
 
-只读命令、`orbit tui` 和 `manual` 手动交接开箱即用。如需启用 `auto-wake` 自动唤醒，直接打开 **`orbit tui`** 即可——启动健康检测会自动发现未运行或失效的 `orbitd`，按 **`Enter`** 一键后台启动。仅在无 TUI 的纯命令行场景才需手动运行：
+只读命令、`orbit tui` 和 `manual` 手动交接开箱即用。如需启用 `auto-wake` 自动唤醒以及内嵌 `native_termd` Agent 会话，直接打开 **`orbit tui`** 即可——启动健康检测会自动发现未运行或失效的 `orbitd` / `orbit-termd`，按 **`Enter`** 一键后台启动。仅在无 TUI 的纯命令行场景才需手动运行：
 
 ```bash
 orbit daemon start --background --root /path/to/your-repo
+orbit termd serve   # 可选：运行 `orbit bind --transport native_termd --new-session` 或 `orbit tui` 时会自动按需启动
 ```
 
 旧版 `trust.json` 门槛已下线——在任务上显式启用 `auto-wake`（兼容别名 `always-on`）即代表自动化授权，而可执行文件/Socket 路径覆盖严格限定在全局 `~/.config/orbit/settings.json` 中。详见 [信任与安全](../reference/security.md)。
