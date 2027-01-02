@@ -2063,12 +2063,14 @@ fn live_u_retires_selected_native_or_external_seat_and_clean_exit_renders_exited
     assert_eq!(remaining.len(), 1);
     assert_eq!(remaining[0].seat_key(), "executor");
 
-    // B1 regression: rebinding `executor` to a new session while a stale confirmation action
-    // targets the old `session_id` must fail closed and return `None` for `native_term_id`.
+    // B1 regression: (a) different-session rebind AND (b) same-session_id `--replace` onto a
+    // new native termd handle must both fail closed, keep active claims intact, and return `None`
+    // for `native_term_id` so the replacement PTY is never terminated.
     let stale_exec_action = orbit_tui::v5_adapter::UnbindSeatAction {
         task_id: "agents_demo".to_string(),
         role: "executor".to_string(),
         session_id: "executor/stale_old".to_string(),
+        expected_binding: None,
     };
     let (stale_out, stale_term_id) =
         orbit_tui::v5_adapter::execute_unbind_seat_with_removed(root, &stale_exec_action);
@@ -2080,10 +2082,125 @@ fn live_u_retires_selected_native_or_external_seat_and_clean_exit_renders_exited
         stale_term_id.is_none(),
         "rejected stale retirement must never return a term_id to terminate"
     );
-    assert_eq!(
-        orbit_tui::v5_adapter::load_task_sessions(root, "agents_demo").len(),
-        1
+    let current_exec = orbit_tui::v5_adapter::load_task_sessions(root, "agents_demo")
+        .into_iter()
+        .find(|s| s.seat_key() == "executor")
+        .expect("current executor seat");
+    let captured_old_binding = orbit_actions::SeatBindingExpectation::from_record(&current_exec);
+    orbit_core::v5::sessions::bind_role_with_generation(
+        root,
+        BindRoleRequest {
+            task_id: "agents_demo".to_string(),
+            role: "executor".to_string(),
+            session_id: current_exec.session_id.clone(),
+            harness: Some("pi".to_string()),
+            transport: TransportKind::NativeTermd,
+            handle: Some("termd://term_replacement".to_string()),
+            acp_session_id: None,
+            cwd: Some(root.display().to_string()),
+            model: None,
+            thinking: None,
+            host: None,
+            pid: Some(std::process::id()),
+            replace: true,
+            liveness_override: None,
+        },
+        Some(9),
+        2.0,
+    )
+    .expect("same-session_id replace onto term_replacement");
+    let mut rw_claim = JsonlDirStorage::open(root, OpenMode::ReadWrite).unwrap();
+    let replacement_claim = rw_claim
+        .acquire_claim(orbit_core::storage::AcquireClaimRequest {
+            task_id: "agents_demo".to_string(),
+            slice_id: None,
+            session: current_exec.session_id.clone(),
+            resources: vec!["shared/replacement".to_string()],
+            job: "held by replacement".to_string(),
+            pid: Some(std::process::id()),
+            host: None,
+            ttl_seconds: Some(300),
+        })
+        .unwrap();
+    drop(rw_claim);
+    let same_id_stale_action = orbit_tui::v5_adapter::UnbindSeatAction {
+        task_id: "agents_demo".to_string(),
+        role: "executor".to_string(),
+        session_id: current_exec.session_id.clone(),
+        expected_binding: Some(captured_old_binding),
+    };
+    let (swap_out, swap_term_id) =
+        orbit_tui::v5_adapter::execute_unbind_seat_with_removed(root, &same_id_stale_action);
+    assert!(
+        !swap_out.ok,
+        "same-session_id handle swap must reject stale binding retirement"
     );
+    assert!(
+        swap_term_id.is_none(),
+        "rejected same-session_id swap must not return replacement term_id"
+    );
+    let after_swap_seats = orbit_tui::v5_adapter::load_task_sessions(root, "agents_demo");
+    assert_eq!(after_swap_seats.len(), 1);
+    assert_eq!(
+        after_swap_seats[0].handle.as_deref(),
+        Some("termd://term_replacement")
+    );
+    let ro_claim = JsonlDirStorage::open(root, OpenMode::ReadOnly).unwrap();
+    assert!(
+        ro_claim
+            .list_claims()
+            .unwrap()
+            .iter()
+            .any(|c| c.claim_id == replacement_claim.claim_id),
+        "claim held by same-session_id replacement must remain intact"
+    );
+
+    // W3 regression: with 18 seats, ConfirmUnbind must scroll the list while keeping the
+    // selected seat, native termd process termination warning, and confirm footer visible.
+    let many_seats: Vec<orbit_core::v5::sessions::SessionRecord> = (1..=18)
+        .map(|i| {
+            let mut rec = after_swap_seats[0].clone();
+            rec.slot = Some(i.to_string());
+            rec.session_id = format!("executor:{i}/s{i:02}");
+            rec.handle = Some(format!("termd://term_{i:02}"));
+            rec
+        })
+        .collect();
+    app.modal = Some(ModalState::ConfirmUnbind {
+        task_id: "agents_demo".to_string(),
+        seats: many_seats,
+        selected_idx: 16,
+    });
+    let backend_many = TestBackend::new(120, 40);
+    let mut term_many = Terminal::new(backend_many).unwrap();
+    term_many
+        .draw(|f| orbit_tui::views::render(&app, f))
+        .unwrap();
+    let many_screen: String = (0..40)
+        .map(|y| {
+            (0..120)
+                .map(|x| cell_text(term_many.backend().buffer(), x, y))
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        many_screen.contains("executor:17/s17"),
+        "selected seat 17 must be scrolled into view:\n{many_screen}"
+    );
+    assert!(
+        many_screen.contains("Stops native termd process"),
+        "native termd termination warning must remain pinned and unclipped for 18 seats:\n{many_screen}"
+    );
+    assert!(
+        many_screen.contains("confirm unbind/retire"),
+        "confirm footer must remain pinned and unclipped for 18 seats:\n{many_screen}"
+    );
+    assert!(
+        many_screen.contains("(17/18)"),
+        "scrolled ConfirmUnbind title must show position (17/18):\n{many_screen}"
+    );
+    app.modal = None;
 
     // 2. Live `u` works on an EXTERNAL seat (`ext_task` / `executor`) even when Board selected_task
     //    is still `agents_demo`, and confirming safely retires it (resetting stale Next -> human).

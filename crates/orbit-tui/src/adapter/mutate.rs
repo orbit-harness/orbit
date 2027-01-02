@@ -18,6 +18,7 @@ pub struct UnbindSeatAction {
     pub task_id: String,
     pub role: String,
     pub session_id: String,
+    pub expected_binding: Option<orbit_actions::SeatBindingExpectation>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -316,23 +317,30 @@ pub fn execute_unbind_seat_with_removed(
     root: &Path,
     req: &UnbindSeatAction,
 ) -> (MutationOutcome, Option<String>) {
-    match orbit_actions::retire_seat_for_session(
-        root,
-        orbit_actions::RetireSeatAction {
-            task_id: req.task_id.clone(),
-            seat: req.role.clone(),
-            actor: "solo/orbit-tui".to_string(),
-            new_next: None,
-            release_claims: true,
-            force: true,
-        },
-        &req.session_id,
-        2.0,
-    ) {
+    let action = orbit_actions::RetireSeatAction {
+        task_id: req.task_id.clone(),
+        seat: req.role.clone(),
+        actor: "solo/orbit-tui".to_string(),
+        new_next: None,
+        release_claims: true,
+        force: true,
+    };
+    let result = if let Some(ref expected) = req.expected_binding {
+        orbit_actions::retire_seat_for_binding(root, action, expected, 2.0)
+    } else {
+        orbit_actions::retire_seat_for_session(root, action, &req.session_id, 2.0)
+    };
+    match result {
         Ok(outcome) => {
-            let native_term_id = (outcome.removed.transport
-                == orbit_core::v5::sessions::TransportKind::NativeTermd
-                && outcome.removed.session_id == req.session_id)
+            let binding_ok = req
+                .expected_binding
+                .as_ref()
+                .map_or(outcome.removed.session_id == req.session_id, |exp| {
+                    exp.matches(&outcome.removed)
+                });
+            let native_term_id = (binding_ok
+                && outcome.removed.transport
+                    == orbit_core::v5::sessions::TransportKind::NativeTermd)
                 .then(|| {
                     outcome
                         .removed

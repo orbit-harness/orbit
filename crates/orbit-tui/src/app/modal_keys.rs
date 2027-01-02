@@ -711,6 +711,9 @@ impl AppState {
                                 task_id,
                                 role: seat.seat_key(),
                                 session_id: seat.session_id.clone(),
+                                expected_binding: Some(
+                                    orbit_actions::SeatBindingExpectation::from_record(seat),
+                                ),
                             }));
                             return actions;
                         }
