@@ -193,6 +193,10 @@ pub struct SessionSummary {
     pub rows: u16,
     pub liveness: TermLiveness,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signal: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub osc_7501_summary: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub osc_7501_updated_at_ms: Option<u64>,

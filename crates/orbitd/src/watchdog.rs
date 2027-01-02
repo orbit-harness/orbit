@@ -304,6 +304,26 @@ async fn crash_reason(
     if !is_local_host(seat.host.as_deref()) || seat.transport == TransportKind::ColdResume {
         return None;
     }
+    if seat.transport == TransportKind::NativeTermd
+        && let Some(handle) = seat.handle.as_deref()
+    {
+        match transport::native_termd::query_session_summary(handle, config).await {
+            Ok(Some(summary)) => match classify_termd_summary(seat, &summary) {
+                TermdSyncOutcome::CleanExit | TermdSyncOutcome::Live => return None,
+                TermdSyncOutcome::Crashed(reason) => return Some(reason),
+                TermdSyncOutcome::SessionNotFound => {
+                    return Some("native_termd session not found".into());
+                }
+            },
+            Ok(None) => {
+                return Some("native_termd session not found".into());
+            }
+            Err(_) => {
+                // `termd` unreachable right now; avoid false Crashed until live transport check.
+                return None;
+            }
+        }
+    }
     if seat.liveness == LivenessState::Exited
         || evaluate_pid_liveness(seat.pid, seat.host.as_deref()) == LivenessState::Exited
     {
@@ -317,32 +337,6 @@ async fn crash_reason(
             .await
             .is_none()
             .then(|| "agent process exited".into());
-    }
-    if seat.transport == TransportKind::NativeTermd
-        && let Some(handle) = seat.handle.as_deref()
-    {
-        match transport::native_termd::query_session_summary(handle, config).await {
-            Ok(Some(summary)) => {
-                if summary.liveness == orbit_protocol::TermLiveness::Exited {
-                    return Some("native_termd session exited".into());
-                }
-                if let Some(expected_gen) = seat.termd_generation
-                    && expected_gen != summary.generation
-                {
-                    return Some(format!(
-                        "native_termd generation mismatch (seat={expected_gen}, live={})",
-                        summary.generation
-                    ));
-                }
-            }
-            Ok(None) => {
-                return Some("native_termd session not found".into());
-            }
-            Err(_) => {
-                // `termd` unreachable right now; avoid false Crashed until live transport check.
-            }
-        }
-        return None;
     }
     if !transport::is_known_agent_harness(seat.harness.as_deref()) {
         return None;
@@ -534,32 +528,87 @@ fn parse_termd_osc7501_state(summary: &str) -> Option<State> {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum TermdSyncOutcome {
+    Live,
+    CleanExit,
+    SessionNotFound,
+    Crashed(String),
+}
+
+fn classify_termd_summary(
+    seat: &SessionRecord,
+    summary: &orbit_protocol::SessionSummary,
+) -> TermdSyncOutcome {
+    // Generation mismatch ALWAYS takes precedence over exit_code == 0 so a wrong-generation
+    // session can never be treated as a clean exit or heal an older crash.
+    if let Some(expected_gen) = seat.termd_generation
+        && expected_gen != summary.generation
+    {
+        return TermdSyncOutcome::Crashed(format!(
+            "native_termd generation mismatch (seat={expected_gen}, live={})",
+            summary.generation
+        ));
+    }
+    if summary.liveness == orbit_protocol::TermLiveness::Exited {
+        if summary.exit_code == Some(0) && summary.signal.is_none() {
+            return TermdSyncOutcome::CleanExit;
+        }
+        let reason = match (summary.exit_code, summary.signal.as_deref()) {
+            (Some(code), _) => format!("native_termd session exited (code {code})"),
+            (None, Some(sig)) => format!("native_termd session exited (signal {sig})"),
+            (None, None) => "native_termd session exited".to_string(),
+        };
+        return TermdSyncOutcome::Crashed(reason);
+    }
+    TermdSyncOutcome::Live
+}
+
+fn record_termd_clean_exit(
+    root: &Path,
+    seat: &SessionRecord,
+    expected_seq: u64,
+    now: u64,
+) -> Result<bool, OrbitError> {
+    update_wake_status(root, seat, now, |s, _| {
+        if s.seq != expected_seq {
+            return false;
+        }
+        s.source = Source::Termd;
+        s.state = State::Idle;
+        s.last_event = "session_end".into();
+        s.detail = "native_termd session exited cleanly (code 0)".into();
+        s.state_since_ms = now;
+        s.updated_at_ms = now;
+        s.pending_ack_ticket_id = None;
+        s.unacked = false;
+        s.ack_wait_for_idle = false;
+        s.deferred = None;
+        true
+    })
+}
+
 async fn sync_native_termd_osc_status(
     root: &Path,
     seat: &SessionRecord,
     config: &TransportConfig,
     now: u64,
-) -> Result<Option<String>, OrbitError> {
+    allow_osc_upsert: bool,
+) -> Result<TermdSyncOutcome, OrbitError> {
     if seat.transport != TransportKind::NativeTermd || !is_local_host(seat.host.as_deref()) {
-        return Ok(None);
+        return Ok(TermdSyncOutcome::Live);
     }
     let Some(handle) = seat.handle.as_deref() else {
-        return Ok(None);
+        return Ok(TermdSyncOutcome::Live);
     };
     match transport::native_termd::query_session_summary(handle, config).await {
         Ok(Some(summary)) => {
-            if summary.liveness == orbit_protocol::TermLiveness::Exited {
-                return Ok(Some("native_termd session exited".into()));
+            let outcome = classify_termd_summary(seat, &summary);
+            if outcome != TermdSyncOutcome::Live {
+                return Ok(outcome);
             }
-            if let Some(expected_gen) = seat.termd_generation
-                && expected_gen != summary.generation
-            {
-                return Ok(Some(format!(
-                    "native_termd generation mismatch (seat={expected_gen}, live={})",
-                    summary.generation
-                )));
-            }
-            if let Some(osc_summary) = summary.osc_7501_summary.as_deref()
+            if allow_osc_upsert
+                && let Some(osc_summary) = summary.osc_7501_summary.as_deref()
                 && let Some(state) = parse_termd_osc7501_state(osc_summary)
             {
                 let event_ts = summary.osc_7501_updated_at_ms.unwrap_or(now);
@@ -576,10 +625,10 @@ async fn sync_native_termd_osc_status(
                     let _ = upsert_seat_status(root, status)?;
                 }
             }
-            Ok(None)
+            Ok(TermdSyncOutcome::Live)
         }
-        Ok(None) => Ok(Some("native_termd session not found".into())),
-        Err(_) => Ok(None),
+        Ok(None) => Ok(TermdSyncOutcome::SessionNotFound),
+        Err(_) => Ok(TermdSyncOutcome::Live),
     }
 }
 
@@ -638,6 +687,17 @@ async fn inspect(
     if let Some(s) = &old
         && s.state == State::Crashed
     {
+        if seat.transport == TransportKind::NativeTermd
+            && sync_native_termd_osc_status(root, seat, config, now, false).await?
+                == TermdSyncOutcome::CleanExit
+        {
+            if record_termd_clean_exit(root, seat, s.seq, now)?
+                && task.cards.iter().any(|c| c.status == CardStatus::Pending)
+            {
+                resolve_crash_cards(root, seat)?;
+            }
+            return Ok(());
+        }
         if owns(&task, seat) {
             crash_card(root, seat, s)?
         }
@@ -646,23 +706,49 @@ async fn inspect(
     let clean_exit = old
         .as_ref()
         .is_some_and(|s| s.state == State::Idle && s.last_event == "session_end");
-    let termd_crash = if clean_exit {
-        None
-    } else {
-        let c = sync_native_termd_osc_status(root, seat, config, now).await?;
-        if c.is_none() && seat.transport == TransportKind::NativeTermd {
+    let termd_sync = if seat.transport == TransportKind::NativeTermd {
+        // Always consult native termd facts even if a `SessionEnd` hook already landed,
+        // so a subsequent non-zero exit / signal / generation mismatch is still detected.
+        let outcome = sync_native_termd_osc_status(root, seat, config, now, !clean_exit).await?;
+        if outcome == TermdSyncOutcome::Live && !clean_exit {
             old = current(root, seat);
         }
-        c
+        outcome
+    } else {
+        TermdSyncOutcome::Live
     };
-    let crash = if clean_exit {
-        None
-    } else if seat.transport == TransportKind::NativeTermd {
-        if seat_dead {
-            Some("agent process exited".into())
-        } else {
-            termd_crash
+    if !clean_exit && termd_sync == TermdSyncOutcome::CleanExit {
+        let seq = old.as_ref().map_or(0, |s| s.seq);
+        if record_termd_clean_exit(root, seat, seq, now)?
+            && task.cards.iter().any(|c| c.status == CardStatus::Pending)
+        {
+            resolve_crash_cards(root, seat)?;
         }
+        return Ok(());
+    }
+    let crash = if seat.transport == TransportKind::NativeTermd {
+        match termd_sync {
+            TermdSyncOutcome::CleanExit => None,
+            TermdSyncOutcome::Crashed(reason) => Some(reason),
+            TermdSyncOutcome::SessionNotFound => {
+                if clean_exit {
+                    None
+                } else {
+                    Some("native_termd session not found".into())
+                }
+            }
+            TermdSyncOutcome::Live => {
+                if clean_exit {
+                    None
+                } else if seat_dead {
+                    Some("agent process exited".into())
+                } else {
+                    None
+                }
+            }
+        }
+    } else if clean_exit {
+        None
     } else {
         crash_reason(seat, old.as_ref(), config).await
     };
@@ -1731,5 +1817,322 @@ esac
         assert!(saved.pending_ack_ticket_id.is_none());
         assert!(!saved.unacked);
         assert!(saved.acked_ticket_id.is_some());
+    }
+
+    #[test]
+    fn classify_termd_summary_distinguishes_clean_exit_from_crash() {
+        let mut f = Fixture::new("executor");
+        f.seat.transport = TransportKind::NativeTermd;
+        f.seat.termd_generation = Some(2);
+
+        let base = |liveness, exit_code, signal: Option<&str>, generation| {
+            orbit_protocol::SessionSummary {
+                term_id: "term_demo".into(),
+                generation,
+                holder_pid: Some(1234),
+                child_pid: Some(5678),
+                cols: 120,
+                rows: 40,
+                liveness,
+                exit_code,
+                signal: signal.map(str::to_string),
+                osc_7501_summary: None,
+                osc_7501_updated_at_ms: None,
+                draft_non_empty: false,
+                labels: Default::default(),
+                attached_clients: 0,
+            }
+        };
+
+        assert_eq!(
+            classify_termd_summary(
+                &f.seat,
+                &base(orbit_protocol::TermLiveness::Exited, Some(0), None, 2)
+            ),
+            TermdSyncOutcome::CleanExit
+        );
+        assert_eq!(
+            classify_termd_summary(
+                &f.seat,
+                &base(orbit_protocol::TermLiveness::Exited, Some(137), None, 2)
+            ),
+            TermdSyncOutcome::Crashed("native_termd session exited (code 137)".into())
+        );
+        assert_eq!(
+            classify_termd_summary(
+                &f.seat,
+                &base(
+                    orbit_protocol::TermLiveness::Exited,
+                    None,
+                    Some("SIGKILL"),
+                    2
+                )
+            ),
+            TermdSyncOutcome::Crashed("native_termd session exited (signal SIGKILL)".into())
+        );
+        assert_eq!(
+            classify_termd_summary(
+                &f.seat,
+                &base(orbit_protocol::TermLiveness::Exited, None, None, 2)
+            ),
+            TermdSyncOutcome::Crashed("native_termd session exited".into())
+        );
+        assert_eq!(
+            classify_termd_summary(
+                &f.seat,
+                &base(orbit_protocol::TermLiveness::Exited, Some(0), None, 3)
+            ),
+            TermdSyncOutcome::Crashed("native_termd generation mismatch (seat=2, live=3)".into())
+        );
+        assert_eq!(
+            classify_termd_summary(
+                &f.seat,
+                &base(orbit_protocol::TermLiveness::Live, None, None, 3)
+            ),
+            TermdSyncOutcome::Crashed("native_termd generation mismatch (seat=2, live=3)".into())
+        );
+        assert_eq!(
+            classify_termd_summary(
+                &f.seat,
+                &base(orbit_protocol::TermLiveness::Live, None, None, 2)
+            ),
+            TermdSyncOutcome::Live
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn native_termd_clean_exit_records_session_end_and_self_heals_stale_crash() {
+        use std::sync::{Arc, Mutex};
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::UnixListener;
+
+        let f = Fixture::new("executor");
+        let sock_path = std::path::PathBuf::from(format!(
+            "/tmp/orbit-wd-termd-{}-{}.sock",
+            std::process::id(),
+            now_epoch_ms()
+        ));
+        let _ = std::fs::remove_file(&sock_path);
+        let listener = UnixListener::bind(&sock_path).unwrap();
+
+        let summary_state = Arc::new(Mutex::new(orbit_protocol::SessionSummary {
+            term_id: "term_clean".into(),
+            generation: 1,
+            holder_pid: Some(std::process::id()),
+            child_pid: Some(999_999),
+            cols: 120,
+            rows: 40,
+            liveness: orbit_protocol::TermLiveness::Exited,
+            exit_code: Some(0),
+            signal: None,
+            osc_7501_summary: None,
+            osc_7501_updated_at_ms: None,
+            draft_non_empty: false,
+            labels: Default::default(),
+            attached_clients: 0,
+        }));
+        let srv_state = summary_state.clone();
+        let srv = tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let st = srv_state.clone();
+                tokio::spawn(async move {
+                    let mut reader = BufReader::new(stream);
+                    let mut hello_line = String::new();
+                    if reader.read_line(&mut hello_line).await.unwrap_or(0) == 0 {
+                        return;
+                    }
+                    let req: orbit_protocol::RpcRequest =
+                        orbit_protocol::decode_ndjson_line(hello_line.as_bytes()).unwrap();
+                    let params: orbit_protocol::HelloParams =
+                        serde_json::from_value(req.params.unwrap()).unwrap();
+                    let server_caps = orbit_protocol::ProtocolCapabilities::default();
+                    let hello = orbit_protocol::negotiate_termd_hello(
+                        &params,
+                        "mock-termd",
+                        "mock-1",
+                        &server_caps,
+                    )
+                    .unwrap();
+                    let resp = orbit_protocol::RpcResponse::ok(
+                        req.id,
+                        serde_json::to_value(hello).unwrap(),
+                    );
+                    let line = orbit_protocol::encode_ndjson_line(&resp).unwrap();
+                    let mut stream = reader.into_inner();
+                    let _ = stream.write_all(&line).await;
+                    let _ = stream.flush().await;
+
+                    let mut decoder = orbit_protocol::FrameDecoder::new();
+                    let mut buf = [0u8; 4096];
+                    loop {
+                        let n = match stream.read(&mut buf).await {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => n,
+                        };
+                        if decoder.try_push(&buf[..n]).is_err() {
+                            break;
+                        }
+                        while let Ok(Some(frame)) = decoder.next_frame() {
+                            if frame.kind == orbit_protocol::FrameKind::ControlJson
+                                && let Ok(rpc) = frame.decode_json::<orbit_protocol::RpcRequest>()
+                            {
+                                let summary = st.lock().unwrap().clone();
+                                let reply = orbit_protocol::RpcResponse::ok(
+                                    rpc.id,
+                                    serde_json::to_value(summary).unwrap(),
+                                );
+                                let encoded = orbit_protocol::Frame::control_json(&reply)
+                                    .unwrap()
+                                    .encode()
+                                    .unwrap();
+                                let _ = stream.write_all(&encoded).await;
+                                let _ = stream.flush().await;
+                            }
+                        }
+                    }
+                });
+            }
+        });
+
+        let mut seat = orbit_core::v5::sessions::bind_role_with_generation(
+            &f.cfg.root,
+            BindRoleRequest {
+                task_id: "demo".into(),
+                role: "executor".into(),
+                session_id: f.seat.session_id.clone(),
+                harness: Some("pi".into()),
+                transport: TransportKind::NativeTermd,
+                handle: Some("termd://term_clean".into()),
+                acp_session_id: None,
+                cwd: Some(f.cfg.root.display().to_string()),
+                model: None,
+                thinking: None,
+                host: None,
+                pid: Some(999_999),
+                replace: true,
+                liveness_override: None,
+            },
+            Some(1),
+            2.0,
+        )
+        .unwrap();
+        seat.liveness = LivenessState::Live;
+
+        let tcfg = TransportConfig {
+            termd_socket: Some(sock_path.display().to_string()),
+            ..Default::default()
+        };
+
+        // 1. Active working seat exits cleanly (code 0) -> records Idle + session_end, NO crash card.
+        let mut working = Status::new(&seat, State::Working, Source::Hook, now_epoch_ms());
+        working.last_event = "agent_start".into();
+        upsert_seat_status(&f.cfg.root, working).unwrap();
+        inspect(&f.cfg, &tcfg, &seat, now_epoch_ms() + 10)
+            .await
+            .unwrap();
+        let after_clean = current(&f.cfg.root, &seat).expect("clean exit status");
+        assert_eq!(after_clean.state, State::Idle);
+        assert_eq!(after_clean.last_event, "session_end");
+        assert!(f.task().cards.is_empty());
+
+        // 2. Stale false-positive Crashed + pending daemon:seat_crashed card self-heals on code 0.
+        let mut stale_crash = after_clean;
+        stale_crash.state = State::Crashed;
+        stale_crash.source = Source::Daemon;
+        stale_crash.last_event = "crashed".into();
+        stale_crash.detail = "native_termd session exited".into();
+        orbit_core::v5::seat_status::write_seat_status(&f.cfg.root, &stale_crash).unwrap();
+        crash_card(&f.cfg.root, &seat, &stale_crash).unwrap();
+        assert_eq!(f.task().cards.len(), 1);
+        assert_eq!(f.task().cards[0].status, CardStatus::Pending);
+
+        inspect(&f.cfg, &tcfg, &seat, now_epoch_ms() + 20)
+            .await
+            .unwrap();
+        let healed = current(&f.cfg.root, &seat).expect("healed status");
+        assert_eq!(healed.state, State::Idle);
+        assert_eq!(healed.last_event, "session_end");
+        assert_eq!(f.task().cards[0].status, CardStatus::Dismissed);
+
+        // 3. Non-zero exit (code 137) still marks Crashed and opens a wake-gate Decision Card.
+        summary_state.lock().unwrap().exit_code = Some(137);
+        let mut working2 = Status::new(&seat, State::Working, Source::Hook, now_epoch_ms() + 30);
+        working2.last_event = "agent_start".into();
+        upsert_seat_status(&f.cfg.root, working2).unwrap();
+        inspect(&f.cfg, &tcfg, &seat, now_epoch_ms() + 40)
+            .await
+            .unwrap();
+        let crashed = current(&f.cfg.root, &seat).expect("crashed status");
+        assert_eq!(crashed.state, State::Crashed);
+        assert_eq!(crashed.detail, "native_termd session exited (code 137)");
+        assert!(
+            f.task()
+                .cards
+                .iter()
+                .any(|c| c.status == CardStatus::Pending
+                    && c.context_refs.iter().any(|r| r == "daemon:seat_crashed"))
+        );
+
+        // 4. B2 regression: a prior `SessionEnd` hook (Idle + session_end) followed by a non-zero
+        //    exit or signal from native termd MUST still transition to Crashed and open a card.
+        for (exit_code, signal, expected_detail) in [
+            (Some(137), None, "native_termd session exited (code 137)"),
+            (
+                None,
+                Some("SIGKILL".to_string()),
+                "native_termd session exited (signal SIGKILL)",
+            ),
+        ] {
+            let mut ended = Status::new(&seat, State::Idle, Source::Hook, now_epoch_ms() + 100);
+            ended.last_event = "session_end".into();
+            orbit_core::v5::seat_status::write_seat_status(&f.cfg.root, &ended).unwrap();
+            resolve_crash_cards(&f.cfg.root, &seat).unwrap();
+            {
+                let mut guard = summary_state.lock().unwrap();
+                guard.liveness = orbit_protocol::TermLiveness::Exited;
+                guard.exit_code = exit_code;
+                guard.signal = signal;
+                guard.generation = 1;
+            }
+            inspect(&f.cfg, &tcfg, &seat, now_epoch_ms() + 110)
+                .await
+                .unwrap();
+            let post_hook_crash = current(&f.cfg.root, &seat).expect("post-hook crashed status");
+            assert_eq!(post_hook_crash.state, State::Crashed);
+            assert_eq!(post_hook_crash.detail, expected_detail);
+            assert!(
+                f.task()
+                    .cards
+                    .iter()
+                    .any(|c| c.status == CardStatus::Pending
+                        && c.context_refs.iter().any(|r| r == "daemon:seat_crashed")),
+                "expected pending crash card for {expected_detail}"
+            );
+        }
+
+        // 5. W1 regression: wrong generation with exit_code == 0 must NOT heal a Crashed seat.
+        {
+            let mut guard = summary_state.lock().unwrap();
+            guard.liveness = orbit_protocol::TermLiveness::Exited;
+            guard.exit_code = Some(0);
+            guard.signal = None;
+            guard.generation = 99;
+        }
+        inspect(&f.cfg, &tcfg, &seat, now_epoch_ms() + 150)
+            .await
+            .unwrap();
+        let still_crashed = current(&f.cfg.root, &seat).expect("still crashed");
+        assert_eq!(still_crashed.state, State::Crashed);
+        assert!(
+            f.task()
+                .cards
+                .iter()
+                .any(|c| c.status == CardStatus::Pending
+                    && c.context_refs.iter().any(|r| r == "daemon:seat_crashed"))
+        );
+
+        srv.abort();
+        let _ = std::fs::remove_file(&sock_path);
     }
 }

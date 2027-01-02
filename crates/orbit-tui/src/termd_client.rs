@@ -599,12 +599,13 @@ pub async fn stop_termd_oneshot(endpoint: &TermdEndpoint) -> Result<String, Stri
     }
 }
 
-/// One-shot rollback helper terminating an orphaned `termd` session if seat binding fails.
+/// One-shot helper terminating a `termd` session (rollback on bind failure or cleanup on seat retire).
 pub async fn terminate_session_oneshot(endpoint: &TermdEndpoint, term_id: &str) {
     let Ok(stream) = connect_platform(endpoint).await else {
         return;
     };
-    let Ok((mut stream, _decoder, _hello)) = perform_hello(stream, ClientRole::Interactive).await
+    let Ok((mut stream, mut decoder, _hello)) =
+        perform_hello(stream, ClientRole::Interactive).await
     else {
         return;
     };
@@ -613,10 +614,35 @@ pub async fn terminate_session_oneshot(endpoint: &TermdEndpoint, term_id: &str) 
         METHOD_SESSION_TERMINATE,
         Some(json!({ "term_id": term_id })),
     );
-    if let Ok(encoded) = Frame::control_json(&req).and_then(|f| f.encode()) {
-        let _ = stream.write_all(&encoded).await;
-        let _ = stream.flush().await;
+    let Ok(encoded) = Frame::control_json(&req).and_then(|f| f.encode()) else {
+        return;
+    };
+    if stream.write_all(&encoded).await.is_err() || stream.flush().await.is_err() {
+        return;
     }
+    let mut buf = [0u8; 4096];
+    let _ = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            while let Ok(Some(f)) = decoder.next_frame() {
+                if f.kind == FrameKind::ControlJson
+                    && f.channel_id == 0
+                    && let Ok(r) = f.decode_json::<RpcResponse>()
+                    && r.id == json!(2)
+                {
+                    return;
+                }
+            }
+            match stream.read(&mut buf).await {
+                Ok(0) | Err(_) => return,
+                Ok(n) => {
+                    if decoder.try_push(&buf[..n]).is_err() {
+                        return;
+                    }
+                }
+            }
+        }
+    })
+    .await;
 }
 
 enum PendingRpc {

@@ -1098,10 +1098,16 @@ impl AppState {
                 mut selected_idx,
             } => {
                 let inner = inner_rect(popup);
+                let (win_start, win_end) = crate::views::modals::confirm_unbind_scroll_window(
+                    seats.len(),
+                    selected_idx,
+                    inner.height,
+                );
                 let start_y = inner.y.saturating_add(2);
                 if row >= start_y {
-                    let idx = (row - start_y) as usize;
-                    if idx < seats.len() {
+                    let rel = (row - start_y) as usize;
+                    let idx = win_start.saturating_add(rel);
+                    if idx < win_end && idx < seats.len() {
                         selected_idx = idx;
                     }
                 }

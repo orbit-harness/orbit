@@ -423,7 +423,7 @@ pub fn render(state: &AppState, modal: &ModalState, frame: &mut Frame, area: Rec
                 ),
                 cmd(
                     "i / r / u".to_string(),
-                    "Seat details / restart exited / unbind seat",
+                    "Seat details / restart exited / retire seat",
                 ),
                 cmd(
                     "m / v / t / f / R".to_string(),
@@ -542,18 +542,34 @@ pub fn render(state: &AppState, modal: &ModalState, frame: &mut Frame, area: Rec
             seats,
             selected_idx,
         } => {
-            let popup = centered_rect(68, 12, area);
+            let popup = centered_rect(78, (seats.len() as u16 + 8).clamp(12, 20), area);
             frame.render_widget(Clear, popup);
+            let inner_h = crate::layout::inner_rect(popup).height;
+            let (win_start, win_end) =
+                confirm_unbind_scroll_window(seats.len(), *selected_idx, inner_h);
             let mut lines = vec![
                 Line::styled(
-                    format!("Unbind a bound role seat from task '{task_id}'?"),
+                    format!("Retire & unbind a bound seat from task '{task_id}'?"),
                     Style::default()
                         .fg(theme.warning)
                         .add_modifier(Modifier::BOLD),
                 ),
                 Line::default(),
             ];
-            for (idx, seat) in seats.iter().enumerate() {
+            let task_runtime = state
+                .task_live
+                .get(task_id)
+                .map(|snap| &snap.runtime)
+                .or_else(|| {
+                    (state.selected_task.as_deref() == Some(task_id.as_str()))
+                        .then_some(&state.live_runtime)
+                });
+            for (idx, seat) in seats
+                .iter()
+                .enumerate()
+                .skip(win_start)
+                .take(win_end.saturating_sub(win_start))
+            {
                 let marker = if idx == *selected_idx { ">" } else { " " };
                 let style = if idx == *selected_idx {
                     Style::default()
@@ -563,29 +579,77 @@ pub fn render(state: &AppState, modal: &ModalState, frame: &mut Frame, area: Rec
                 } else {
                     Style::default().fg(theme.fg)
                 };
+                let seat_key = seat.seat_key();
+                let status_label = task_runtime
+                    .and_then(|rt| rt.role_activity.get(&seat_key).copied())
+                    .filter(|a| {
+                        matches!(
+                            a,
+                            crate::v5_adapter::RoleActivity::Crashed
+                                | crate::v5_adapter::RoleActivity::Exited
+                                | crate::v5_adapter::RoleActivity::Stalled
+                        )
+                    })
+                    .map(crate::v5_adapter::RoleActivity::label)
+                    .unwrap_or_else(|| seat.liveness.as_str());
                 lines.push(Line::styled(
                     format!(
                         "  {marker} {:<10} {} [{}] ({})",
-                        seat.role,
+                        seat_key,
                         seat.session_id,
-                        seat.liveness.as_str(),
+                        status_label,
                         seat.transport.as_str()
                     ),
                     style,
                 ));
             }
             lines.push(Line::default());
+            let selected_is_native = seats.get(*selected_idx).is_some_and(|s| {
+                s.transport == orbit_core::v5::sessions::TransportKind::NativeTermd
+            });
+            let (note_text, note_color) = if selected_is_native {
+                (
+                    "  Stops native termd process; cancels wakes, releases claims, resets Next.",
+                    theme.warning,
+                )
+            } else {
+                (
+                    "  Cancels queued wakes, releases claims, resets stale Next -> human.",
+                    theme.muted,
+                )
+            };
+            lines.push(Line::styled(note_text, Style::default().fg(note_color)));
             lines.push(Line::styled(
-                "  [↑/↓] select seat · [y / Enter] confirm unbind · [n / Esc] cancel",
+                "  [↑/↓] select seat · [y / Enter] confirm unbind/retire · [n / Esc] cancel",
                 Style::default().fg(theme.accent),
             ));
+            let title = if win_end.saturating_sub(win_start) < seats.len() {
+                format!(
+                    " Confirm Seat Unbind / Retire ({}/{}) ",
+                    selected_idx.saturating_add(1).min(seats.len()),
+                    seats.len()
+                )
+            } else {
+                " Confirm Seat Unbind / Retire ".to_string()
+            };
             let p = Paragraph::new(lines).block(modal_block(
-                " Confirm Seat Unbind ".to_string(),
+                title,
                 Style::default().fg(theme.error),
                 theme,
                 &sym,
             ));
             frame.render_widget(p, popup);
+            let visible_seats = win_end.saturating_sub(win_start);
+            if visible_seats < seats.len() {
+                let inner = crate::layout::inner_rect(popup);
+                let list_area = Rect::new(
+                    inner.x,
+                    inner.y.saturating_add(2),
+                    inner.width,
+                    visible_seats as u16,
+                );
+                render_modal_scrollbar(frame, list_area, state, seats.len(), win_start);
+            }
         }
         ModalState::WorkspaceInit {
             target_dir,
@@ -1199,6 +1263,30 @@ pub fn render(state: &AppState, modal: &ModalState, frame: &mut Frame, area: Rec
             frame.render_widget(p, popup);
         }
     }
+}
+
+/// Compute the `[start, end)` visible seat slice for `ModalState::ConfirmUnbind` so the
+/// selected seat, warning disclosure, and action footer always stay visible inside the popup.
+pub(crate) fn confirm_unbind_scroll_window(
+    total: usize,
+    selected: usize,
+    inner_height: u16,
+) -> (usize, usize) {
+    if total == 0 {
+        return (0, 0);
+    }
+    // Fixed chrome inside ConfirmUnbind: header (1) + blank (1) + blank (1) + warning (1) + footer (1) = 5 rows.
+    let visible = (inner_height as usize).saturating_sub(5).max(1);
+    if total <= visible {
+        return (0, total);
+    }
+    let clamped_sel = selected.min(total - 1);
+    let half = visible / 2;
+    let start = clamped_sel
+        .saturating_sub(half)
+        .min(total.saturating_sub(visible));
+    let end = (start + visible).min(total);
+    (start, end)
 }
 
 fn render_modal_scrollbar(

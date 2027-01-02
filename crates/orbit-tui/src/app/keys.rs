@@ -409,15 +409,8 @@ impl AppState {
                 self.set_toast(ToastLevel::Info, "Refreshed Live ACP stream");
                 Vec::new()
             }
-            KeyCode::Char('u')
-                if self.active_mode == ViewMode::Live
-                    && self.selected_native_term_id().is_some_and(|tid| {
-                        self.term_mirrors
-                            .get(&tid)
-                            .is_some_and(|m| m.exited.is_some())
-                    }) =>
-            {
-                self.open_confirm_unbind_modal();
+            KeyCode::Char('u') if self.active_mode == ViewMode::Live => {
+                self.open_confirm_unbind_modal_for_live_selection();
                 Vec::new()
             }
             KeyCode::Char('f') if self.active_mode == ViewMode::Live => {

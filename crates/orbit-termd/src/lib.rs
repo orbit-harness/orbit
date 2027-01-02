@@ -90,4 +90,58 @@ mod tests {
         drop(client);
         let _ = srv_task.await;
     }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn session_summary_exposes_clean_and_nonzero_exit_codes() {
+        use tokio::time::{Duration, sleep};
+
+        let server = TermdServer::new(ServerConfig::default());
+        let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+        let srv = server.clone();
+        let srv_task = tokio::spawn(async move {
+            let _ = serve_connection(srv, server_io).await;
+        });
+
+        let mut client =
+            TermdClient::connect_stream(client_io, "termd-exit-code-test", ClientRole::Interactive)
+                .await
+                .expect("handshake");
+
+        for expected_code in [0i32, 7i32] {
+            let created = client
+                .create_session(&SessionCreateParams {
+                    cwd: std::env::temp_dir().display().to_string(),
+                    argv: vec![
+                        "/bin/sh".to_string(),
+                        "-c".to_string(),
+                        format!("exit {expected_code}"),
+                    ],
+                    env: BTreeMap::new(),
+                    cols: 80,
+                    rows: 24,
+                    labels: BTreeMap::new(),
+                })
+                .await
+                .expect("create_session");
+
+            let mut final_summary = None;
+            for _ in 0..80 {
+                let s = client.get_session(&created.term_id).await.expect("get");
+                if s.liveness == TermLiveness::Exited {
+                    final_summary = Some(s);
+                    break;
+                }
+                sleep(Duration::from_millis(25)).await;
+            }
+            let summary = final_summary.expect("child process should exit promptly");
+            assert_eq!(summary.liveness, TermLiveness::Exited);
+            assert_eq!(summary.exit_code, Some(expected_code));
+            assert!(summary.signal.is_none());
+            let _ = client.terminate_session(&created.term_id).await;
+        }
+
+        drop(client);
+        let _ = srv_task.await;
+    }
 }

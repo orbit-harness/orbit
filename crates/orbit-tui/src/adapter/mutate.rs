@@ -18,6 +18,7 @@ pub struct UnbindSeatAction {
     pub task_id: String,
     pub role: String,
     pub session_id: String,
+    pub expected_binding: Option<orbit_actions::SeatBindingExpectation>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -305,30 +306,88 @@ pub fn execute_wake_role(root: &Path, req: &WakeRoleAction) -> MutationOutcome {
 }
 
 pub fn execute_unbind_seat(root: &Path, req: &UnbindSeatAction) -> MutationOutcome {
-    match orbit_actions::unbind_seat(
-        root,
-        UnbindRoleRequest {
-            task_id: req.task_id.clone(),
-            role: req.role.clone(),
-            session_id: Some(req.session_id.clone()),
-            force: true,
-        },
-        2.0,
-    ) {
-        Ok(removed) => MutationOutcome {
-            ok: true,
-            exit_code: 0,
-            label: "unbind".into(),
-            message: format!(
-                "Unbound role '{}' ({}) from task {}",
-                removed.role, removed.session_id, removed.task_id
-            ),
-        },
-        Err(e) => MutationOutcome {
-            ok: false,
-            exit_code: e.code,
-            label: "unbind".into(),
-            message: e.message,
-        },
+    execute_unbind_seat_with_removed(root, req).0
+}
+
+/// Safely retire the exact confirmed `(task_id, role, session_id)` binding and return
+/// the removed `native_termd` `term_id` (if and only if that exact removed binding used
+/// `TransportKind::NativeTermd`), preventing stale-modal rebind races from terminating a
+/// replacement session.
+pub fn execute_unbind_seat_with_removed(
+    root: &Path,
+    req: &UnbindSeatAction,
+) -> (MutationOutcome, Option<String>) {
+    let action = orbit_actions::RetireSeatAction {
+        task_id: req.task_id.clone(),
+        seat: req.role.clone(),
+        actor: "solo/orbit-tui".to_string(),
+        new_next: None,
+        release_claims: true,
+        force: true,
+    };
+    let result = if let Some(ref expected) = req.expected_binding {
+        orbit_actions::retire_seat_for_binding(root, action, expected, 2.0)
+    } else {
+        orbit_actions::retire_seat_for_session(root, action, &req.session_id, 2.0)
+    };
+    match result {
+        Ok(outcome) => {
+            let binding_ok = req
+                .expected_binding
+                .as_ref()
+                .map_or(outcome.removed.session_id == req.session_id, |exp| {
+                    exp.matches(&outcome.removed)
+                });
+            let native_term_id = (binding_ok
+                && outcome.removed.transport
+                    == orbit_core::v5::sessions::TransportKind::NativeTermd)
+                .then(|| {
+                    outcome
+                        .removed
+                        .handle
+                        .as_deref()
+                        .and_then(crate::termd_client::parse_termd_handle)
+                })
+                .flatten();
+            let mut extras = Vec::new();
+            if outcome.cancelled_wakes > 0 {
+                extras.push(format!("cancelled {} wake(s)", outcome.cancelled_wakes));
+            }
+            if !outcome.released_claim_ids.is_empty() {
+                extras.push(format!(
+                    "released {} claim(s)",
+                    outcome.released_claim_ids.len()
+                ));
+            }
+            if outcome.new_next.is_some() {
+                extras.push("reset Next to human".to_string());
+            }
+            let suffix = if extras.is_empty() {
+                " (retired)".to_string()
+            } else {
+                format!(" (retired; {})", extras.join(", "))
+            };
+            (
+                MutationOutcome {
+                    ok: true,
+                    exit_code: 0,
+                    label: "retire".into(),
+                    message: format!(
+                        "Unbound role '{}' ({}) from task {}{suffix}",
+                        outcome.seat_key, outcome.session_id, outcome.task_id
+                    ),
+                },
+                native_term_id,
+            )
+        }
+        Err(e) => (
+            MutationOutcome {
+                ok: false,
+                exit_code: e.code,
+                label: "retire".into(),
+                message: e.message,
+            },
+            None,
+        ),
     }
 }

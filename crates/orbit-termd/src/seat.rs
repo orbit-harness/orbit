@@ -696,6 +696,8 @@ impl SeatActor {
             cols: self.arb.cols,
             rows: self.arb.rows,
             liveness: self.arb.facts.liveness,
+            exit_code: self.arb.facts.exit_code,
+            signal: self.arb.facts.signal.clone(),
             osc_7501_summary: self.scanner.osc_7501_summary(),
             osc_7501_updated_at_ms: self.scanner.osc_7501_updated_at_ms(),
             draft_non_empty: self.arb.facts.draft_non_empty,

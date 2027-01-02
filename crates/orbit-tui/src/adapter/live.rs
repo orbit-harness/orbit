@@ -410,6 +410,9 @@ pub(super) fn unclaimed_fallback_bucket(
 // The writer arbitrates ACP vs hook and sequence-checks watchdog transitions.
 // Never revive a replaced session, or let a probe-only delivery stamp hide a transcript.
 pub(crate) fn runtime_activity(s: &SeatRuntimeStatus, now: u64) -> Option<RoleActivity> {
+    if s.state == SeatRuntimeState::Idle && s.last_event == "session_end" {
+        return Some(RoleActivity::Exited);
+    }
     if s.source == SeatStatusSource::Daemon {
         return match s.state {
             SeatRuntimeState::Crashed => Some(RoleActivity::Crashed),
@@ -762,7 +765,9 @@ pub fn compute_task_live_runtime(
         let activity = match (liveness, observed) {
             (None, _) => RoleActivity::Unbound,
             (_, Some(a @ (RoleActivity::Crashed | RoleActivity::Stalled))) => a,
-            (Some(LivenessState::Exited), _) => RoleActivity::Exited,
+            (Some(LivenessState::Exited), _) | (_, Some(RoleActivity::Exited)) => {
+                RoleActivity::Exited
+            }
             _ if is_waiting_user => RoleActivity::Review,
             (_, Some(RoleActivity::Idle)) if is_in_flight => RoleActivity::Working,
             (_, Some(RoleActivity::Idle)) if pending > 0 => RoleActivity::Queued,

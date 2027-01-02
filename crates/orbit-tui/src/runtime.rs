@@ -21,7 +21,7 @@ use crate::theme::{resolve_border_mode, resolve_theme_kind};
 use crate::v5_adapter::{
     compute_watch_signature, execute_answer_card, execute_create_task, execute_decide,
     execute_handoff, execute_init_workspace, execute_release, execute_start_daemon,
-    execute_stop_daemon, execute_toggle_mode, execute_unbind_seat, execute_wake_role,
+    execute_stop_daemon, execute_toggle_mode, execute_unbind_seat_with_removed, execute_wake_role,
     load_status_auto,
 };
 use crate::views;
@@ -344,9 +344,34 @@ async fn run_async(opts: TuiOptions) -> Result<(), OrbitError> {
                     }
                     AppAction::RunUnbindSeat(req) => {
                         let root = opts.root.clone();
+                        let ep = termd_endpoint.clone();
                         let tx_mut = tx.clone();
-                        tokio::task::spawn_blocking(move || {
-                            let outcome = execute_unbind_seat(&root, &req);
+                        tokio::spawn(async move {
+                            let req_for_blocking = req.clone();
+                            let root_for_blocking = root.clone();
+                            let res = tokio::task::spawn_blocking(move || {
+                                execute_unbind_seat_with_removed(
+                                    &root_for_blocking,
+                                    &req_for_blocking,
+                                )
+                            })
+                            .await;
+                            let outcome = match res {
+                                Ok((outcome, native_term_id)) => {
+                                    if outcome.ok
+                                        && let (Some(ep), Some(tid)) = (ep, native_term_id)
+                                    {
+                                        terminate_session_oneshot(&ep, &tid).await;
+                                    }
+                                    outcome
+                                }
+                                Err(e) => MutationOutcome {
+                                    ok: false,
+                                    exit_code: 2,
+                                    label: "retire".into(),
+                                    message: format!("retire task failed: {e}"),
+                                },
+                            };
                             let _ = tx_mut.send(AppEvent::MutationDone(outcome));
                         });
                     }

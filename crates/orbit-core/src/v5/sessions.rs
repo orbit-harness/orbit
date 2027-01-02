@@ -191,6 +191,39 @@ impl BindRoleRequest {
     }
 }
 
+/// Exact binding identity captured by an interactive confirmation modal before retiring
+/// or unbinding a seat. Checked atomically under the `sessions.json` + task state locks so
+/// a same-`session_id` replacement (`orbit bind --replace` onto a new handle/transport/generation)
+/// can never be accidentally retired or terminated.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeatBindingExpectation {
+    pub seat_key: String,
+    pub session_id: String,
+    pub transport: TransportKind,
+    pub handle: Option<String>,
+    pub termd_generation: Option<u64>,
+}
+
+impl SeatBindingExpectation {
+    pub fn from_record(rec: &SessionRecord) -> Self {
+        Self {
+            seat_key: rec.seat_key(),
+            session_id: rec.session_id.clone(),
+            transport: rec.transport,
+            handle: rec.handle.clone(),
+            termd_generation: rec.termd_generation,
+        }
+    }
+
+    pub fn matches(&self, rec: &SessionRecord) -> bool {
+        self.seat_key == rec.seat_key()
+            && self.session_id == rec.session_id
+            && self.transport == rec.transport
+            && self.handle == rec.handle
+            && self.termd_generation == rec.termd_generation
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct UnbindRoleRequest {
     pub task_id: String,
@@ -480,6 +513,29 @@ pub fn unbind_role_with_action(
     actor_override: Option<&str>,
     timeout_secs: f64,
 ) -> Result<SessionRecord, OrbitError> {
+    unbind_role_with_action_checked(
+        root,
+        req,
+        action,
+        new_next,
+        actor_override,
+        None,
+        timeout_secs,
+    )
+}
+
+/// Variant of [`unbind_role_with_action`] that atomically verifies `expected_binding`
+/// (`session_id`, `transport`, `handle`, `termd_generation`) under the `sessions.json` +
+/// task state locks before removing the binding.
+pub fn unbind_role_with_action_checked(
+    root: &Path,
+    req: UnbindRoleRequest,
+    action: &str,
+    new_next: Option<&str>,
+    actor_override: Option<&str>,
+    expected_binding: Option<&SeatBindingExpectation>,
+    timeout_secs: f64,
+) -> Result<SessionRecord, OrbitError> {
     let canonical = validate_canonical_root(root)?;
     check_task(&req.task_id)?;
     let seat_key = SeatKey::parse(&req.role)?;
@@ -498,9 +554,8 @@ pub fn unbind_role_with_action(
         .iter()
         .position(|s| s.task_id == req.task_id && s.seat_key() == seat_key_str)
         .or_else(|| {
-            // Fallback when bare `<role>` is passed and the target seat is named by `session_id`
-            // or is the sole bound seat of that base role.
-            if seat_key.slot.is_some() {
+            // Never fall back across sibling slots when an exact binding expectation is given.
+            if seat_key.slot.is_some() || expected_binding.is_some() {
                 return None;
             }
             if let Some(ref sid) = req.session_id {
@@ -527,6 +582,19 @@ pub fn unbind_role_with_action(
                 req.task_id
             ))
         })?;
+    if let Some(exp) = expected_binding
+        && !exp.matches(&sessions_file.sessions[idx])
+    {
+        let actual = &sessions_file.sessions[idx];
+        return Err(OrbitError::conflict(format!(
+            "seat '{}' binding changed (now {} / {} / {:?} gen {:?}); refresh and reconfirm",
+            actual.seat_key(),
+            actual.session_id,
+            actual.transport.as_str(),
+            actual.handle,
+            actual.termd_generation
+        )));
+    }
     if !req.force {
         match req.session_id.as_deref() {
             Some(caller) if caller == sessions_file.sessions[idx].session_id => {}
