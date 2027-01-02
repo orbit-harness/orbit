@@ -398,7 +398,10 @@ impl<'a> MarkdownRenderer<'a> {
                     }
                 } else {
                     self.flush_line();
-                    if matches!(self.current_section.as_str(), "handoffs" | "decisions") {
+                    if matches!(
+                        self.current_section.as_str(),
+                        "handoffs" | "decisions" | "notices"
+                    ) {
                         self.lines.push(Line::default());
                     }
                 }
@@ -1070,5 +1073,39 @@ mod tests {
         assert_ne!(format!("{wide:?}"), format!("{narrow:?}"));
         let ascii = render_markdown_cached(md, 120, true, &theme, true, false);
         assert_ne!(format!("{wide:?}"), format!("{ascii:?}"));
+    }
+
+    #[test]
+    fn notices_section_inserts_blank_line_between_items() {
+        let theme = Theme::dark();
+        let md = "## Notices\n\n- 2027-01-02 10:00 planner -> reviewer — First notice\n- 2027-01-02 10:05 reviewer -> planner — Second notice\n";
+        let rendered = render_markdown_cached(md, 100, true, &theme, false, false);
+        let texts: Vec<String> = rendered
+            .lines
+            .iter()
+            .map(|l| {
+                l.spans
+                    .iter()
+                    .map(|s| s.content.as_ref())
+                    .collect::<String>()
+            })
+            .collect();
+        let first_idx = texts
+            .iter()
+            .position(|t| t.contains("First notice"))
+            .expect("first notice rendered");
+        let second_idx = texts
+            .iter()
+            .position(|t| t.contains("Second notice"))
+            .expect("second notice rendered");
+        assert!(
+            second_idx >= first_idx + 2,
+            "expected blank spacer line between Notices items, got lines={texts:?}"
+        );
+        assert!(
+            texts[first_idx + 1].trim().is_empty(),
+            "line immediately after first notice must be blank spacer, got {:?}",
+            texts[first_idx + 1]
+        );
     }
 }

@@ -94,8 +94,26 @@ impl TerminalGuard {
     where
         F: FnOnce(&mut ratatui::Frame),
     {
+        self.draw_synced_with_clear(false, render_fn)
+    }
+
+    /// Wrap frame rendering in CSI Mode 2026 synchronized output, optionally issuing an atomic
+    /// `terminal.clear()` inside the synchronized update block so tab/modal/layout transitions
+    /// never leave ghost glyphs from ambiguous-width symbols or wide CJK/emoji cells.
+    pub fn draw_synced_with_clear<F>(
+        &mut self,
+        full_clear: bool,
+        render_fn: F,
+    ) -> Result<(), OrbitError>
+    where
+        F: FnOnce(&mut ratatui::Frame),
+    {
         let mut out = io::stdout();
         let _ = out.write_all(b"\x1b[?2026h");
+        let _ = out.flush();
+        if full_clear {
+            let _ = self.terminal.clear();
+        }
         let res = self.terminal.draw(render_fn);
         let _ = out.write_all(b"\x1b[?2026l");
         let _ = out.flush();

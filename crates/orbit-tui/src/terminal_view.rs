@@ -473,8 +473,9 @@ impl TerminalMirror {
                     && col + 1 < view_cols
                     && let Some(cont) = buf.cell_mut((area.x + (col + 1) as u16, dst_y))
                 {
-                    cont.set_symbol("");
-                    cont.set_style(style);
+                    // Follow Ratatui's `Buffer::set_stringn` wide-glyph contract: trailing cells
+                    // of a width-2 glyph must be reset so `Buffer::diff` never leaves ghost cells.
+                    cont.reset();
                 }
                 col += w;
             }
@@ -532,8 +533,7 @@ fn paint_wire_history_row(
                 && col + 1 < max_cols
                 && let Some(cont) = buf.cell_mut((start_x + (col + 1) as u16, y))
             {
-                cont.set_symbol("");
-                cont.set_style(style);
+                cont.reset();
             }
             col += w;
         }
