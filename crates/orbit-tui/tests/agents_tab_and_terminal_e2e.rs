@@ -2155,6 +2155,73 @@ fn live_u_retires_selected_native_or_external_seat_and_clean_exit_renders_exited
         "claim held by same-session_id replacement must remain intact"
     );
 
+    // Moved-slot regression: if bare `executor` is unbound and the exact same session/handle/gen
+    // is rebound onto `executor:2` as the sole executor, confirming the stale bare `executor`
+    // binding must fail closed, keep `executor:2` + its claim, and return `native_term_id == None`.
+    let live_exec = after_swap_seats[0].clone();
+    let expected_bare_exec = orbit_actions::SeatBindingExpectation::from_record(&live_exec);
+    orbit_actions::unbind_seat(
+        root,
+        orbit_core::v5::sessions::UnbindRoleRequest {
+            task_id: "agents_demo".to_string(),
+            role: "executor".to_string(),
+            session_id: Some(live_exec.session_id.clone()),
+            force: true,
+        },
+        2.0,
+    )
+    .expect("unbind bare executor");
+    orbit_core::v5::sessions::bind_role_with_generation(
+        root,
+        BindRoleRequest {
+            task_id: "agents_demo".to_string(),
+            role: "executor:2".to_string(),
+            session_id: live_exec.session_id.clone(),
+            harness: live_exec.harness.clone(),
+            transport: live_exec.transport,
+            handle: live_exec.handle.clone(),
+            acp_session_id: None,
+            cwd: live_exec.cwd.clone(),
+            model: None,
+            thinking: None,
+            host: None,
+            pid: live_exec.pid,
+            replace: true,
+            liveness_override: None,
+        },
+        live_exec.termd_generation,
+        2.0,
+    )
+    .expect("bind moved session onto executor:2");
+    let moved_stale_action = orbit_tui::v5_adapter::UnbindSeatAction {
+        task_id: "agents_demo".to_string(),
+        role: "executor".to_string(),
+        session_id: live_exec.session_id.clone(),
+        expected_binding: Some(expected_bare_exec),
+    };
+    let (moved_out, moved_term_id) =
+        orbit_tui::v5_adapter::execute_unbind_seat_with_removed(root, &moved_stale_action);
+    assert!(
+        !moved_out.ok,
+        "stale bare executor action must not retire moved executor:2 seat"
+    );
+    assert!(
+        moved_term_id.is_none(),
+        "rejected moved-slot retirement must not return a term_id to terminate"
+    );
+    let after_move_seats = orbit_tui::v5_adapter::load_task_sessions(root, "agents_demo");
+    assert_eq!(after_move_seats.len(), 1);
+    assert_eq!(after_move_seats[0].seat_key(), "executor:2");
+    let ro_after_move = JsonlDirStorage::open(root, OpenMode::ReadOnly).unwrap();
+    assert!(
+        ro_after_move
+            .list_claims()
+            .unwrap()
+            .iter()
+            .any(|c| c.claim_id == replacement_claim.claim_id),
+        "claim held by moved executor:2 seat must remain intact"
+    );
+
     // W3 regression: with 18 seats, ConfirmUnbind must scroll the list while keeping the
     // selected seat, native termd process termination warning, and confirm footer visible.
     let many_seats: Vec<orbit_core::v5::sessions::SessionRecord> = (1..=18)

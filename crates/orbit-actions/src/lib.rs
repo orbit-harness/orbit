@@ -1187,7 +1187,7 @@ fn retire_seat_checked(
         .iter()
         .find(|s| s.task_id == req.task_id && s.seat_key() == seat_key_str)
         .or_else(|| {
-            if seat_key.slot.is_some() {
+            if seat_key.slot.is_some() || expected_binding.is_some() {
                 return None;
             }
             let matching: Vec<&SessionRecord> = sessions
@@ -2162,6 +2162,118 @@ mod tests {
                 .iter()
                 .any(|c| c.claim_id == claim.claim_id),
             "claim held by replacement term_b must remain intact"
+        );
+
+        let _ = fs::remove_dir_all(root.parent().unwrap());
+    }
+
+    #[test]
+    fn retire_seat_for_binding_rejects_moved_slot_with_same_session_and_handle() {
+        let (root, _trust) = temp_root("retire-moved-slot");
+        seed_task(&root, "move_task");
+        let original = bind_seat_with_generation(
+            &root,
+            BindRoleRequest {
+                task_id: "move_task".into(),
+                role: "executor".into(),
+                session_id: "executor/moved".into(),
+                harness: Some("pi".into()),
+                transport: TransportKind::NativeTermd,
+                handle: Some("termd://term_m".into()),
+                acp_session_id: None,
+                cwd: None,
+                model: None,
+                thinking: None,
+                host: None,
+                pid: Some(std::process::id()),
+                replace: true,
+                liveness_override: None,
+            },
+            Some(1),
+            2.0,
+        )
+        .unwrap();
+        let expected = SeatBindingExpectation::from_record(&original);
+        assert_eq!(expected.seat_key, "executor");
+
+        // Unbind bare `executor` and rebind the exact same session/transport/handle/generation
+        // onto `executor:2` as the sole remaining executor seat.
+        unbind_seat(
+            &root,
+            UnbindRoleRequest {
+                task_id: "move_task".into(),
+                role: "executor".into(),
+                session_id: Some("executor/moved".into()),
+                force: true,
+            },
+            2.0,
+        )
+        .unwrap();
+        bind_seat_with_generation(
+            &root,
+            BindRoleRequest {
+                task_id: "move_task".into(),
+                role: "executor:2".into(),
+                session_id: "executor/moved".into(),
+                harness: Some("pi".into()),
+                transport: TransportKind::NativeTermd,
+                handle: Some("termd://term_m".into()),
+                acp_session_id: None,
+                cwd: None,
+                model: None,
+                thinking: None,
+                host: None,
+                pid: Some(std::process::id()),
+                replace: true,
+                liveness_override: None,
+            },
+            Some(1),
+            2.0,
+        )
+        .unwrap();
+
+        let mut rw = JsonlDirStorage::open(&root, OpenMode::ReadWrite).unwrap();
+        let claim = rw
+            .acquire_claim(orbit_core::storage::AcquireClaimRequest {
+                task_id: "move_task".into(),
+                slice_id: None,
+                session: "executor/moved".into(),
+                resources: vec!["shared/moved".into()],
+                job: "held on executor:2".into(),
+                pid: Some(std::process::id()),
+                host: None,
+                ttl_seconds: Some(300),
+            })
+            .unwrap();
+        drop(rw);
+
+        // Stale confirmation targeting bare `executor` MUST NOT fall back to `executor:2`.
+        let err = retire_seat_for_binding(
+            &root,
+            RetireSeatAction {
+                task_id: "move_task".into(),
+                seat: "executor".into(),
+                actor: "solo/orbit-tui".into(),
+                new_next: None,
+                release_claims: true,
+                force: true,
+            },
+            &expected,
+            2.0,
+        )
+        .expect_err("stale bare executor confirmation must not retire executor:2");
+        assert!(err.message.contains("not currently bound"));
+
+        let sessions = list_sessions(&root, Some("move_task")).unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].seat_key(), "executor:2");
+        let ro = JsonlDirStorage::open(&root, OpenMode::ReadOnly).unwrap();
+        assert!(
+            ro.list_claims()
+                .unwrap()
+                .iter()
+                .any(|c| c.claim_id == claim.claim_id),
+            "claim held on executor:2 must remain intact"
         );
 
         let _ = fs::remove_dir_all(root.parent().unwrap());

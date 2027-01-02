@@ -197,6 +197,7 @@ impl BindRoleRequest {
 /// can never be accidentally retired or terminated.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SeatBindingExpectation {
+    pub seat_key: String,
     pub session_id: String,
     pub transport: TransportKind,
     pub handle: Option<String>,
@@ -206,6 +207,7 @@ pub struct SeatBindingExpectation {
 impl SeatBindingExpectation {
     pub fn from_record(rec: &SessionRecord) -> Self {
         Self {
+            seat_key: rec.seat_key(),
             session_id: rec.session_id.clone(),
             transport: rec.transport,
             handle: rec.handle.clone(),
@@ -214,7 +216,8 @@ impl SeatBindingExpectation {
     }
 
     pub fn matches(&self, rec: &SessionRecord) -> bool {
-        self.session_id == rec.session_id
+        self.seat_key == rec.seat_key()
+            && self.session_id == rec.session_id
             && self.transport == rec.transport
             && self.handle == rec.handle
             && self.termd_generation == rec.termd_generation
@@ -551,9 +554,8 @@ pub fn unbind_role_with_action_checked(
         .iter()
         .position(|s| s.task_id == req.task_id && s.seat_key() == seat_key_str)
         .or_else(|| {
-            // Fallback when bare `<role>` is passed and the target seat is named by `session_id`
-            // or is the sole bound seat of that base role.
-            if seat_key.slot.is_some() {
+            // Never fall back across sibling slots when an exact binding expectation is given.
+            if seat_key.slot.is_some() || expected_binding.is_some() {
                 return None;
             }
             if let Some(ref sid) = req.session_id {
