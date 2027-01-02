@@ -11,8 +11,8 @@ use orbit_core::{
         schema::LivenessState,
         seat_status::{SeatRuntimeState, SeatRuntimeStatus, SeatStatusSource, upsert_seat_status},
         sessions::{
-            SessionRecord, TransportKind, list_sessions, refresh_seat_runtime,
-            should_preserve_pane_pid,
+            SessionRecord, TransportKind, is_shared_agent_daemon_pid, list_sessions,
+            refresh_seat_runtime, should_preserve_pane_pid,
         },
     },
 };
@@ -154,6 +154,37 @@ fn handles(explicit: Option<&str>, get: impl Fn(&str) -> Option<String>) -> Vec<
         push_handle_variants(&mut result, &format!("herdr://{p}"));
     }
     result
+}
+
+fn is_inherited_pane_env(key: &str) -> bool {
+    matches!(
+        key,
+        "ORBIT_TERMD_TERM_ID"
+            | "ORBIT_TERMD_GENERATION"
+            | "ORBIT_TASK_ID"
+            | "ORBIT_SEAT_KEY"
+            | "ORBIT_ROLE"
+            | "ORBIT_SESSION_ID"
+            | "TMUX_PANE"
+            | "REX_BLOCK"
+            | "HERDR_PANE_ID"
+            | "HERDR_SESSION"
+    )
+}
+
+fn resolve_handles(
+    explicit: Option<&str>,
+    shared_daemon: bool,
+    get: impl Fn(&str) -> Option<String>,
+) -> Vec<String> {
+    if shared_daemon {
+        let mut result = Vec::new();
+        if let Some(h) = explicit {
+            push_handle_variants(&mut result, h);
+        }
+        return result;
+    }
+    handles(explicit, get)
 }
 
 type AgentSessions = HashMap<(String, String, String), String>;
@@ -570,11 +601,23 @@ fn verify_bound_seat_for_context(
     })
 }
 
+#[cfg(test)]
 fn report_with_env(
     root: Option<&Path>,
     args: &HookReport,
     data: &Value,
     handles: &[String],
+    env_get: &dyn Fn(&str) -> Option<String>,
+) -> Result<Option<VerifiedBoundSeat>, OrbitError> {
+    report_with_env_and_daemon(root, args, data, handles, false, env_get)
+}
+
+fn report_with_env_and_daemon(
+    root: Option<&Path>,
+    args: &HookReport,
+    data: &Value,
+    handles: &[String],
+    shared_daemon: bool,
     env_get: &dyn Fn(&str) -> Option<String>,
 ) -> Result<Option<VerifiedBoundSeat>, OrbitError> {
     let Some((state, event)) = normalize(args, data) else {
@@ -588,9 +631,15 @@ fn report_with_env(
         .as_deref()
         .or_else(|| field(data, "conversationId"))
         .or_else(|| field(data, "session_id"));
-    let pid = args
+    let raw_pid = args
         .pid
         .or_else(|| data["pid"].as_u64().and_then(|p| p.try_into().ok()));
+    // A shared background harness daemon (e.g. `codex app-server --managed-daemon`) is not a
+    // per-seat process: never use its PID for Rank-2 matching, Rank-1 pid_conflicts,
+    // `sessions.json` updates, or seat-status PID attribution (keep `raw_pid` for drop logs only).
+    // `shared_daemon` is resolved once in `dispatch()` before deriving handles, sanitized env, and
+    // `seat_pid` so all three stay consistent.
+    let seat_pid = (!shared_daemon).then_some(raw_pid).flatten();
     let allow_exited = event != "session_end";
     let session_start = is_session_start_event(args, data);
     let retry_budget = if session_start {
@@ -604,7 +653,7 @@ fn report_with_env(
         &args.harness,
         handles,
         agent,
-        pid,
+        seat_pid,
         allow_exited,
         retry_budget,
         env_get,
@@ -617,7 +666,7 @@ fn report_with_env(
             event,
             handles,
             agent,
-            pid,
+            raw_pid,
             &cwd,
         );
         return Ok(None);
@@ -639,7 +688,7 @@ fn report_with_env(
                 event,
                 handles,
                 agent,
-                pid,
+                raw_pid,
                 &cwd,
             );
             return Ok(None);
@@ -658,17 +707,19 @@ fn report_with_env(
             event,
             handles,
             agent,
-            pid,
+            raw_pid,
             &cwd,
         );
         return Ok(None);
     }
     let canonical_harness = canonical(&args.harness);
     let cwd_str = cwd.to_str().filter(|s| !s.trim().is_empty());
-    let effective_pid = if should_preserve_pane_pid(seat.pid, pid, seat.host.as_deref()) {
+    let effective_pid = if shared_daemon {
+        None
+    } else if should_preserve_pane_pid(seat.pid, seat_pid, seat.host.as_deref()) {
         seat.pid
     } else {
-        pid
+        seat_pid
     };
     let pid_changed = effective_pid.is_some()
         && effective_pid != seat.pid
@@ -676,7 +727,7 @@ fn report_with_env(
     let runtime_updated = if allow_exited
         && (pid_changed
             || cwd_str.is_some_and(|s| Some(s) != seat.cwd.as_deref())
-            || seat.liveness == LivenessState::Exited
+            || (seat.liveness == LivenessState::Exited && !shared_daemon)
             || seat.harness.is_none())
     {
         refresh_seat_runtime(
@@ -824,22 +875,33 @@ fn session_start_hook_stdout(
     }
 }
 
+#[cfg(test)]
 fn resolve_verified_context(
     cli_root: Option<&Path>,
     args: &HookContext,
     env_get: &dyn Fn(&str) -> Option<String>,
 ) -> Result<Option<VerifiedBoundSeat>, OrbitError> {
+    resolve_verified_context_with_daemon(cli_root, args, false, env_get)
+}
+
+fn resolve_verified_context_with_daemon(
+    cli_root: Option<&Path>,
+    args: &HookContext,
+    shared_daemon: bool,
+    env_get: &dyn Fn(&str) -> Option<String>,
+) -> Result<Option<VerifiedBoundSeat>, OrbitError> {
     let Some(cwd) = args.cwd.clone().or_else(|| std::env::current_dir().ok()) else {
         return Ok(None);
     };
-    let targets = handles(args.handle.as_deref(), env_get);
+    let targets = resolve_handles(args.handle.as_deref(), shared_daemon, env_get);
+    let seat_pid = (!shared_daemon).then_some(args.pid).flatten();
     let Some(lookup) = lookup_seat(
         cli_root,
         &cwd,
         &args.harness,
         &targets,
         args.agent_session_id.as_deref(),
-        args.pid,
+        seat_pid,
         false,
         SPAWN_BIND_RETRY_BUDGET,
         env_get,
@@ -870,8 +932,26 @@ pub(crate) fn dispatch(cli: &Cli, action: HookCommands) -> Result<i32, OrbitErro
             } else {
                 Value::Null
             };
-            let targets = handles(args.handle.as_deref(), env_get);
-            let result = report_with_env(cli.root.as_deref(), &args, &data, &targets, &env_get);
+            let incoming_pid = args
+                .pid
+                .or_else(|| data["pid"].as_u64().and_then(|p| p.try_into().ok()));
+            let shared_daemon = is_shared_agent_daemon_pid(incoming_pid);
+            let sanitized_env = |key: &str| {
+                if shared_daemon && is_inherited_pane_env(key) {
+                    None
+                } else {
+                    env_get(key)
+                }
+            };
+            let targets = resolve_handles(args.handle.as_deref(), shared_daemon, sanitized_env);
+            let result = report_with_env_and_daemon(
+                cli.root.as_deref(),
+                &args,
+                &data,
+                &targets,
+                shared_daemon,
+                &sanitized_env,
+            );
             let verified_seat = result.as_ref().ok().and_then(Option::as_ref);
             let stdout_line = session_start_hook_stdout(&args.harness, verified_seat);
             if canonical(&args.harness) == "antigravity" {
@@ -885,8 +965,20 @@ pub(crate) fn dispatch(cli: &Cli, action: HookCommands) -> Result<i32, OrbitErro
             Ok(0)
         }
         HookCommands::Context(args) => {
-            if let Some(verified) = resolve_verified_context(cli.root.as_deref(), &args, &env_get)?
-            {
+            let shared_daemon = is_shared_agent_daemon_pid(args.pid);
+            let sanitized_env = |key: &str| {
+                if shared_daemon && is_inherited_pane_env(key) {
+                    None
+                } else {
+                    env_get(key)
+                }
+            };
+            if let Some(verified) = resolve_verified_context_with_daemon(
+                cli.root.as_deref(),
+                &args,
+                shared_daemon,
+                &sanitized_env,
+            )? {
                 println!("{}", verified.context_message());
             }
             Ok(0)
@@ -1822,5 +1914,345 @@ mod tests {
         assert_eq!(delayed_verified.session_id, "reviewer/delayed1");
 
         let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn shared_daemon_ignores_inherited_mux_env_and_prevents_cross_task_codex_hijack() {
+        let poisoned_env = |key: &str| match key {
+            "REX_BLOCK" => Some("block:pane-issue45".into()),
+            "TMUX_PANE" => Some("%12".into()),
+            "HERDR_PANE_ID" => Some("w1:p2".into()),
+            "ORBIT_TERMD_TERM_ID" => Some("term_old".into()),
+            _ => None,
+        };
+        assert!(
+            resolve_handles(None, true, poisoned_env).is_empty(),
+            "shared daemon must drop inherited mux env vars"
+        );
+        assert_eq!(
+            resolve_handles(Some("rex://block:explicit"), true, poisoned_env),
+            vec!["rex://block:explicit", "block:explicit"]
+        );
+
+        let root = std::env::temp_dir().join(format!(
+            "orbit-hook-shared-daemon-{}-{}",
+            std::process::id(),
+            now_epoch_ms()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let mut db = JsonlDirStorage::open(&root, OpenMode::ReadWrite).unwrap();
+        db.create_task(CreateTaskRequest::simple("task_a", "a", "planner/a"))
+            .unwrap();
+        db.create_task(CreateTaskRequest::simple("task_b", "b", "planner/b"))
+            .unwrap();
+
+        bind_role(
+            &root,
+            BindRoleRequest {
+                task_id: "task_a".into(),
+                role: "executor".into(),
+                session_id: "executor/a".into(),
+                harness: Some("codex".into()),
+                transport: TransportKind::RexBlock,
+                handle: Some("rex://block:pane-issue45".into()),
+                acp_session_id: None,
+                cwd: Some(root.display().to_string()),
+                model: None,
+                thinking: None,
+                host: None,
+                pid: Some(std::process::id()),
+                replace: false,
+                liveness_override: Some(LivenessState::Live),
+            },
+            2.0,
+        )
+        .unwrap();
+        bind_role(
+            &root,
+            BindRoleRequest {
+                task_id: "task_b".into(),
+                role: "reviewer".into(),
+                session_id: "reviewer/b".into(),
+                harness: Some("codex".into()),
+                transport: TransportKind::NativeTermd,
+                handle: Some("termd://term_0010".into()),
+                acp_session_id: None,
+                cwd: Some(root.display().to_string()),
+                model: None,
+                thinking: None,
+                host: None,
+                pid: Some(std::process::id()),
+                replace: false,
+                liveness_override: Some(LivenessState::Live),
+            },
+            2.0,
+        )
+        .unwrap();
+
+        let h = resolve_handles(None, true, poisoned_env);
+        let mut a = args("codex");
+        a.cwd = Some(root.clone());
+        a.agent_session_id = Some("01a2d3ea-task-b".into());
+        report_with_env_and_daemon(
+            Some(&root),
+            &a,
+            &json!({"hook_event_name": "UserPromptSubmit"}),
+            &h,
+            true,
+            &|_| None,
+        )
+        .unwrap();
+
+        assert!(
+            read_seat_status(&root, "task_a", "executor")
+                .unwrap()
+                .is_none(),
+            "shared Codex daemon hook for task_b must NOT hijack task_a/executor via inherited REX_BLOCK"
+        );
+        let drops = std::fs::read_to_string(root.join(DROP_LOG)).unwrap_or_default();
+        assert!(
+            drops.contains("reason=ambiguous_seat"),
+            "ambiguous shared-daemon Codex hook must log ambiguous_seat drop: {drops}"
+        );
+
+        orbit_core::v5::sessions::unbind_role(
+            &root,
+            orbit_core::v5::sessions::UnbindRoleRequest {
+                task_id: "task_b".into(),
+                role: "reviewer".into(),
+                session_id: Some("reviewer/b".into()),
+                force: true,
+            },
+            2.0,
+        )
+        .unwrap();
+        let mut a_own = args("codex");
+        a_own.cwd = Some(root.clone());
+        a_own.agent_session_id = Some("01a2ccc7-task-a".into());
+        report_with_env_and_daemon(
+            Some(&root),
+            &a_own,
+            &json!({"hook_event_name": "UserPromptSubmit"}),
+            &h,
+            true,
+            &|_| None,
+        )
+        .unwrap();
+        let saved = read_seat_status(&root, "task_a", "executor")
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.state, SeatRuntimeState::Working);
+        assert_eq!(saved.agent_session_id.as_deref(), Some("01a2ccc7-task-a"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn shared_daemon_ignores_pid_and_inherited_pane_env_for_report_and_context() {
+        let poisoned_env = |key: &str| match key {
+            "ORBIT_TERMD_GENERATION" => Some("1".into()),
+            "ORBIT_TASK_ID" => Some("task_a".into()),
+            "ORBIT_SEAT_KEY" => Some("executor".into()),
+            "ORBIT_ROLE" => Some("executor".into()),
+            "ORBIT_SESSION_ID" => Some("executor/a".into()),
+            "REX_BLOCK" => Some("block:pane-a".into()),
+            _ => None,
+        };
+        let sanitized = |key: &str| {
+            if is_inherited_pane_env(key) {
+                None
+            } else {
+                poisoned_env(key)
+            }
+        };
+        assert_eq!(reported_termd_generation(None, &sanitized), None);
+        assert_eq!(reported_termd_generation(Some(4), &sanitized), Some(4));
+        assert_eq!(reported_termd_generation(None, &poisoned_env), Some(1));
+
+        let root = std::env::temp_dir().join(format!(
+            "orbit-hook-shared-pid-gen-{}-{}",
+            std::process::id(),
+            now_epoch_ms()
+        ));
+        let dir_a = root.join("wt_a");
+        let dir_b = root.join("wt_b");
+        let dir_c = root.join("wt_c");
+        std::fs::create_dir_all(&dir_a).unwrap();
+        std::fs::create_dir_all(&dir_b).unwrap();
+        std::fs::create_dir_all(&dir_c).unwrap();
+        let root = root.canonicalize().unwrap();
+        let dir_a = dir_a.canonicalize().unwrap();
+        let dir_b = dir_b.canonicalize().unwrap();
+        let dir_c = dir_c.canonicalize().unwrap();
+
+        let mut db = JsonlDirStorage::open(&root, OpenMode::ReadWrite).unwrap();
+        db.create_task(CreateTaskRequest::simple("task_a", "a", "planner/a"))
+            .unwrap();
+        db.create_task(CreateTaskRequest::simple("task_b", "b", "planner/b"))
+            .unwrap();
+        db.create_task(CreateTaskRequest::simple("task_c", "c", "planner/c"))
+            .unwrap();
+
+        let daemon_pid = std::process::id();
+
+        bind_role(
+            &root,
+            BindRoleRequest {
+                task_id: "task_a".into(),
+                role: "executor".into(),
+                session_id: "executor/a".into(),
+                harness: Some("codex".into()),
+                transport: TransportKind::RexBlock,
+                handle: Some("rex://block:pane-a".into()),
+                acp_session_id: None,
+                cwd: Some(dir_a.display().to_string()),
+                model: None,
+                thinking: None,
+                host: None,
+                pid: None,
+                replace: false,
+                liveness_override: Some(LivenessState::Live),
+            },
+            2.0,
+        )
+        .unwrap();
+
+        bind_role(
+            &root,
+            BindRoleRequest {
+                task_id: "task_b".into(),
+                role: "executor".into(),
+                session_id: "executor/b".into(),
+                harness: Some("codex".into()),
+                transport: TransportKind::RexBlock,
+                handle: Some("rex://block:pane-b".into()),
+                acp_session_id: None,
+                cwd: Some(dir_b.display().to_string()),
+                model: None,
+                thinking: None,
+                host: None,
+                pid: Some(daemon_pid),
+                replace: false,
+                liveness_override: Some(LivenessState::Live),
+            },
+            2.0,
+        )
+        .unwrap();
+
+        orbit_core::v5::sessions::bind_role_with_generation(
+            &root,
+            BindRoleRequest {
+                task_id: "task_c".into(),
+                role: "reviewer".into(),
+                session_id: "reviewer/c".into(),
+                harness: Some("codex".into()),
+                transport: TransportKind::NativeTermd,
+                handle: Some("termd://term_c".into()),
+                acp_session_id: None,
+                cwd: Some(dir_c.display().to_string()),
+                model: None,
+                thinking: None,
+                host: None,
+                pid: None,
+                replace: false,
+                liveness_override: Some(LivenessState::Live),
+            },
+            Some(1),
+            2.0,
+        )
+        .unwrap();
+
+        // 1. Shared-daemon hook for Task A (`cwd = dir_a`, `pid = Some(daemon_pid)`):
+        //    must NOT hijack Task B via Rank-2 `s.pid == daemon_pid`, must match Task A by cwd,
+        //    and must NOT write `daemon_pid` into Task A's sessions.json or seat-status.
+        let mut a = args("codex");
+        a.cwd = Some(dir_a.clone());
+        a.pid = Some(daemon_pid);
+        a.agent_session_id = Some("sess-task-a".into());
+        report_with_env_and_daemon(
+            Some(&root),
+            &a,
+            &json!({"hook_event_name": "UserPromptSubmit"}),
+            &[],
+            true,
+            &sanitized,
+        )
+        .unwrap();
+
+        assert!(
+            read_seat_status(&root, "task_b", "executor")
+                .unwrap()
+                .is_none(),
+            "shared-daemon PID must NOT hijack task_b/executor via Rank-2 PID match"
+        );
+        let status_a = read_seat_status(&root, "task_a", "executor")
+            .unwrap()
+            .expect("task_a/executor should match via Rank-1 cwd");
+        assert_eq!(status_a.state, SeatRuntimeState::Working);
+        assert_eq!(
+            status_a.pid, None,
+            "shared-daemon PID must NOT be written into seat-status.pid"
+        );
+        let session_a = list_sessions(&root, Some("task_a"))
+            .unwrap()
+            .into_iter()
+            .find(|s| s.seat_key() == "executor")
+            .unwrap();
+        assert_eq!(
+            session_a.pid, None,
+            "shared-daemon PID must NOT poison sessions.json pid"
+        );
+
+        // 2. Shared-daemon hook for Task C (generation-pinned native_termd seat) with sanitized
+        //    env (inherited ORBIT_TERMD_GENERATION=1 masked): must fail closed with
+        //    `generation_mismatch` and keep raw `daemon_pid` in drop log.
+        let mut c = args("codex");
+        c.cwd = Some(dir_c.clone());
+        c.pid = Some(daemon_pid);
+        c.agent_session_id = Some("sess-task-c".into());
+        let ctx_c = report_with_env_and_daemon(
+            Some(&root),
+            &c,
+            &json!({"hook_event_name": "SessionStart"}),
+            &[],
+            true,
+            &sanitized,
+        )
+        .unwrap();
+        assert!(
+            ctx_c.is_none(),
+            "shared daemon must not inject bound-seat context on generation_mismatch"
+        );
+        assert!(
+            read_seat_status(&root, "task_c", "reviewer")
+                .unwrap()
+                .is_none(),
+            "inherited ORBIT_TERMD_GENERATION must not satisfy generation-pinned seat for shared daemon"
+        );
+        let drops = std::fs::read_to_string(root.join(DROP_LOG)).unwrap_or_default();
+        assert!(
+            drops.contains("reason=generation_mismatch")
+                && drops.contains(&format!("pid={daemon_pid}")),
+            "expected generation_mismatch drop retaining diagnostic raw pid={daemon_pid}: {drops}"
+        );
+
+        // 3. `HookCommands::Context` under shared daemon must also ignore inherited env & PID
+        //    and never leak Task B's bound context via Rank-2 `s.pid == daemon_pid`.
+        let ctx_req = HookContext {
+            harness: "codex".into(),
+            pid: Some(daemon_pid),
+            agent_session_id: None,
+            cwd: Some(dir_a.clone()),
+            handle: None,
+            generation: None,
+        };
+        assert!(
+            resolve_verified_context_with_daemon(Some(&root), &ctx_req, true, &sanitized)
+                .unwrap()
+                .is_none(),
+            "shared-daemon hook context must not hijack via Rank-2 PID or weak cwd fallback"
+        );
+
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

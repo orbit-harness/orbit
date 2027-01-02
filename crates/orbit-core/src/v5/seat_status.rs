@@ -336,6 +336,7 @@ pub fn upsert_seat_status(root: &Path, mut report: SeatRuntimeStatus) -> Result<
             (old.state != SeatRuntimeState::Crashed)
                 .then_some(old.pid)
                 .flatten()
+                .filter(|pid| !crate::v5::sessions::is_shared_agent_daemon_pid(Some(*pid)))
         });
         report.agent_session_id = report.agent_session_id.or(old.agent_session_id);
         report.pending_ack_ticket_id = old.pending_ack_ticket_id;

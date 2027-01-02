@@ -674,6 +674,14 @@ fn preserve_pane_pid(old_cmdline: &str, new_cmdline: &str) -> bool {
     is_shared_daemon_cmdline(new_cmdline) && !is_bare_shell_cmdline(old_cmdline)
 }
 
+/// Returns true when `pid` belongs to a shared background harness daemon (such as
+/// Codex's `app-server --managed-daemon`), whose inherited terminal multiplexer env vars
+/// come from whichever pane first booted the daemon rather than the active client pane.
+pub fn is_shared_agent_daemon_pid(pid: Option<u32>) -> bool {
+    pid.and_then(process_cmdline)
+        .is_some_and(|cmd| is_shared_daemon_cmdline(&cmd))
+}
+
 /// Returns true when `new_pid` belongs to a shared background harness daemon (such as
 /// Codex's `app-server-daemon`) while `old_pid` is still a live non-shell pane process.
 pub fn should_preserve_pane_pid(
@@ -723,6 +731,7 @@ pub fn refresh_seat_runtime(
         rec.cwd = Some(cwd.to_owned());
     }
     if let Some(pid) = new_pid
+        .filter(|p| !is_shared_agent_daemon_pid(Some(*p)))
         .filter(|p| evaluate_pid_liveness(Some(*p), rec.host.as_deref()) == LivenessState::Live)
     {
         if rec.pid != Some(pid)
@@ -1235,6 +1244,22 @@ mod workspace_tests {
         assert!(!preserve_pane_pid("-zsh", codex_daemon));
         assert!(!preserve_pane_pid("powershell.exe", codex_daemon));
         assert!(!preserve_pane_pid("node", "pi"));
+    }
+
+    #[test]
+    fn shared_daemon_cmdline_detection_covers_codex_app_server_variants() {
+        assert!(is_shared_daemon_cmdline("app-server-daemon"));
+        assert!(is_shared_daemon_cmdline("app-server-daem"));
+        assert!(is_shared_daemon_cmdline(
+            "/Users/dev/.codex/packages/app-server-daemon/releases/0.180.0/bin/codex app-server --listen unix:// --managed-daemon"
+        ));
+        assert!(is_shared_daemon_cmdline("codex --managed-daemon"));
+        assert!(!is_shared_daemon_cmdline("codex"));
+        assert!(!is_shared_daemon_cmdline(
+            "/opt/homebrew/bin/codex --full-auto"
+        ));
+        assert!(!is_shared_daemon_cmdline("-zsh"));
+        assert!(!is_shared_daemon_cmdline("node /usr/local/bin/pi"));
     }
 
     #[test]
