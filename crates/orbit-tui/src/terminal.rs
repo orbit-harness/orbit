@@ -112,19 +112,14 @@ impl TerminalGuard {
         let inline = self.inline;
         let terminal = &mut self.terminal;
         let mut out = io::stdout();
-        let begin_res = begin_synced_output(&mut out);
-        let draw_res = (|| -> io::Result<()> {
-            begin_res?;
+        run_synced_output(&mut out, || {
             if full_clear && !inline {
                 let size = terminal.size()?;
                 terminal.resize(ratatui::layout::Rect::new(0, 0, size.width, size.height))?;
             }
             terminal.draw(render_fn)?;
             Ok(())
-        })();
-        let end_res = end_synced_output(&mut out);
-        draw_res?;
-        end_res?;
+        })?;
         Ok(())
     }
 
@@ -205,7 +200,11 @@ impl TerminalGuard {
                 KITTY_KEYBOARD_PUSHED.store(true, Ordering::Release);
             }
         }
-        if !self.inline {
+        if self.inline {
+            // Input polling is paused during external $EDITOR suspend/resume, so viewport-local
+            // `clear()` safely resets Ratatui's back buffer and repaints the full inline cockpit.
+            self.terminal.clear()?;
+        } else {
             let size = self.terminal.size()?;
             self.terminal
                 .resize(ratatui::layout::Rect::new(0, 0, size.width, size.height))?;
@@ -278,16 +277,17 @@ fn end_synced_output<W: Write>(writer: &mut W) -> io::Result<()> {
     writer.flush()
 }
 
-#[cfg(test)]
-fn run_synced_block<W: Write>(
-    writer: &mut W,
-    body: impl FnOnce(&mut W) -> io::Result<()>,
-) -> io::Result<()> {
+fn run_synced_output<W, T, F>(writer: &mut W, body: F) -> io::Result<T>
+where
+    W: Write,
+    F: FnOnce() -> io::Result<T>,
+{
     let begin_res = begin_synced_output(writer);
-    let body_res = begin_res.and_then(|()| body(writer));
+    let body_res = begin_res.and_then(|()| body());
     let end_res = end_synced_output(writer);
-    body_res?;
-    end_res
+    let val = body_res?;
+    end_res?;
+    Ok(val)
 }
 
 #[cfg(test)]
@@ -305,10 +305,8 @@ mod tests {
     #[test]
     fn synced_block_always_closes_csi_2026_on_error() {
         let mut buf: Vec<u8> = Vec::new();
-        let res = run_synced_block(&mut buf, |w| {
-            w.write_all(b"partial")?;
-            Err(io::Error::other("simulated draw error"))
-        });
+        let res: io::Result<()> =
+            run_synced_output(&mut buf, || Err(io::Error::other("simulated draw error")));
         assert!(res.is_err());
         assert!(
             buf.starts_with(b"\x1b[?2026h"),
