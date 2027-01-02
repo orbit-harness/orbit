@@ -75,6 +75,9 @@ pub struct AppState {
     pub show_all_slices: bool,
     pub rail_visible: bool,
     pub rail_user_override: Option<bool>,
+    pub narrow_auto_collapse_cols: u16,
+    pub board_click_enters_terminal: bool,
+    pub keymap: crate::keymap::Keymap,
     pub rail_cursor: usize,
     pub rail_divider: Divider,
     pub logs_divider: Divider,
@@ -134,12 +137,27 @@ impl AppState {
         } else {
             CasBadge::Ok
         };
-        let rail_visible = terminal_size.0 >= 72;
+        let narrow_auto_collapse_cols =
+            orbit_core::settings::resolve_tui_narrow_auto_collapse_cols(Some(&root));
+        let board_click_enters_terminal =
+            orbit_core::settings::resolve_tui_board_click_enters_terminal(Some(&root));
+        let keymap = crate::keymap::Keymap::from_settings(
+            &orbit_core::settings::resolve_tui_keybindings(Some(&root)),
+        );
+        let rail_visible = terminal_size.0 >= narrow_auto_collapse_cols;
         let v5_active = is_v5_repo(&root);
         let repo_trusted = load_repo_trusted(&root);
         let lang = crate::i18n::UiLang::resolve(Some(&root));
         let worktrees = load_worktree_summaries(&root, &status.tasks);
-        let term_prefix = orbit_core::settings::resolve_tui_terminal_prefix(Some(&root));
+        let term_prefix = keymap.terminal_prefix.clone();
+        let live_state = LiveState {
+            sidebar_visible: rail_visible,
+            ..Default::default()
+        };
+        let diff_state = DiffState {
+            sidebar_visible: rail_visible,
+            ..Default::default()
+        };
         let mut app = Self {
             root,
             status,
@@ -152,7 +170,11 @@ impl AppState {
             selected_task: None,
             open_tabs: Vec::new(),
             active_mode: ViewMode::Board,
-            focus: FocusPane::Rail,
+            focus: if rail_visible {
+                FocusPane::Rail
+            } else {
+                FocusPane::Main
+            },
             active_doc: BoardDocKind::State,
             doc_content: String::new(),
             doc_path: None,
@@ -162,6 +184,9 @@ impl AppState {
             show_all_slices: false,
             rail_visible,
             rail_user_override: None,
+            narrow_auto_collapse_cols,
+            board_click_enters_terminal,
+            keymap,
             rail_cursor: 0,
             rail_divider: Divider::default(),
             logs_divider: Divider::default(),
@@ -175,9 +200,9 @@ impl AppState {
             expanded_task_dirs: HashSet::new(),
             logs: LogTailState::default(),
             files: FilesState::default(),
-            diff: DiffState::default(),
-            live: LiveState::default(),
-            term_input: crate::input_router::InputRouter::new(&term_prefix),
+            diff: diff_state,
+            live: live_state,
+            term_input: crate::input_router::InputRouter::from_prefix(term_prefix),
             term_mirrors: BTreeMap::new(),
             attached_term_id: None,
             termd_connected: false,
@@ -212,6 +237,10 @@ impl AppState {
         app.seed_tabs_and_selection(initial_task);
         app.reload_active_doc();
         app.sync_rail_cursor_to_selected();
+        if !app.keymap.warnings.is_empty() {
+            let msg = format!("Keybindings: {}", app.keymap.warnings.join("; "));
+            app.set_toast(ToastLevel::Warn, msg);
+        }
         app
     }
 

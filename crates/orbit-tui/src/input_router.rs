@@ -17,10 +17,21 @@ pub enum TerminalInputMode {
 
 impl TerminalInputMode {
     pub fn badge(self, prefix_label: &str) -> String {
+        self.badge_with_keys(prefix_label, "Enter", "Esc", false)
+    }
+
+    pub fn badge_with_keys(
+        self,
+        prefix_label: &str,
+        focus_label: &str,
+        exit_label: &str,
+        ascii: bool,
+    ) -> String {
+        let sep = if ascii { " | " } else { " · " };
         match self {
-            Self::Navigation => "[NAV · Enter/click to type]".to_string(),
-            Self::Passthrough => format!("[TERMINAL · {prefix_label} Esc to exit]"),
-            Self::CopyScrollback => "[COPY · q/Esc bottom · y copy]".to_string(),
+            Self::Navigation => format!(" NAV{sep}{focus_label} "),
+            Self::Passthrough => format!(" TERMINAL{sep}{prefix_label} {exit_label} "),
+            Self::CopyScrollback => format!(" COPY{sep}q/Esc "),
         }
     }
 }
@@ -41,32 +52,35 @@ impl Default for PrefixKey {
 }
 
 impl PrefixKey {
+    /// Strict parser returning `None` for unrecognized prefix specs (used by `Keymap` validation).
+    pub fn parse_strict(raw: &str) -> Option<Self> {
+        let trimmed = raw.trim().to_ascii_lowercase();
+        let rest = trimmed
+            .strip_prefix("ctrl+")
+            .or_else(|| trimmed.strip_prefix("ctrl-"))
+            .or_else(|| trimmed.strip_prefix("c-"))?;
+        if rest.chars().count() != 1 {
+            return None;
+        }
+        let ch = rest.chars().next()?;
+        let byte = ctrl_char_to_byte(ch)?;
+        Some(Self {
+            label: format!("ctrl+{ch}"),
+            code: KeyCode::Char(ch),
+            modifiers: KeyModifiers::CONTROL,
+            literal_byte: byte,
+        })
+    }
+
     /// Parse a setting string like `"ctrl+]"`, `"ctrl+b"`, `"ctrl+g"`, `"ctrl+a"`.
     /// Falls back cleanly to `ctrl+]` on unrecognized input.
     pub fn parse(raw: &str) -> Self {
-        let trimmed = raw.trim().to_ascii_lowercase();
-        if let Some(rest) = trimmed
-            .strip_prefix("ctrl+")
-            .or_else(|| trimmed.strip_prefix("ctrl-"))
-            .or_else(|| trimmed.strip_prefix("c-"))
-            && rest.chars().count() == 1
-        {
-            let ch = rest.chars().next().unwrap();
-            if let Some(byte) = ctrl_char_to_byte(ch) {
-                return Self {
-                    label: format!("ctrl+{ch}"),
-                    code: KeyCode::Char(ch),
-                    modifiers: KeyModifiers::CONTROL,
-                    literal_byte: byte,
-                };
-            }
-        }
-        Self {
+        Self::parse_strict(raw).unwrap_or(Self {
             label: "ctrl+]".to_string(),
             code: KeyCode::Char(']'),
             modifiers: KeyModifiers::CONTROL,
             literal_byte: 0x1d,
-        }
+        })
     }
 
     pub fn matches(&self, key: KeyEvent) -> bool {
@@ -144,9 +158,13 @@ impl Default for InputRouter {
 
 impl InputRouter {
     pub fn new(prefix_spec: &str) -> Self {
+        Self::from_prefix(PrefixKey::parse(prefix_spec))
+    }
+
+    pub fn from_prefix(prefix: PrefixKey) -> Self {
         Self {
             mode: TerminalInputMode::Navigation,
-            prefix: PrefixKey::parse(prefix_spec),
+            prefix,
             prefix_pending: false,
         }
     }
@@ -179,6 +197,23 @@ impl InputRouter {
         inline: bool,
         readonly: bool,
     ) -> KeyRouteDecision {
+        self.route_key_with_keymap(
+            key,
+            modes,
+            inline,
+            readonly,
+            &crate::keymap::Keymap::default(),
+        )
+    }
+
+    pub fn route_key_with_keymap(
+        &mut self,
+        key: KeyEvent,
+        modes: TermModes,
+        inline: bool,
+        readonly: bool,
+        keymap: &crate::keymap::Keymap,
+    ) -> KeyRouteDecision {
         match self.mode {
             TerminalInputMode::Navigation => {
                 if self.prefix.matches(key) {
@@ -192,34 +227,26 @@ impl InputRouter {
                     if self.prefix.matches(key) {
                         return KeyRouteDecision::SendToPty(vec![self.prefix.literal_byte]);
                     }
-                    match key.code {
-                        KeyCode::Esc => {
-                            self.mode = TerminalInputMode::Navigation;
-                            return KeyRouteDecision::ModeChanged(TerminalInputMode::Navigation);
-                        }
-                        KeyCode::Char('[') => {
-                            self.mode = TerminalInputMode::CopyScrollback;
-                            return KeyRouteDecision::ModeChanged(
-                                TerminalInputMode::CopyScrollback,
-                            );
-                        }
-                        KeyCode::Char('b') if key.modifiers.is_empty() => {
-                            return KeyRouteDecision::ToggleSidebar;
-                        }
-                        KeyCode::Char('1'..='4')
-                            if key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT =>
-                        {
-                            self.mode = TerminalInputMode::Navigation;
-                            return KeyRouteDecision::ExitAndPassToChrome(key);
-                        }
-                        _ => {
-                            let bytes = encode_key(key, modes);
-                            if !bytes.is_empty() {
-                                return KeyRouteDecision::SendToPty(bytes);
-                            }
-                            return KeyRouteDecision::PassToChrome;
-                        }
+                    if keymap.exit_terminal.matches(key) {
+                        self.mode = TerminalInputMode::Navigation;
+                        return KeyRouteDecision::ModeChanged(TerminalInputMode::Navigation);
                     }
+                    if key.code == KeyCode::Char('[') && key.modifiers.is_empty() {
+                        self.mode = TerminalInputMode::CopyScrollback;
+                        return KeyRouteDecision::ModeChanged(TerminalInputMode::CopyScrollback);
+                    }
+                    if keymap.toggle_sidebar.matches(key) {
+                        return KeyRouteDecision::ToggleSidebar;
+                    }
+                    if keymap.tab_match(key).is_some() {
+                        self.mode = TerminalInputMode::Navigation;
+                        return KeyRouteDecision::ExitAndPassToChrome(key);
+                    }
+                    let bytes = encode_key(key, modes);
+                    if !bytes.is_empty() {
+                        return KeyRouteDecision::SendToPty(bytes);
+                    }
+                    return KeyRouteDecision::PassToChrome;
                 }
                 if self.prefix.matches(key) {
                     self.prefix_pending = true;

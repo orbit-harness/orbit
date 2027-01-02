@@ -26,6 +26,41 @@ use crate::v5_adapter::{
 };
 use crate::views;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ViewSurfaceKey {
+    active_mode: crate::app::ViewMode,
+    active_doc: crate::app::BoardDocKind,
+    rail_visible: bool,
+    logs_visible: bool,
+    modal_open: bool,
+    selected_task: Option<String>,
+    selected_native_term_id: Option<String>,
+    live_selected_seat: Option<String>,
+    files_open_rel_path: Option<String>,
+    diff_scope: crate::views::diff::DiffScope,
+    theme_kind: crate::theme::ThemeKind,
+    border_mode: crate::theme::BorderMode,
+}
+
+impl ViewSurfaceKey {
+    fn from_state(state: &AppState) -> Self {
+        Self {
+            active_mode: state.active_mode,
+            active_doc: state.active_doc.clone(),
+            rail_visible: state.rail_visible,
+            logs_visible: state.logs.visible,
+            modal_open: state.modal.is_some(),
+            selected_task: state.selected_task.clone(),
+            selected_native_term_id: state.selected_native_term_id(),
+            live_selected_seat: state.live.selected_seat_key.clone(),
+            files_open_rel_path: state.files.open_rel_path.clone(),
+            diff_scope: state.diff.scope,
+            theme_kind: state.theme.kind,
+            border_mode: state.border_mode,
+        }
+    }
+}
+
 pub fn run_app(opts: TuiOptions) -> Result<(), OrbitError> {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -191,7 +226,7 @@ async fn run_async(opts: TuiOptions) -> Result<(), OrbitError> {
     let mut anim_tick = tokio::time::interval(Duration::from_millis(120));
     anim_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
-    guard.draw_synced(|frame| views::render(&state, frame))?;
+    guard.draw_synced_with_clear(true, |frame| views::render(&state, frame))?;
     state.dirty = false;
     // Warm syntect syntax/theme sets lazily on a background thread strictly AFTER frame 1 paints.
     crate::highlight::spawn_background_warmup();
@@ -199,6 +234,8 @@ async fn run_async(opts: TuiOptions) -> Result<(), OrbitError> {
     let mut is_fetching = false;
     let mut last_human_key_at: Option<Instant> = None;
     let mut pending_term_draw_at: Option<Instant> = None;
+    let mut last_surface_key = ViewSurfaceKey::from_state(&state);
+    let mut needs_full_clear = false;
 
     while !state.should_quit {
         let term_sync_deadline = state.next_terminal_sync_deadline();
@@ -240,7 +277,7 @@ async fn run_async(opts: TuiOptions) -> Result<(), OrbitError> {
                 is_fetching = false;
             }
             if matches!(ev, AppEvent::Resize(_, _)) {
-                let _ = guard.terminal.clear();
+                needs_full_clear = true;
             }
             let actions = state.reduce(ev);
             for action in actions {
@@ -503,7 +540,13 @@ async fn run_async(opts: TuiOptions) -> Result<(), OrbitError> {
 
         if !state.should_quit && state.dirty && !defer_term_draw {
             pending_term_draw_at = None;
-            guard.draw_synced(|frame| views::render(&state, frame))?;
+            let current_surface_key = ViewSurfaceKey::from_state(&state);
+            if current_surface_key != last_surface_key {
+                needs_full_clear = true;
+                last_surface_key = current_surface_key;
+            }
+            guard.draw_synced_with_clear(needs_full_clear, |frame| views::render(&state, frame))?;
+            needs_full_clear = false;
             state.dirty = false;
             // Warm syntect syntax/theme sets lazily on a background thread strictly AFTER frame 1 paints.
             crate::highlight::spawn_background_warmup();
@@ -547,13 +590,16 @@ async fn execute_spawn_native_agent(
     };
     let (cols, rows) = orbit_core::settings::resolve_termd_default_size(Some(&root));
     let session_id = format!("{}/{}", req.role, uuid_short(&req.task_id, &req.role));
+    let base_role = req.role.split(':').next().unwrap_or(&req.role).to_string();
     let mut env = BTreeMap::new();
     env.insert("ORBIT_TASK_ID".to_string(), req.task_id.clone());
     env.insert("ORBIT_SEAT_KEY".to_string(), req.role.clone());
+    env.insert("ORBIT_ROLE".to_string(), base_role);
     env.insert("ORBIT_SESSION_ID".to_string(), session_id.clone());
     let mut labels = BTreeMap::new();
     labels.insert("orbit_task_id".to_string(), req.task_id.clone());
     labels.insert("orbit_seat_key".to_string(), req.role.clone());
+    labels.insert("orbit_session_id".to_string(), session_id.clone());
     labels.insert("task_id".to_string(), req.task_id.clone());
     labels.insert("role".to_string(), req.role.clone());
     labels.insert("harness".to_string(), req.harness.clone());

@@ -6,6 +6,7 @@ const ORBIT_BIN = __ORBIT_BIN_JSON__;
 const HEARTBEAT_INTERVAL_MS = 12_000;
 const HEARTBEAT_TIMER_MS = 180_000;
 const REPORT_TIMEOUT_MS = 1500;
+const CONTEXT_TIMEOUT_MS = 3000;
 const IDLE_DEBOUNCE_MS = 250;
 const RETRY_GRACE_MS = 2500;
 const RETRYABLE_ERROR_RE =
@@ -27,6 +28,61 @@ function detectPaneHandle() {
 function detectTermdGeneration() {
   const gen = process.env.ORBIT_TERMD_GENERATION?.trim();
   return gen && /^\d+$/.test(gen) ? gen : undefined;
+}
+
+function queryBoundSeatContext(cwd: string, sessionId?: string): Promise<string | undefined> {
+  return new Promise((resolve) => {
+    let done = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let out = "";
+    const finish = (value?: string) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve(value);
+    };
+    try {
+      const handle = detectPaneHandle();
+      const generation = detectTermdGeneration();
+      const args = [
+        "hook",
+        "context",
+        "--harness",
+        "pi",
+        "--cwd",
+        cwd,
+        "--pid",
+        String(process.pid),
+        ...(handle ? ["--handle", handle] : []),
+        ...(generation ? ["--generation", generation] : []),
+        ...(sessionId ? ["--agent-session-id", sessionId] : []),
+      ];
+      const child = spawn(ORBIT_BIN, args, {
+        stdio: ["ignore", "pipe", "ignore"],
+        windowsHide: true,
+      });
+      timer = setTimeout(() => {
+        try {
+          child.kill("SIGKILL");
+        } catch {
+          // ignore
+        }
+        finish(undefined);
+      }, CONTEXT_TIMEOUT_MS);
+      timer.unref?.();
+      child.stdout?.setEncoding("utf8");
+      child.stdout?.on("data", (chunk: string) => {
+        if (out.length < 2048) out += chunk;
+      });
+      child.once("error", () => finish(undefined));
+      child.once("close", (code) => {
+        const line = code === 0 ? out.trim() : "";
+        finish(line.startsWith("[Orbit bound seat:") ? line : undefined);
+      });
+    } catch {
+      finish(undefined);
+    }
+  });
 }
 
 // Serialize writes so a slow heartbeat cannot restore Working after agent_end.
@@ -190,6 +246,21 @@ export default function orbitSeatStatusExtension(pi: any): void {
           hook_event_name: agentActive ? "agent_start" : "SessionStart",
         }),
       );
+    });
+
+    pi.on("before_agent_start", async (event: any, ctx: any) => {
+      try {
+        if (!shouldReportSession(ctx)) return;
+        if (typeof event?.systemPrompt !== "string") return;
+        if (event.systemPrompt.includes("[Orbit bound seat:")) return;
+        refreshSessionId(ctx);
+        const cwd = typeof ctx?.cwd === "string" && ctx.cwd.trim() ? ctx.cwd.trim() : process.cwd();
+        const note = await queryBoundSeatContext(cwd, currentSessionId);
+        if (!note) return;
+        return { systemPrompt: `${event.systemPrompt}\n\n${note}` };
+      } catch {
+        // Never fail the Pi session.
+      }
     });
 
     pi.on("agent_start", async (_event: any, ctx: any) => {

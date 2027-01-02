@@ -9,7 +9,7 @@ impl AppState {
             AppEvent::Resize(cols, rows) => {
                 self.terminal_size = (cols, rows);
                 if self.rail_user_override.is_none() {
-                    self.rail_visible = cols >= 72;
+                    self.set_sidebar_visible(cols >= self.narrow_auto_collapse_cols);
                 }
                 if self.diff.side_by_side_auto {
                     self.diff.sync_auto_layout(cols);
@@ -236,6 +236,7 @@ impl AppState {
                 let mut actions = Vec::new();
                 if self.active_mode != ViewMode::Live {
                     self.pending_spawn_after_create = None;
+                    self.pending_auto_passthrough = None;
                 }
                 if self.active_mode == ViewMode::Live || self.pending_spawn_select.is_some() {
                     self.refresh_live_state();
@@ -405,6 +406,7 @@ impl AppState {
                 let mut actions = self.handle_mouse(m);
                 if self.active_mode != ViewMode::Live {
                     self.pending_spawn_after_create = None;
+                    self.pending_auto_passthrough = None;
                 }
                 if self.active_mode == ViewMode::Live || self.attached_term_id.is_some() {
                     actions.extend(self.sync_native_term_attachment());
@@ -424,10 +426,13 @@ impl AppState {
                         .get(&term_id)
                         .map(|m| m.modes)
                         .unwrap_or_default();
-                    match self
-                        .term_input
-                        .route_key(key, modes, self.inline, self.readonly)
-                    {
+                    match self.term_input.route_key_with_keymap(
+                        key,
+                        modes,
+                        self.inline,
+                        self.readonly,
+                        &self.keymap,
+                    ) {
                         crate::input_router::KeyRouteDecision::SendToPty(bytes) => {
                             return vec![AppAction::TermdDataIn { term_id, bytes }];
                         }
@@ -481,6 +486,7 @@ impl AppState {
                 let mut actions = self.reduce_normal_key(key);
                 if self.active_mode != ViewMode::Live {
                     self.pending_spawn_after_create = None;
+                    self.pending_auto_passthrough = None;
                 }
                 if self.active_mode == ViewMode::Live || self.attached_term_id.is_some() {
                     actions.extend(self.sync_native_term_attachment());

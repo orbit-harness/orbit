@@ -2839,3 +2839,108 @@ fn applied_update_restarts_only_running_registered_daemons() {
     assert_ne!(initial["pid"], stopped["pid"]);
     assert!(!idle.join(".orbit/daemon/pid.json").exists());
 }
+
+#[test]
+fn scenario_12_config_template_jsonc_and_install_preserves_tui_settings() {
+    let area = TempArea::new("config-template");
+
+    // 1. `orbit config template --format text` prints valid commented JSONC that parses cleanly.
+    let printed = orbit_in(
+        &area,
+        &area.home,
+        &["config", "template", "--format", "text"],
+    );
+    assert_exit(&printed, 0);
+    let tpl_text = String::from_utf8_lossy(&printed.stdout);
+    assert!(tpl_text.contains("// === General ==="));
+    assert!(tpl_text.contains("// === TUI ==="));
+    assert!(tpl_text.contains("\"keybindings\""));
+    let parsed_tpl: orbit_core::settings::GlobalSettingsV5 =
+        orbit_core::settings::parse_jsonc_str(&tpl_text).expect("printed template must parse");
+    assert_eq!(parsed_tpl.tui.narrow_auto_collapse_cols, Some(90));
+    assert_eq!(parsed_tpl.tui.board_click_enters_terminal, Some(false));
+
+    // 2. `orbit config template --write --format json` writes share/settings.example.jsonc.
+    let written = success_json(&orbit_in(
+        &area,
+        &area.home,
+        &["config", "template", "--write", "--format", "json"],
+    ));
+    assert_eq!(written["written"], true);
+    let example_path = area.config_dir.join("share/settings.example.jsonc");
+    assert!(
+        example_path.is_file(),
+        "expected {}",
+        example_path.display()
+    );
+
+    // 3. Seed a JSONC settings.json with custom tui.theme, tui.borders, and tui.keybindings,
+    //    verify `--write --path settings.json` refuses without `--force`, and verify
+    //    `orbit install --global` preserves all TUI fields without dropping them.
+    fs::create_dir_all(&area.config_dir).unwrap();
+    let settings_path = area.config_dir.join("settings.json");
+    fs::write(
+        &settings_path,
+        r#"{
+          // User hand-commented global config
+          "schema_version": 1,
+          "orbit_version": "0.3.7-rc.6",
+          "harnesses": ["pi"],
+          "skills": ["create-task"],
+          "tui": {
+            "theme": "light",
+            "borders": "none",
+            "narrow_auto_collapse_cols": 104,
+            "board_click_enters_terminal": true,
+            "keybindings": { "toggle_sidebar": "g" }
+          },
+          "updated_at": "2027-01-02 12:00",
+        }"#,
+    )
+    .unwrap();
+
+    let refused = orbit_in(
+        &area,
+        &area.home,
+        &[
+            "config",
+            "template",
+            "--write",
+            "--path",
+            settings_path.to_str().unwrap(),
+            "--format",
+            "json",
+        ],
+    );
+    assert_ne!(
+        refused.status.code(),
+        Some(0),
+        "must refuse overwriting existing settings.json without --force"
+    );
+
+    success_json(&orbit_in(
+        &area,
+        &area.home,
+        &[
+            "install",
+            "--global",
+            "--yes",
+            "--no-hooks",
+            "--harnesses",
+            "pi",
+            "--format",
+            "json",
+        ],
+    ));
+    let saved_after: orbit_core::settings::GlobalSettingsV5 =
+        orbit_core::settings::parse_jsonc_slice(&fs::read(&settings_path).unwrap()).unwrap();
+    assert_eq!(saved_after.tui.theme.as_deref(), Some("light"));
+    assert_eq!(saved_after.tui.borders.as_deref(), Some("none"));
+    assert_eq!(saved_after.tui.narrow_auto_collapse_cols, Some(104));
+    assert_eq!(saved_after.tui.board_click_enters_terminal, Some(true));
+    assert_eq!(
+        saved_after.tui.keybindings.toggle_sidebar.as_deref(),
+        Some("g")
+    );
+    assert!(example_path.is_file());
+}

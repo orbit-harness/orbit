@@ -27,11 +27,12 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect) {
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_else(|| "no runs/*.log found".to_string());
 
+    let logs_key = state.keymap.toggle_logs.label.as_str();
     let inner = render_pane_frame(
         state,
         frame,
         area,
-        &format!("{name}{sep}{mode_tag}{sep}l hide"),
+        &format!("{name}{sep}{mode_tag}{sep}{logs_key} hide"),
         focused,
     );
     if inner.width == 0 || inner.height == 0 {
@@ -59,7 +60,7 @@ pub fn render(state: &AppState, frame: &mut Frame, area: Rect) {
 
     let visible_lines: Vec<Line> = if total == 0 {
         vec![Line::styled(
-            format!("(empty or no log files under runs/{sep}press l to hide)"),
+            format!("(empty or no log files under runs/{sep}press {logs_key} to hide)"),
             Style::default().fg(theme.muted),
         )]
     } else {

@@ -910,3 +910,480 @@ fn new_task_in_agents_waits_for_fresh_snapshot_and_clears_on_tab_leave() {
     let _ = app.reduce(AppEvent::RefreshDone(Ok(status_ab)));
     assert!(app.modal.is_none());
 }
+
+fn bind_native_termd_seat(root: &Path, task_id: &str, role: &str, handle: &str, harness: &str) {
+    bind_role(
+        root,
+        BindRoleRequest {
+            task_id: task_id.to_string(),
+            role: role.to_string(),
+            session_id: format!("{role}/seat1"),
+            harness: Some(harness.to_string()),
+            transport: TransportKind::NativeTermd,
+            handle: Some(handle.to_string()),
+            acp_session_id: None,
+            cwd: Some(root.to_string_lossy().to_string()),
+            model: None,
+            thinking: None,
+            host: None,
+            pid: Some(std::process::id()),
+            replace: true,
+            liveness_override: None,
+        },
+        5.0,
+    )
+    .expect("bind native_termd seat");
+}
+
+#[test]
+fn shared_sidebar_visibility_and_narrow_auto_collapse_across_all_four_tabs() {
+    let repo = TempRepo::new("shared-sidebar");
+    create_v5_task(repo.path(), "task_side", "01_init");
+    bind_native_termd_seat(
+        repo.path(),
+        "task_side",
+        "planner",
+        "termd://term_side",
+        "agy",
+    );
+
+    let status = load_status_auto(repo.path()).unwrap();
+    let mut app = AppState::new(
+        repo.path().to_path_buf(),
+        status,
+        Some("task_side".to_string()),
+        false,
+        false,
+        (120, 34),
+    );
+    assert!(app.rail_visible && app.live.sidebar_visible && app.diff.sidebar_visible);
+
+    // Attach native termd in Agents mode.
+    let _ = app.reduce(key(KeyCode::Char('2')));
+    let (cols_wide, rows_wide) = app.native_terminal_viewport_dims().expect("wide dims");
+    let _ = app.reduce(AppEvent::Termd(TermdClientEvent::Attached {
+        term_id: "term_side".to_string(),
+        channel_id: 1,
+        generation: 1,
+        history_end_line: 0,
+        modes: WireTermModes::default(),
+        facts: SessionFacts::default(),
+        size_control: SizeControlPayload {
+            action: SizeControlAction::Grant,
+            leader_client_id: Some("tui".to_string()),
+            cols: cols_wide,
+            rows: rows_wide,
+        },
+    }));
+
+    // 1. Narrow terminal resize (< 90 default) auto-collapses across ALL 4 tabs and emits TermdResize.
+    let narrow_actions = app.reduce(AppEvent::Resize(84, 34));
+    assert!(!app.rail_visible);
+    assert!(!app.live.sidebar_visible);
+    assert!(!app.diff.sidebar_visible);
+    let (cols_narrow, rows_narrow) = app.native_terminal_viewport_dims().expect("narrow dims");
+    assert_ne!(cols_narrow, cols_wide);
+    assert!(
+        narrow_actions.contains(&AppAction::TermdResize {
+            term_id: "term_side".to_string(),
+            cols: cols_narrow,
+            rows: rows_narrow,
+        }),
+        "auto-collapse resize in Agents must propagate TermdResize: {narrow_actions:?}"
+    );
+
+    // Resizing back above 90 re-expands across all 4 tabs and emits TermdResize.
+    let wide_actions = app.reduce(AppEvent::Resize(120, 34));
+    assert!(app.rail_visible && app.live.sidebar_visible && app.diff.sidebar_visible);
+    assert!(wide_actions.contains(&AppAction::TermdResize {
+        term_id: "term_side".to_string(),
+        cols: cols_wide,
+        rows: rows_wide,
+    }));
+
+    // 2. Manual toggle (`b`) in Agents hides sidebar across Board, Files, and Diff too!
+    let hide_actions = app.reduce(key(KeyCode::Char('b')));
+    assert!(!app.rail_visible && !app.live.sidebar_visible && !app.diff.sidebar_visible);
+    assert!(
+        hide_actions
+            .iter()
+            .any(|a| matches!(a, AppAction::TermdResize { term_id, .. } if term_id == "term_side"))
+    );
+    for tab in ['1', '3', '4', '2'] {
+        let _ = app.reduce(key(KeyCode::Char(tab)));
+        let ui = compute_layout(&app, Rect::new(0, 0, 110, 34));
+        assert!(
+            ui.shell.sidebar.is_none(),
+            "sidebar must stay hidden after switching to tab '{tab}'"
+        );
+    }
+
+    // Re-opening sidebar in Diff (`b`) keeps it open in Agents/Board/Files.
+    let _ = app.reduce(key(KeyCode::Char('4')));
+    let _ = app.reduce(key(KeyCode::Char('b')));
+    assert!(app.rail_visible && app.live.sidebar_visible && app.diff.sidebar_visible);
+    for tab in ['1', '2', '3', '4'] {
+        let _ = app.reduce(key(KeyCode::Char(tab)));
+        let ui = compute_layout(&app, Rect::new(0, 0, 110, 34));
+        assert!(
+            ui.shell.sidebar.is_some(),
+            "sidebar must stay visible after re-opening on tab '{tab}'"
+        );
+    }
+}
+
+#[test]
+fn custom_keybindings_jsonc_floating_toast_and_board_click_enters_terminal() {
+    use ratatui::crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+
+    let repo = TempRepo::new("jsonc-keymap");
+    create_v5_task(repo.path(), "task_kb", "01_init");
+    bind_native_termd_seat(repo.path(), "task_kb", "planner", "termd://term_kb", "agy");
+
+    // JSONC repo settings with comments, trailing commas, custom keybindings, 1 invalid override,
+    // custom narrow_auto_collapse_cols, and board_click_enters_terminal=true.
+    fs::write(
+        repo.path().join(".orbit/settings.json"),
+        r#"{
+          // Repo JSONC settings for TUI keymap test
+          "schema_version": 1,
+          "tui": {
+            "theme": "slate",
+            "narrow_auto_collapse_cols": 100,
+            "board_click_enters_terminal": true,
+            "keybindings": {
+              "terminal_prefix": "ctrl+g",
+              "toggle_sidebar": "g",
+              "open_help": "F1",
+              "cycle_theme": "K",
+              "focus_terminal": "F3",
+              "exit_terminal": "q",
+              "open_diff": "bogus+invalid",
+            },
+          },
+        }"#,
+    )
+    .unwrap();
+
+    let status = load_status_auto(repo.path()).unwrap();
+    // 95 cols < configured 100 -> sidebar starts collapsed across all tabs.
+    let mut app = AppState::new(
+        repo.path().to_path_buf(),
+        status,
+        Some("task_kb".to_string()),
+        false,
+        false,
+        (95, 30),
+    );
+    assert_eq!(app.narrow_auto_collapse_cols, 100);
+    assert!(app.board_click_enters_terminal);
+    assert!(!app.rail_visible && !app.live.sidebar_visible && !app.diff.sidebar_visible);
+    assert!(
+        app.toast
+            .as_ref()
+            .is_some_and(|t| t.text.contains("open_diff")),
+        "invalid keybinding must surface startup warning toast: {:?}",
+        app.toast
+    );
+
+    // Floating bottom-right toast renders on row `status_bar.y - 1` (row 28 of 30) while keeping
+    // the status bar hints (`F1 help`) visible on row 29.
+    let screen = buf_text(&render_buf(&app, 95, 30));
+    let lines: Vec<&str> = screen.lines().collect();
+    assert!(
+        lines[28].contains("Keybindings:"),
+        "expected floating toast pill above status bar, got row 28={:?}",
+        lines[28]
+    );
+    assert!(
+        lines[29].contains("F1 help"),
+        "status bar must render custom open_help keybinding dynamically, got row 29={:?}",
+        lines[29]
+    );
+
+    // Custom `g` toggles sidebar; custom `K` cycles theme; custom `F1` opens dynamic Help modal.
+    let _ = app.reduce(key(KeyCode::Char('g')));
+    assert!(app.rail_visible && app.live.sidebar_visible && app.diff.sidebar_visible);
+    let before_theme = app.theme.kind;
+    let _ = app.reduce(key(KeyCode::Char('K')));
+    assert_eq!(app.theme.kind, before_theme.next());
+    let _ = app.reduce(key(KeyCode::F(1)));
+    assert!(matches!(app.modal, Some(ModalState::Help { .. })));
+    let help_screen = buf_text(&render_buf(&app, 95, 30));
+    assert!(
+        help_screen.contains("ctrl+g q"),
+        "Help must show custom exit chord: {help_screen}"
+    );
+    assert!(
+        help_screen.contains("F1"),
+        "Help must show custom open_help key: {help_screen}"
+    );
+    let _ = app.reduce(key(KeyCode::Esc));
+
+    // Clicking the native_termd seat row in Board enters Agents, emits TermdAttach, and arms
+    // auto-passthrough because `board_click_enters_terminal = true`.
+    let ui = compute_layout(&app, Rect::new(0, 0, 95, 30));
+    let (seat_rect, _) = ui
+        .board_seat_rows
+        .first()
+        .expect("Board role seat row hit rect")
+        .clone();
+    let click_actions = app.reduce(AppEvent::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: seat_rect.x + 1,
+        row: seat_rect.y,
+        modifiers: KeyModifiers::NONE,
+    }));
+    assert_eq!(app.active_mode, orbit_tui::app::ViewMode::Live);
+    assert!(click_actions.iter().any(|a| matches!(
+        a,
+        AppAction::TermdAttach { term_id, .. } if term_id == "term_kb"
+    )));
+    assert_eq!(app.pending_auto_passthrough.as_deref(), Some("term_kb"));
+
+    // Once Attached arrives, TUI enters TERMINAL passthrough automatically; `ctrl+g` then `q` exits!
+    let _ = app.reduce(AppEvent::Termd(TermdClientEvent::Attached {
+        term_id: "term_kb".to_string(),
+        channel_id: 1,
+        generation: 1,
+        history_end_line: 0,
+        modes: WireTermModes::default(),
+        facts: SessionFacts::default(),
+        size_control: SizeControlPayload {
+            action: SizeControlAction::Grant,
+            leader_client_id: Some("tui".to_string()),
+            cols: 68,
+            rows: 24,
+        },
+    }));
+    assert_eq!(app.term_input.mode, TerminalInputMode::Passthrough);
+
+    // Custom prefix `ctrl+g` then custom exit `q` exits back to NAV.
+    let _ = app.reduce(AppEvent::Key(KeyEvent::new(
+        KeyCode::Char('g'),
+        KeyModifiers::CONTROL,
+    )));
+    let _ = app.reduce(key(KeyCode::Char('q')));
+    assert_eq!(app.term_input.mode, TerminalInputMode::Navigation);
+
+    // Custom focus_terminal `F3` re-enters TERMINAL passthrough.
+    let _ = app.reduce(key(KeyCode::F(3)));
+    assert_eq!(app.term_input.mode, TerminalInputMode::Passthrough);
+}
+
+#[test]
+fn board_seat_click_two_tasks_matches_exact_task_and_clears_missing_seat() {
+    use ratatui::crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+    let repo = TempRepo::new("board-click-two-tasks");
+    create_v5_task(repo.path(), "task_a", "01_a");
+    create_v5_task(repo.path(), "task_b", "01_b");
+    bind_native_termd_seat(repo.path(), "task_a", "planner", "termd://term_a", "agy");
+    bind_native_termd_seat(repo.path(), "task_b", "planner", "termd://term_b", "codex");
+
+    let status = load_status_auto(repo.path()).unwrap();
+    let mut app = AppState::new(
+        repo.path().to_path_buf(),
+        status,
+        Some("task_a".to_string()),
+        false,
+        false,
+        (110, 34),
+    );
+    app.board_click_enters_terminal = true;
+
+    // 1. Open Agents on task_a so `live.selected_task_id` retains `task_a` + `planner`.
+    let _ = app.reduce(key(KeyCode::Char('2')));
+    assert_eq!(app.live.selected_task_id.as_deref(), Some("task_a"));
+    assert_eq!(app.selected_native_term_id().as_deref(), Some("term_a"));
+
+    // 2. Return to Board and switch selected task to `task_b`.
+    let _ = app.reduce(key(KeyCode::Char('1')));
+    app.select_task("task_b".to_string());
+    assert_eq!(app.selected_task.as_deref(), Some("task_b"));
+    // Even if `live.selected_task_id` still pointed at `task_a`, clicking `task_b`'s `planner`
+    // seat on Board MUST select `task_b` and attach/arm passthrough strictly for `term_b`.
+    app.live.selected_task_id = Some("task_a".to_string());
+    let ui = compute_layout(&app, Rect::new(0, 0, 110, 34));
+    let (seat_rect, role_clicked) = ui
+        .board_seat_rows
+        .iter()
+        .find(|(_, r)| r == "planner")
+        .expect("task_b planner seat row on Board")
+        .clone();
+    assert_eq!(role_clicked, "planner");
+    let actions = app.reduce(AppEvent::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: seat_rect.x + 1,
+        row: seat_rect.y,
+        modifiers: KeyModifiers::NONE,
+    }));
+    assert_eq!(app.active_mode, orbit_tui::app::ViewMode::Live);
+    assert_eq!(app.live.selected_task_id.as_deref(), Some("task_b"));
+    assert_eq!(app.selected_native_term_id().as_deref(), Some("term_b"));
+    assert!(actions.iter().any(|a| matches!(
+        a,
+        AppAction::TermdAttach { term_id, .. } if term_id == "term_b"
+    )));
+    assert!(
+        !actions.iter().any(|a| matches!(
+            a,
+            AppAction::TermdAttach { term_id, .. } if term_id == "term_a"
+        )),
+        "must never attach to task_a's term_id when clicking task_b's seat"
+    );
+    assert_eq!(app.pending_auto_passthrough.as_deref(), Some("term_b"));
+
+    // 3. Clicking/entering a missing/unbound role on `task_b` must clear `selected_seat_key`
+    // and NEVER retain the previous seat or arm passthrough.
+    let _ = app.reduce(key(KeyCode::Char('1')));
+    let miss_actions = app.enter_live_mode_for_role("reviewer");
+    assert_eq!(app.live.selected_task_id.as_deref(), Some("task_b"));
+    assert_eq!(app.live.selected_seat_key, None);
+    assert_eq!(app.selected_native_term_id(), None);
+    assert_eq!(app.pending_auto_passthrough, None);
+    assert!(!miss_actions.iter().any(|a| matches!(
+        a,
+        AppAction::TermdAttach { .. } | AppAction::TermdFocus { .. }
+    )));
+
+    // 4. Multi-slot same-role routing: `executor` (`executor/zzz`, term_exec1) vs
+    // `executor:2` (`executor/aaa`, term_exec2). Even though `executor/aaa` sorts alphabetically
+    // before `executor/zzz`, clicking slot 1 (`executor`) on Board MUST attach/arm `term_exec1`
+    // and clicking slot 2 (`executor:2`) MUST attach/arm `term_exec2`.
+    bind_role(
+        repo.path(),
+        BindRoleRequest {
+            task_id: "task_b".to_string(),
+            role: "executor".to_string(),
+            session_id: "executor/zzz".to_string(),
+            harness: Some("pi".to_string()),
+            transport: TransportKind::NativeTermd,
+            handle: Some("termd://term_exec1".to_string()),
+            acp_session_id: None,
+            cwd: Some(repo.path().to_string_lossy().to_string()),
+            model: None,
+            thinking: None,
+            host: None,
+            pid: Some(std::process::id()),
+            replace: true,
+            liveness_override: None,
+        },
+        5.0,
+    )
+    .expect("bind executor slot 1");
+    bind_role(
+        repo.path(),
+        BindRoleRequest {
+            task_id: "task_b".to_string(),
+            role: "executor:2".to_string(),
+            session_id: "executor/aaa".to_string(),
+            harness: Some("pi".to_string()),
+            transport: TransportKind::NativeTermd,
+            handle: Some("termd://term_exec2".to_string()),
+            acp_session_id: None,
+            cwd: Some(repo.path().to_string_lossy().to_string()),
+            model: None,
+            thinking: None,
+            host: None,
+            pid: Some(std::process::id()),
+            replace: true,
+            liveness_override: None,
+        },
+        5.0,
+    )
+    .expect("bind executor slot 2");
+
+    let refreshed = load_status_auto(repo.path()).unwrap();
+    let _ = app.reduce(AppEvent::RefreshDone(Ok(refreshed)));
+    let _ = app.reduce(key(KeyCode::Char('1')));
+    app.select_task("task_b".to_string());
+
+    let ui_slots = compute_layout(&app, Rect::new(0, 0, 110, 34));
+    let (exec1_rect, _) = ui_slots
+        .board_seat_rows
+        .iter()
+        .find(|(_, r)| r == "executor")
+        .expect("executor slot 1 row on Board")
+        .clone();
+    let (exec2_rect, _) = ui_slots
+        .board_seat_rows
+        .iter()
+        .find(|(_, r)| r == "executor:2")
+        .expect("executor:2 slot 2 row on Board")
+        .clone();
+
+    let slot1_actions = app.reduce(AppEvent::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: exec1_rect.x + 1,
+        row: exec1_rect.y,
+        modifiers: KeyModifiers::NONE,
+    }));
+    assert_eq!(app.selected_native_term_id().as_deref(), Some("term_exec1"));
+    assert!(slot1_actions.iter().any(|a| matches!(
+        a,
+        AppAction::TermdAttach { term_id, .. } if term_id == "term_exec1"
+    )));
+    assert_eq!(app.pending_auto_passthrough.as_deref(), Some("term_exec1"));
+
+    let _ = app.reduce(key(KeyCode::Char('1')));
+    let slot2_actions = app.reduce(AppEvent::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: exec2_rect.x + 1,
+        row: exec2_rect.y,
+        modifiers: KeyModifiers::NONE,
+    }));
+    assert_eq!(app.selected_native_term_id().as_deref(), Some("term_exec2"));
+    assert!(slot2_actions.iter().any(|a| matches!(
+        a,
+        AppAction::TermdAttach { term_id, .. } if term_id == "term_exec2"
+    )));
+    assert_eq!(app.pending_auto_passthrough.as_deref(), Some("term_exec2"));
+
+    // 5. Seat-key collision guard: if slot 1 (`seat_key == "executor"`) has `session_id == "executor:2"`,
+    // clicking slot 2 (`seat_key == "executor:2"`) on Board MUST still attach/arm slot 2 (`term_exec2`),
+    // never slot 1 (`term_exec1_colliding`).
+    bind_role(
+        repo.path(),
+        BindRoleRequest {
+            task_id: "task_b".to_string(),
+            role: "executor".to_string(),
+            session_id: "executor:2".to_string(),
+            harness: Some("pi".to_string()),
+            transport: TransportKind::NativeTermd,
+            handle: Some("termd://term_exec1_colliding".to_string()),
+            acp_session_id: None,
+            cwd: Some(repo.path().to_string_lossy().to_string()),
+            model: None,
+            thinking: None,
+            host: None,
+            pid: Some(std::process::id()),
+            replace: true,
+            liveness_override: None,
+        },
+        5.0,
+    )
+    .expect("bind colliding executor slot 1");
+    let refreshed2 = load_status_auto(repo.path()).unwrap();
+    let _ = app.reduce(AppEvent::RefreshDone(Ok(refreshed2)));
+    let _ = app.reduce(key(KeyCode::Char('1')));
+    app.select_task("task_b".to_string());
+    let ui_collide = compute_layout(&app, Rect::new(0, 0, 110, 34));
+    let (exec2_collide_rect, _) = ui_collide
+        .board_seat_rows
+        .iter()
+        .find(|(_, r)| r == "executor:2")
+        .expect("executor:2 row on Board")
+        .clone();
+    let collide_actions = app.reduce(AppEvent::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: exec2_collide_rect.x + 1,
+        row: exec2_collide_rect.y,
+        modifiers: KeyModifiers::NONE,
+    }));
+    assert_eq!(app.selected_native_term_id().as_deref(), Some("term_exec2"));
+    assert!(collide_actions.iter().any(|a| matches!(
+        a,
+        AppAction::TermdAttach { term_id, .. } if term_id == "term_exec2"
+    )));
+    assert_eq!(app.pending_auto_passthrough.as_deref(), Some("term_exec2"));
+}

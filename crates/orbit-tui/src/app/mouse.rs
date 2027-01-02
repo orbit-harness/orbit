@@ -322,8 +322,7 @@ impl AppState {
                 for (rect, role) in &ui.board_seat_rows {
                     if rect_contains(*rect, col, row) {
                         let role = role.clone();
-                        self.enter_live_mode_for_role(&role);
-                        return Vec::new();
+                        return self.enter_live_mode_for_role(&role);
                     }
                 }
                 for (rect, doc_idx) in &ui.doc_tabs {

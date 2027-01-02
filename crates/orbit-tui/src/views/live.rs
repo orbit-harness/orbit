@@ -1305,9 +1305,13 @@ impl LiveState {
 
         if !is_merged {
             let Some(entry) = self.selected_entry() else {
-                out.push(Line::styled("No active ACP sessions", muted));
+                out.push(Line::styled("No agent seats", muted));
                 out.push(Line::styled(
-                    "Press [n] to spawn & bind a native interactive agent, or bind with `orbit bind --transport acp --latest`.",
+                    "Press [n] to spawn & bind a native interactive agent, or run:",
+                    muted,
+                ));
+                out.push(Line::styled(
+                    "  orbit bind --transport native_termd --new-session",
                     muted,
                 ));
                 return lines_without_tools(out);
@@ -2380,11 +2384,11 @@ pub fn render(state: &AppState, frame: &mut Frame, ui: &UiLayout) {
             let mut lines: Vec<Line<'static>> = Vec::new();
             if nav_rows.is_empty() {
                 lines.push(Line::styled(
-                    " No active ACP sessions",
+                    format!(" {}", state.lang.live_no_sessions()),
                     Style::default().fg(theme.muted).bg(theme.surface_1),
                 ));
                 lines.push(Line::styled(
-                    " [n] Spawn & Bind Agent",
+                    format!(" [{}] Spawn & Bind Agent", state.keymap.spawn_seat.label),
                     Style::default().fg(theme.accent).bg(theme.surface_1),
                 ));
             } else {
@@ -2960,14 +2964,24 @@ fn render_native_terminal_pane(
             match state.term_input.mode {
                 crate::input_router::TerminalInputMode::Passthrough => vec![
                     Span::styled(
-                        format!(" TERMINAL{sep}{pfx} Esc "),
+                        state.term_input.mode.badge_with_keys(
+                            pfx,
+                            &state.keymap.focus_terminal.label,
+                            &state.keymap.exit_terminal.label,
+                            state.ascii,
+                        ),
                         theme.accent_pill_style(),
                     ),
                     Span::styled(" ", Style::default().bg(theme.surface_1)),
                 ],
                 crate::input_router::TerminalInputMode::CopyScrollback => vec![
                     Span::styled(
-                        format!(" COPY{sep}q/Esc "),
+                        state.term_input.mode.badge_with_keys(
+                            pfx,
+                            &state.keymap.focus_terminal.label,
+                            &state.keymap.exit_terminal.label,
+                            state.ascii,
+                        ),
                         Style::default()
                             .fg(theme.accent_fg)
                             .bg(theme.warning)
@@ -2976,9 +2990,15 @@ fn render_native_terminal_pane(
                     Span::styled(" ", Style::default().bg(theme.surface_1)),
                 ],
                 crate::input_router::TerminalInputMode::Navigation => {
+                    let focus_key = state.keymap.focus_terminal.label.as_str();
                     let nav_hint = match state.lang {
-                        crate::i18n::UiLang::Zh => format!(" NAV{sep}Enter 聚焦 "),
-                        crate::i18n::UiLang::En => format!(" NAV{sep}Enter "),
+                        crate::i18n::UiLang::Zh => format!(" NAV{sep}{focus_key} 聚焦 "),
+                        crate::i18n::UiLang::En => state.term_input.mode.badge_with_keys(
+                            pfx,
+                            focus_key,
+                            &state.keymap.exit_terminal.label,
+                            state.ascii,
+                        ),
                     };
                     vec![
                         Span::styled(nav_hint, theme.soft_pill_style()),

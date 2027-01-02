@@ -201,7 +201,7 @@ pub fn install_global(req: InstallGlobalRequest) -> Result<InstallGlobalReport, 
         written_paths.push(bin_dest.display().to_string());
     }
 
-    // 1. Global share files (WORKFLOW.md, templates, harnesses.json, manifest.json)
+    // 1. Global share files (WORKFLOW.md, templates, harnesses.json, manifest.json, settings.example.jsonc)
     for f in EMBEDDED_SHARE_FILES {
         let dest = paths.share_dir.join(f.rel_path);
         if !req.dry_run {
@@ -209,6 +209,16 @@ pub fn install_global(req: InstallGlobalRequest) -> Result<InstallGlobalReport, 
         }
         written_paths.push(dest.display().to_string());
     }
+    let example_cfg = paths
+        .share_dir
+        .join(orbit_core::settings::GLOBAL_SETTINGS_EXAMPLE_FILENAME);
+    if !req.dry_run {
+        write_atomic_str(
+            &example_cfg,
+            orbit_core::settings::render_global_settings_template(),
+        )?;
+    }
+    written_paths.push(example_cfg.display().to_string());
 
     // 2. Global skills per selected harness (deduplicating shared `~/.agents/skills`)
     let mut skill_roots: BTreeSet<PathBuf> = BTreeSet::new();
@@ -312,6 +322,15 @@ pub fn install_global(req: InstallGlobalRequest) -> Result<InstallGlobalReport, 
         .as_ref()
         .map(|g| g.termd.clone())
         .unwrap_or_default();
+    let preserved_theme = existing_global.as_ref().and_then(|g| g.theme.clone());
+    let preserved_general = existing_global
+        .as_ref()
+        .map(|g| g.general.clone())
+        .unwrap_or_default();
+    let preserved_hooks = existing_global
+        .as_ref()
+        .map(|g| g.hooks.clone())
+        .unwrap_or_default();
     let preserved_live_history = existing_global.as_ref().and_then(|g| g.live_history_lines);
     let preserved_live_thoughts = existing_global.as_ref().and_then(|g| g.live_show_thoughts);
     let resolved_exec_mode = existing_global
@@ -319,14 +338,19 @@ pub fn install_global(req: InstallGlobalRequest) -> Result<InstallGlobalReport, 
         .and_then(|g| g.default_execution_mode)
         .unwrap_or_default();
     let preserved_daemon_auto_start = existing_global.as_ref().and_then(|g| g.daemon_auto_start);
-    let existing_enable_agent_hooks = existing_global.as_ref().and_then(|g| g.enable_agent_hooks);
+    let existing_enable_agent_hooks = existing_global
+        .as_ref()
+        .and_then(GlobalSettingsV5::effective_enable_agent_hooks);
     let enable_agent_hooks = req
         .enable_agent_hooks
         .or(existing_enable_agent_hooks)
         .unwrap_or(true);
     let resolved_lang = match req.language.as_deref() {
         Some(l) => Some(normalize_language(l)?),
-        None => existing_global.and_then(|g| g.language),
+        None => existing_global
+            .as_ref()
+            .and_then(GlobalSettingsV5::effective_language)
+            .map(str::to_string),
     };
     let settings = GlobalSettingsV5 {
         schema_version: 1,
@@ -337,6 +361,9 @@ pub fn install_global(req: InstallGlobalRequest) -> Result<InstallGlobalReport, 
         transport: resolved_transport,
         tui: preserved_tui,
         termd: preserved_termd,
+        theme: preserved_theme,
+        general: preserved_general,
+        hooks: preserved_hooks,
         live_history_lines: preserved_live_history,
         live_show_thoughts: preserved_live_thoughts,
         language: resolved_lang.clone(),
@@ -474,11 +501,10 @@ pub fn init_repo(req: InitRepoRequest) -> Result<InitRepoReport, OrbitError> {
         resolve_init_canonical_root(&req.target_dir)?;
     let paths = OrbitGlobalPaths::resolve(None);
     let harnesses = if req.harnesses.is_empty() {
-        if let Ok(raw) = fs::read(&paths.settings_file)
-            && let Ok(gs) = serde_json::from_slice::<GlobalSettingsV5>(&raw)
-            && !gs.harnesses.is_empty()
+        if let Some(gs) = load_global_settings()
+            && !gs.effective_harnesses().is_empty()
         {
-            gs.harnesses
+            gs.effective_harnesses().to_vec()
         } else {
             detect_harnesses(&paths.home_dir)
         }

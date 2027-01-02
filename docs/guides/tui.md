@@ -35,6 +35,9 @@ ORBIT_LANG=zh orbit tui                 # Chinese UI chrome (or set permanently 
 | **Agents `[THOUGHT]` visibility** | `v` key inside Agents tab (ACP stream) | — | `orbit acp config --live-thoughts on\|off` |
 | **Agents history cap** | — | `ORBIT_LIVE_HISTORY_LINES` | `orbit acp config --live-history 500` |
 | **Terminal escape prefix** | — | — | `"tui": { "terminal_prefix": "ctrl+]" }` |
+| **Narrow sidebar auto-collapse** | — | — | `"tui": { "narrow_auto_collapse_cols": 90 }` *(applies across all 4 tabs)* |
+| **Board seat click → `TERMINAL`** | — | — | `"tui": { "board_click_enters_terminal": false }` |
+| **Custom TUI keybindings** | — | — | `"tui": { "keybindings": { ... } }` *(see `orbit config template`)* |
 
 See [Configuration Files](../reference/configuration.md) for all `~/.config/orbit/` and `.orbit/` config files and precedence rules.
 
@@ -56,7 +59,7 @@ Switch tabs anytime with **`1`**, **`2`**, **`3`**, **`4`** (or click the top ta
   - Expand a task to browse `state.md`, `stages/` (with right-aligned live completion badges: `done` for finished stages, `k/n` for in-progress stages), `assets/`, and `README.md`.
 - **Main Board Pane (Card Layout):**
   - **Pending Decision Cards** *(shown at top only when pending approvals exist; `a` to answer)*.
-  - **Role Seat Roster card:** live seat status synced every ~200ms from `.orbit/sessions.json`, `.orbit/seat-status/`, `orbitd` effects, `.orbit/inbox/`, and local harness transcript probes, with clear transport badges (`● termd`, `○ rex`, `○ herdr`, `○ tmux`, `acp`). Click any seat to jump straight to that role in Tab `2` (`Agents`).
+  - **Role Seat Roster card:** live seat status synced every ~200ms from `.orbit/sessions.json`, `.orbit/seat-status/`, `orbitd` effects, `.orbit/inbox/`, and local harness transcript probes, with clear transport badges (`● termd`, `○ rex`, `○ herdr`, `○ tmux`, `acp`). Click any seat to jump straight to that role in Tab `2` (`Agents`) — lands in `NAV` mode by default, or directly in `TERMINAL` passthrough when `tui.board_click_enters_terminal: true`.
   - **Active Slices card** (`z` toggles active-only vs. all slices).
   - **Recent Coordination card:** top summary lines from `.orbit/tasks/<tid>/effects.jsonl` followed by rendered `.orbit/tasks/<tid>/state.md` (with live `State:` / `Stage:` progress badges overlaid) or whichever task doc is selected. Press **`l`** to split a live auto-tailing `runs/*.log` viewer at the bottom.
 - **Permanent Bottom Status Bar (`orbitd`, `termd`, & `auto-wake` mode):**

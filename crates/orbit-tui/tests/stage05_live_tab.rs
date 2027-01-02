@@ -432,7 +432,11 @@ fn live_tab_empty_non_acp_and_ascii_fallback_and_zero_hardcoded_colors() {
     );
     app.reduce(key(KeyCode::Char('2')));
     let screen = render_text(&app, 100, 30);
-    assert!(screen.contains("No active ACP sessions"), "{screen}");
+    assert!(screen.contains("No agent seats"), "{screen}");
+    assert!(
+        screen.contains("native_termd --new-session"),
+        "empty Agents guide should reference native_termd: {screen}"
+    );
     // Stage 05: hide `acp: 0 connected` when ACP connection count is 0.
     assert!(!screen.contains("acp: 0 connected"), "{screen}");
 

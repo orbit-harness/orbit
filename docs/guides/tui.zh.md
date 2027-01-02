@@ -35,6 +35,9 @@ ORBIT_LANG=zh orbit tui                 # 临时切换中文界面（或在 orbi
 | **智能体 `[THOUGHT]` 显隐** | 智能体（ACP）内按 `v` | `ORBIT_LIVE_SHOW_THOUGHTS` | `orbit acp config --live-thoughts on\|off` |
 | **智能体历史行数上限** | — | `ORBIT_LIVE_HISTORY_LINES` | `orbit acp config --live-history 500` |
 | **终端转义前缀键** | — | — | `"tui": { "terminal_prefix": "ctrl+]" }` |
+| **窄屏统一自动折叠阈值** | — | — | `"tui": { "narrow_auto_collapse_cols": 90 }` *（4 标签统一生效）* |
+| **看板点席位直进 `TERMINAL`** | — | — | `"tui": { "board_click_enters_terminal": false }` |
+| **自定义 TUI 快捷键** | — | — | `"tui": { "keybindings": { ... } }` *（详见 `orbit config template`）* |
 
 完整配置文件结构与优先级见 [配置文件说明](../reference/configuration.md)。
 
@@ -51,7 +54,7 @@ ORBIT_LANG=zh orbit tui                 # 临时切换中文界面（或在 orbi
 - **左侧栏：** `进行中（ACTIVE）`、`已关闭（CLOSED，按 c 切换）`、`资源占用（CLAIMS，按 C 切换）`；展开任务可浏览 `state.md`、`stages/`（右侧对齐显示实时进度 `done`/`已完成` 或 `k/n`）、`assets/` 与 `README.md`。
 - **主面板（卡片式布局）：**
   - **待处理决策卡** *（仅当存在待审批卡片时展示；按 `a` 应答）*。
-  - **角色席位卡片（Role Seat Roster）：** 每 ~200ms 综合 `.orbit/sessions.json`、`.orbit/seat-status/`、`orbitd` 效应日志、`.orbit/inbox/` 与本地会话探测实时同步，以 `● termd` / `○ rex` / `○ herdr` / `○ tmux` / `acp` 区分传输类型；点击任意席位直达 Tab `2`（`智能体`）。
+  - **角色席位卡片（Role Seat Roster）：** 每 ~200ms 综合 `.orbit/sessions.json`、`.orbit/seat-status/`、`orbitd` 效应日志、`.orbit/inbox/` 与本地会话探测实时同步，以 `● termd` / `○ rex` / `○ herdr` / `○ tmux` / `acp` 区分传输类型；点击任意席位直达 Tab `2`（`智能体`），默认停在 `NAV` 模式，开启 `tui.board_click_enters_terminal: true` 后点击原生 `termd` 席位将直接进入 `TERMINAL` 透传模式。
   - **活跃切片卡片**（按 `z` 切换仅活跃/全部切片）。
   - **近期协作（Recent Coordination）：** 顶部展示 `.orbit/tasks/<tid>/effects.jsonl` 最近记录，下方渲染 `.orbit/tasks/<tid>/state.md`（自动在 `State:` 与 `Stage:` 行叠加实时状态与切片进度）或选中的阶段/记录文档；按 **`l`** 打开底部 `runs/*.log` 实时分屏。
 - **常驻底部状态栏（`orbitd`、`termd` 与 `auto-wake`）：**

@@ -12,7 +12,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use orbit_core::storage::{CreateTaskRequest, JsonlDirStorage, OpenMode, Storage};
 use orbit_core::v5::schema::{LivenessState, TaskMode};
 use orbit_core::v5::seat_status::{SeatRuntimeState, SeatStatusSource, read_seat_status};
-use orbit_core::v5::sessions::{BindRoleRequest, TransportKind, bind_role_with_generation};
+use orbit_core::v5::sessions::{
+    BindRoleRequest, TransportKind, bind_role_with_generation, list_sessions,
+};
 use serde_json::Value;
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
@@ -123,6 +125,10 @@ fn run_hook(
     for key in [
         "ORBIT_TARGET_ROOT",
         "ORBIT_REPO_DIR",
+        "ORBIT_TASK_ID",
+        "ORBIT_SEAT_KEY",
+        "ORBIT_ROLE",
+        "ORBIT_SESSION_ID",
         "ORBIT_TERMD_TERM_ID",
         "ORBIT_TERMD_GENERATION",
         "ORBIT_HOOK_DEBUG_LOG",
@@ -139,7 +145,9 @@ fn run_hook(
     }
     match stdin_json {
         Some(body) => {
-            cmd.stdin(Stdio::piped());
+            cmd.stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
             let mut child = cmd.spawn().expect("spawn orbit hook report");
             child
                 .stdin
@@ -677,4 +685,618 @@ fn generation_pinned_seat_rejects_missing_and_malformed_generation() {
         .unwrap()
         .expect("legacy unpinned seat should accept hook without generation");
     assert_eq!(legacy_status.state, SeatRuntimeState::Working);
+}
+
+fn run_hook_raw(
+    config_dir: &Path,
+    trust_file: &Path,
+    current_dir: &Path,
+    hook_subcommand: &str,
+    args: &[&str],
+    envs: &[(&str, &str)],
+    stdin_json: Option<&str>,
+) -> Output {
+    let mut cmd = Command::new(orbit_bin());
+    cmd.current_dir(current_dir);
+    cmd.arg("hook").arg(hook_subcommand);
+    cmd.args(args);
+    cmd.env("ORBIT_CONFIG_DIR", config_dir);
+    cmd.env("ORBIT_TRUST_FILE", trust_file);
+    cmd.env("PYTHONDONTWRITEBYTECODE", "1");
+    for key in [
+        "ORBIT_TARGET_ROOT",
+        "ORBIT_REPO_DIR",
+        "ORBIT_TASK_ID",
+        "ORBIT_SEAT_KEY",
+        "ORBIT_ROLE",
+        "ORBIT_SESSION_ID",
+        "ORBIT_TERMD_TERM_ID",
+        "ORBIT_TERMD_GENERATION",
+        "ORBIT_HOOK_DEBUG_LOG",
+        "TMUX",
+        "TMUX_PANE",
+        "REX_BLOCK",
+        "HERDR_PANE_ID",
+        "HERDR_SESSION",
+    ] {
+        cmd.env_remove(key);
+    }
+    for (key, val) in envs {
+        cmd.env(key, val);
+    }
+    match stdin_json {
+        Some(body) => {
+            cmd.stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            let mut child = cmd.spawn().expect("spawn orbit hook");
+            child
+                .stdin
+                .take()
+                .expect("stdin pipe")
+                .write_all(body.as_bytes())
+                .expect("write hook stdin");
+            child.wait_with_output().expect("wait orbit hook")
+        }
+        None => {
+            if hook_subcommand == "report" {
+                cmd.arg("--no-stdin");
+            }
+            cmd.output().expect("run orbit hook")
+        }
+    }
+}
+
+#[test]
+fn session_start_hook_verifies_bound_seat_generation_workspace_and_repo_isolation() {
+    let area_a = TempArea::new("bound-ctx-a");
+    let area_b = TempArea::new("bound-ctx-b");
+    let root_a = area_a.root();
+    let root_b = area_b.root();
+    create_task(root_a, "bound_demo");
+    // Repo B also has `bound_demo` with ZERO bound seats.
+    create_task(root_b, "bound_demo");
+    let cwd_a = root_a.display().to_string();
+    let cwd_b = root_b.display().to_string();
+
+    // Bind real live native_termd seats in repo A for Antigravity, Claude Code, Codex, and Pi.
+    bind_seat(
+        root_a,
+        "bound_demo",
+        "planner",
+        "planner/agy1",
+        "antigravity",
+        TransportKind::NativeTermd,
+        "termd://term_agy_a",
+        Some(11),
+    );
+    bind_seat(
+        root_a,
+        "bound_demo",
+        "executor",
+        "executor/claude1",
+        "claude-code",
+        TransportKind::NativeTermd,
+        "termd://term_claude_a",
+        Some(12),
+    );
+    bind_seat(
+        root_a,
+        "bound_demo",
+        "executor:2",
+        "executor/slot2",
+        "codex",
+        TransportKind::NativeTermd,
+        "termd://term_codex_a",
+        Some(13),
+    );
+    bind_seat(
+        root_a,
+        "bound_demo",
+        "reviewer",
+        "reviewer/pi1",
+        "pi",
+        TransportKind::NativeTermd,
+        "termd://term_pi_a",
+        Some(14),
+    );
+
+    // 1. Positive: Antigravity emits strict protojson injectSteps[].systemMessage.systemMessage.
+    let agy_envs = [
+        ("ORBIT_TASK_ID", "bound_demo"),
+        ("ORBIT_SEAT_KEY", "planner"),
+        ("ORBIT_ROLE", "planner"),
+        ("ORBIT_SESSION_ID", "planner/agy1"),
+        ("ORBIT_TERMD_TERM_ID", "term_agy_a"),
+        ("ORBIT_TERMD_GENERATION", "11"),
+    ];
+    let agy = run_hook_raw(
+        &area_a.config_dir,
+        &area_a.base.join("trust.json"),
+        root_b,
+        "report",
+        &["--harness", "antigravity"],
+        &agy_envs,
+        Some(&format!(
+            r#"{{"hookEventName":"SessionStart","workspacePaths":[{}]}}"#,
+            serde_json::to_string(&cwd_a).unwrap()
+        )),
+    );
+    assert_eq!(agy.status.code(), Some(0));
+    let agy_val: Value = serde_json::from_slice(&agy.stdout).expect("antigravity JSON stdout");
+    let agy_msg = agy_val["injectSteps"][0]["systemMessage"]["systemMessage"]
+        .as_str()
+        .expect("antigravity systemMessage");
+    assert!(agy_msg.contains("task=bound_demo role=planner session=planner/agy1"));
+
+    // 2. Negative P2 regression: Antigravity process cwd=A, workspacePaths=[B] (no seat in B) -> `{}`!
+    let agy_wrong_ws = run_hook_raw(
+        &area_a.config_dir,
+        &area_a.base.join("trust.json"),
+        root_a,
+        "report",
+        &["--harness", "antigravity"],
+        &agy_envs,
+        Some(&format!(
+            r#"{{"hookEventName":"SessionStart","workspacePaths":[{}]}}"#,
+            serde_json::to_string(&cwd_b).unwrap()
+        )),
+    );
+    assert_eq!(agy_wrong_ws.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&agy_wrong_ws.stdout).trim(),
+        "{}",
+        "Antigravity workspacePaths=[B] must not fall back to process cwd=A and inject repo A"
+    );
+
+    // 3. Positive: Claude Code & Codex emit hookSpecificOutput.additionalContext for their bound seats.
+    for (h, seat_key, role, session_id, term_id, generation) in [
+        (
+            "claude-code",
+            "executor",
+            "executor",
+            "executor/claude1",
+            "term_claude_a",
+            "12",
+        ),
+        (
+            "codex",
+            "executor:2",
+            "executor",
+            "executor/slot2",
+            "term_codex_a",
+            "13",
+        ),
+    ] {
+        let envs = [
+            ("ORBIT_TASK_ID", "bound_demo"),
+            ("ORBIT_SEAT_KEY", seat_key),
+            ("ORBIT_ROLE", role),
+            ("ORBIT_SESSION_ID", session_id),
+            ("ORBIT_TERMD_TERM_ID", term_id),
+            ("ORBIT_TERMD_GENERATION", generation),
+        ];
+        let out = run_hook_raw(
+            &area_a.config_dir,
+            &area_a.base.join("trust.json"),
+            root_a,
+            "report",
+            &["--harness", h, "--cwd", &cwd_a],
+            &envs,
+            Some(r#"{"hook_event_name":"SessionStart"}"#),
+        );
+        assert_eq!(out.status.code(), Some(0));
+        let val: Value = serde_json::from_slice(&out.stdout).expect("hook JSON stdout");
+        assert_eq!(val["hookSpecificOutput"]["hookEventName"], "SessionStart");
+        let ctx = val["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .expect("additionalContext");
+        assert!(ctx.contains(&format!(
+            "task=bound_demo role={seat_key} session={session_id}"
+        )));
+    }
+
+    // 4. Negative P1 regression: Codex in repo B (same task name `bound_demo`, ZERO seats) with
+    //    inherited repo A env MUST stay silent (no "Already bound" injection).
+    let codex_envs = [
+        ("ORBIT_TASK_ID", "bound_demo"),
+        ("ORBIT_SEAT_KEY", "executor:2"),
+        ("ORBIT_ROLE", "executor"),
+        ("ORBIT_SESSION_ID", "executor/slot2"),
+        ("ORBIT_TERMD_TERM_ID", "term_codex_a"),
+        ("ORBIT_TERMD_GENERATION", "13"),
+    ];
+    let codex_repo_b = run_hook_raw(
+        &area_b.config_dir,
+        &area_b.base.join("trust.json"),
+        root_b,
+        "report",
+        &["--harness", "codex", "--cwd", &cwd_b],
+        &codex_envs,
+        Some(r#"{"hook_event_name":"SessionStart"}"#),
+    );
+    assert_ok(&codex_repo_b);
+
+    // 5. Negative: wrong ORBIT_TERMD_GENERATION fails closed even in repo A.
+    let codex_bad_gen = run_hook_raw(
+        &area_a.config_dir,
+        &area_a.base.join("trust.json"),
+        root_a,
+        "report",
+        &["--harness", "codex", "--cwd", &cwd_a],
+        &[
+            ("ORBIT_TASK_ID", "bound_demo"),
+            ("ORBIT_SEAT_KEY", "executor:2"),
+            ("ORBIT_SESSION_ID", "executor/slot2"),
+            ("ORBIT_TERMD_TERM_ID", "term_codex_a"),
+            ("ORBIT_TERMD_GENERATION", "999"),
+        ],
+        Some(r#"{"hook_event_name":"SessionStart"}"#),
+    );
+    assert_ok(&codex_bad_gen);
+
+    // 6. Positive + Negative: read-only `orbit hook context` for Pi/OpenCode.
+    let pi_envs = [
+        ("ORBIT_TASK_ID", "bound_demo"),
+        ("ORBIT_SEAT_KEY", "reviewer"),
+        ("ORBIT_ROLE", "reviewer"),
+        ("ORBIT_SESSION_ID", "reviewer/pi1"),
+        ("ORBIT_TERMD_TERM_ID", "term_pi_a"),
+        ("ORBIT_TERMD_GENERATION", "14"),
+    ];
+    let ctx_ok = run_hook_raw(
+        &area_a.config_dir,
+        &area_a.base.join("trust.json"),
+        root_a,
+        "context",
+        &["--harness", "pi", "--cwd", &cwd_a],
+        &pi_envs,
+        None,
+    );
+    assert_eq!(ctx_ok.status.code(), Some(0));
+    assert!(
+        String::from_utf8_lossy(&ctx_ok.stdout)
+            .contains("task=bound_demo role=reviewer session=reviewer/pi1")
+    );
+    // Read-only `hook context` must NOT mutate seat_status.
+    assert!(
+        read_seat_status(root_a, "bound_demo", "reviewer")
+            .unwrap()
+            .is_none(),
+        "orbit hook context must be strictly read-only"
+    );
+    let ctx_repo_b = run_hook_raw(
+        &area_b.config_dir,
+        &area_b.base.join("trust.json"),
+        root_b,
+        "context",
+        &["--harness", "pi", "--cwd", &cwd_b],
+        &pi_envs,
+        None,
+    );
+    assert_ok(&ctx_repo_b);
+
+    // 7. Unbound or non-SessionStart stays silent (non-antigravity) / `{}` (antigravity).
+    let unbound_codex = run_hook(
+        &area_a,
+        &["--harness", "codex", "--cwd", &cwd_a],
+        &[],
+        Some(r#"{"hook_event_name":"SessionStart"}"#),
+    );
+    assert_ok(&unbound_codex);
+    let agy_stop = run_hook(
+        &area_a,
+        &["--harness", "antigravity", "--cwd", &cwd_a],
+        &agy_envs,
+        Some(r#"{"hookEventName":"Stop"}"#),
+    );
+    assert_eq!(agy_stop.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&agy_stop.stdout).trim(), "{}");
+}
+
+#[test]
+fn pi_and_opencode_adapters_verify_bound_seat_and_reject_foreign_repos() {
+    // Requires Node >= 22.6 for native TypeScript stripping of `orbit-seat-status.ts`.
+    let node_ver = match Command::new("node").arg("--version").output() {
+        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).trim().to_string(),
+        _ => return,
+    };
+    let major: u32 = node_ver
+        .trim_start_matches('v')
+        .split('.')
+        .next()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    if major < 23 {
+        return;
+    }
+
+    let area_a = TempArea::new("adapter-a");
+    let area_b_empty = TempArea::new("adapter-b-empty");
+    let area_c_same_task = TempArea::new("adapter-c-same");
+    let root_a = area_a.root();
+    let root_b = area_b_empty.root();
+    let root_c = area_c_same_task.root();
+    create_task(root_a, "adapter_task");
+    // Repo B has NO task/state.md at all; repo C has `adapter_task` with ZERO seats.
+    create_task(root_c, "adapter_task");
+
+    bind_seat(
+        root_a,
+        "adapter_task",
+        "executor",
+        "executor/pi_live",
+        "pi",
+        TransportKind::NativeTermd,
+        "termd://term_adapter_pi",
+        Some(21),
+    );
+    bind_seat(
+        root_a,
+        "adapter_task",
+        "reviewer",
+        "reviewer/oc_live",
+        "opencode",
+        TransportKind::NativeTermd,
+        "termd://term_adapter_oc",
+        Some(22),
+    );
+
+    let fixtures = area_a.base.join("adapters");
+    fs::create_dir_all(&fixtures).unwrap();
+    fs::write(fixtures.join("package.json"), r#"{"type":"module"}"#).unwrap();
+
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap();
+    let bin_json = serde_json::to_string(orbit_bin().to_str().unwrap()).unwrap();
+    let pi_src = fs::read_to_string(repo_root.join("orbit/adapters/hooks/pi/orbit-seat-status.ts"))
+        .unwrap()
+        .replace("__ORBIT_BIN_JSON__", &bin_json);
+    let oc_src =
+        fs::read_to_string(repo_root.join("orbit/adapters/hooks/opencode/orbit-seat-status.js"))
+            .unwrap()
+            .replace("__ORBIT_BIN_JSON__", &bin_json);
+    let pi_path = fixtures.join("orbit-seat-status.ts");
+    let oc_path = fixtures.join("orbit-seat-status.js");
+    fs::write(&pi_path, pi_src).unwrap();
+    fs::write(&oc_path, oc_src).unwrap();
+
+    let runner = fixtures.join("check.mjs");
+    fs::write(
+        &runner,
+        r#"
+import assert from "node:assert/strict";
+import { pathToFileURL } from "node:url";
+
+const [mode, modPath, cwd, expectMatch] = process.argv.slice(2);
+const mod = await import(pathToFileURL(modPath).href);
+
+if (mode === "pi") {
+  const handlers = new Map();
+  mod.default({ on: (ev, fn) => handlers.set(ev, fn) });
+  const before = handlers.get("before_agent_start");
+  assert.equal(typeof before, "function");
+  const res = await before(
+    { systemPrompt: "BASE" },
+    { hasUI: true, cwd, sessionManager: { getSessionId: () => "pi-sess-1" } },
+  );
+  if (expectMatch) {
+    assert.ok(res && typeof res.systemPrompt === "string", `expected injection in ${cwd}`);
+    assert.ok(res.systemPrompt.includes(expectMatch), `got: ${res.systemPrompt}`);
+    // Subagent Pi session (parentSession set, no UI) must NOT inject.
+    const subRes = await before(
+      { systemPrompt: "BASE" },
+      { hasUI: false, cwd, sessionManager: { getHeader: () => ({ parentSession: "root-1" }) } },
+    );
+    assert.equal(subRes, undefined, "Pi subagent must not inject");
+  } else {
+    assert.equal(res, undefined, `expected NO injection in ${cwd}, got: ${JSON.stringify(res)}`);
+  }
+} else if (mode === "opencode") {
+  const plugin = await mod.OrbitSeatStatusPlugin({ directory: cwd });
+  const transform = plugin["experimental.chat.system.transform"];
+  assert.equal(typeof transform, "function");
+  const output = { system: ["BASE"] };
+  await transform({ sessionID: "oc-sess-1" }, output);
+  if (expectMatch) {
+    assert.equal(output.system.length, 2, `expected injection in ${cwd}: ${JSON.stringify(output.system)}`);
+    assert.ok(output.system[1].includes(expectMatch), `got: ${output.system[1]}`);
+    // Child OpenCode session registered via parentID must NOT inject.
+    await plugin.event({ event: { type: "session.created", properties: { info: { id: "oc-child-1", parentID: "oc-sess-1" } } } });
+    const childOut = { system: ["BASE"] };
+    await transform({ sessionID: "oc-child-1" }, childOut);
+    assert.deepEqual(childOut.system, ["BASE"], "OpenCode subagent must not inject");
+  } else {
+    assert.deepEqual(output.system, ["BASE"], `expected NO injection in ${cwd}, got: ${JSON.stringify(output.system)}`);
+  }
+} else {
+  throw new Error(`unknown mode ${mode}`);
+}
+"#,
+    )
+    .unwrap();
+
+    let run_node =
+        |mode: &str, mod_path: &Path, cwd: &Path, expect_match: &str, envs: &[(&str, &str)]| {
+            let mut cmd = Command::new("node");
+            cmd.current_dir(cwd);
+            cmd.arg(&runner)
+                .arg(mode)
+                .arg(mod_path)
+                .arg(cwd)
+                .arg(expect_match);
+            cmd.env("ORBIT_CONFIG_DIR", &area_a.config_dir);
+            cmd.env("ORBIT_TRUST_FILE", area_a.base.join("trust.json"));
+            for key in [
+                "ORBIT_TARGET_ROOT",
+                "ORBIT_REPO_DIR",
+                "ORBIT_TASK_ID",
+                "ORBIT_SEAT_KEY",
+                "ORBIT_ROLE",
+                "ORBIT_SESSION_ID",
+                "ORBIT_TERMD_TERM_ID",
+                "ORBIT_TERMD_GENERATION",
+                "ORBIT_PI_ROOT_PID",
+                "TMUX",
+                "TMUX_PANE",
+                "REX_BLOCK",
+                "HERDR_PANE_ID",
+                "HERDR_SESSION",
+            ] {
+                cmd.env_remove(key);
+            }
+            for (k, v) in envs {
+                cmd.env(k, v);
+            }
+            let out = cmd.output().expect("run node adapter test");
+            assert!(
+                out.status.success(),
+                "node {mode} test failed in {}:\nstdout:\n{}\nstderr:\n{}",
+                cwd.display(),
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+
+    let pi_envs = [
+        ("ORBIT_TASK_ID", "adapter_task"),
+        ("ORBIT_SEAT_KEY", "executor"),
+        ("ORBIT_ROLE", "executor"),
+        ("ORBIT_SESSION_ID", "executor/pi_live"),
+        ("ORBIT_TERMD_TERM_ID", "term_adapter_pi"),
+        ("ORBIT_TERMD_GENERATION", "21"),
+    ];
+    let oc_envs = [
+        ("ORBIT_TASK_ID", "adapter_task"),
+        ("ORBIT_SEAT_KEY", "reviewer"),
+        ("ORBIT_ROLE", "reviewer"),
+        ("ORBIT_SESSION_ID", "reviewer/oc_live"),
+        ("ORBIT_TERMD_TERM_ID", "term_adapter_oc"),
+        ("ORBIT_TERMD_GENERATION", "22"),
+    ];
+
+    // Positive: repo A with bound live seat injects.
+    run_node(
+        "pi",
+        &pi_path,
+        root_a,
+        "task=adapter_task role=executor session=executor/pi_live",
+        &pi_envs,
+    );
+    run_node(
+        "opencode",
+        &oc_path,
+        root_a,
+        "task=adapter_task role=reviewer session=reviewer/oc_live",
+        &oc_envs,
+    );
+
+    // Negative: repo B (state.md absent) + inherited repo A env -> NO injection.
+    run_node("pi", &pi_path, root_b, "", &pi_envs);
+    run_node("opencode", &oc_path, root_b, "", &oc_envs);
+
+    // Negative: repo C (same task name, ZERO seats) + inherited repo A env -> NO injection.
+    run_node("pi", &pi_path, root_c, "", &pi_envs);
+    run_node("opencode", &oc_path, root_c, "", &oc_envs);
+
+    // Negative: wrong ORBIT_TERMD_GENERATION in repo A -> NO injection.
+    let pi_bad_gen = [
+        ("ORBIT_TASK_ID", "adapter_task"),
+        ("ORBIT_SEAT_KEY", "executor"),
+        ("ORBIT_SESSION_ID", "executor/pi_live"),
+        ("ORBIT_TERMD_TERM_ID", "term_adapter_pi"),
+        ("ORBIT_TERMD_GENERATION", "999"),
+    ];
+    let oc_bad_gen = [
+        ("ORBIT_TASK_ID", "adapter_task"),
+        ("ORBIT_SEAT_KEY", "reviewer"),
+        ("ORBIT_SESSION_ID", "reviewer/oc_live"),
+        ("ORBIT_TERMD_TERM_ID", "term_adapter_oc"),
+        ("ORBIT_TERMD_GENERATION", "999"),
+    ];
+    run_node("pi", &pi_path, root_a, "", &pi_bad_gen);
+    run_node("opencode", &oc_path, root_a, "", &oc_bad_gen);
+}
+
+#[test]
+fn exited_seat_metadata_update_does_not_inject_until_revived_live() {
+    let area = TempArea::new("exited-revive");
+    let root = area.root();
+    create_task(root, "revive_demo");
+    let sub = root.join("sub");
+    fs::create_dir_all(&sub).unwrap();
+    let sub_str = sub.display().to_string();
+
+    // Bind a non-termd Rex seat with a dead PID so its evaluated liveness is Exited.
+    bind_role_with_generation(
+        root,
+        BindRoleRequest {
+            task_id: "revive_demo".to_string(),
+            role: "planner".to_string(),
+            session_id: "planner/test".to_string(),
+            harness: Some("codex".to_string()),
+            transport: TransportKind::RexBlock,
+            handle: Some("rex://block:revive123".to_string()),
+            acp_session_id: None,
+            cwd: Some(root.display().to_string()),
+            model: None,
+            thinking: None,
+            host: None,
+            pid: Some(999_999),
+            replace: false,
+            liveness_override: Some(LivenessState::Exited),
+        },
+        None,
+        2.0,
+    )
+    .unwrap();
+    assert_eq!(
+        list_sessions(root, Some("revive_demo")).unwrap()[0].liveness,
+        LivenessState::Exited
+    );
+
+    // 1. Metadata-only SessionStart (cwd changed to root/sub, NO live pid):
+    //    refresh_seat_runtime returns true for cwd, but the seat remains Exited -> MUST NOT inject.
+    let no_pid = run_hook_raw(
+        &area.config_dir,
+        &area.base.join("trust.json"),
+        &sub,
+        "report",
+        &["--harness", "codex", "--cwd", &sub_str],
+        &[("REX_BLOCK", "block:revive123")],
+        Some(r#"{"hook_event_name":"SessionStart"}"#),
+    );
+    assert_ok(&no_pid);
+    assert_eq!(
+        list_sessions(root, Some("revive_demo")).unwrap()[0].liveness,
+        LivenessState::Exited,
+        "cwd-only update without live PID must keep seat Exited"
+    );
+
+    // 2. Control: SessionStart WITH a live PID actually revives the seat to Live -> MUST inject.
+    let live_pid = std::process::id().to_string();
+    let revived = run_hook_raw(
+        &area.config_dir,
+        &area.base.join("trust.json"),
+        &sub,
+        "report",
+        &["--harness", "codex", "--cwd", &sub_str, "--pid", &live_pid],
+        &[("REX_BLOCK", "block:revive123")],
+        Some(r#"{"hook_event_name":"SessionStart"}"#),
+    );
+    assert_eq!(revived.status.code(), Some(0));
+    assert_eq!(
+        list_sessions(root, Some("revive_demo")).unwrap()[0].liveness,
+        LivenessState::Live,
+        "live PID SessionStart must revive non-termd seat to Live"
+    );
+    let val: Value = serde_json::from_slice(&revived.stdout).expect("codex JSON stdout");
+    assert_eq!(val["hookSpecificOutput"]["hookEventName"], "SessionStart");
+    let ctx = val["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .expect("additionalContext");
+    assert!(ctx.contains("task=revive_demo role=planner session=planner/test"));
 }

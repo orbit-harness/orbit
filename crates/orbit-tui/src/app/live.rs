@@ -10,25 +10,85 @@ impl AppState {
         self.sync_live_viewport_scroll();
     }
 
-    pub fn enter_live_mode_for_role(&mut self, role: &str) {
-        self.enter_live_mode();
-        let matched = self
-            .live
-            .roles
+    pub fn enter_live_mode_for_role(&mut self, role: &str) -> Vec<AppAction> {
+        let board_task_id = self.selected_task.clone();
+        // Board seat rows always pass canonical `SessionRecord.seat_key()` (e.g. `executor` or
+        // `executor:2`). Match strictly on `seat_key()` — NEVER `session_id` — so a slot-1 seat
+        // with `session_id == "executor:2"` can never hijack a click on slot 2 (`executor:2`).
+        let exact_session = self
+            .selected_task_sessions
             .iter()
-            .find(|r| {
-                r.seat_key() == role
-                    || r.role == role
-                    || r.session_id
-                        .as_deref()
-                        .is_some_and(|sid| sid == role || sid.starts_with(&format!("{role}/")))
-            })
+            .find(|s| s.seat_key() == role)
             .cloned();
+        if let Some(ref tid) = board_task_id {
+            self.live.selected_task_id = Some(tid.clone());
+            self.live.collapsed_tasks.remove(tid);
+        }
+        self.enter_live_mode();
+        // Enforce exact match within the Board's currently selected task (and exact session_id +
+        // handle whenever a v5 SessionRecord exists) so clicking a seat on Task B or slot 2 can
+        // never match or arm passthrough for Task A or slot 1.
+        let matched = board_task_id.as_deref().and_then(|tid| {
+            self.live
+                .tasks
+                .iter()
+                .find(|t| t.task_id == tid)
+                .and_then(|group| {
+                    let mut seats = group.roles.iter().flat_map(|rg| rg.seats.iter());
+                    if let Some(ref rec) = exact_session {
+                        seats
+                            .find(|r| {
+                                r.session_id.as_deref() == Some(rec.session_id.as_str())
+                                    && r.handle == rec.handle
+                            })
+                            .cloned()
+                    } else {
+                        seats
+                            .find(|r| {
+                                r.seat_key() == role
+                                    || (!role.contains(':') && r.role == role)
+                                    || r.session_id.as_deref().is_some_and(|sid| {
+                                        sid == role || sid.starts_with(&format!("{role}/"))
+                                    })
+                            })
+                            .cloned()
+                    }
+                })
+        });
         if let Some(entry) = matched {
             self.live
                 .select_seat(&entry.task_id, &entry.role, &entry.seat_key());
+            self.live.focus = LiveFocus::Transcript;
+            self.sync_live_viewport_scroll();
+            let mut actions = self.sync_native_term_attachment();
+            // Never arm native terminal passthrough on fuzzy/non-exact fallback matches.
+            if self.board_click_enters_terminal
+                && !self.inline
+                && !self.readonly
+                && let Some(ref rec) = exact_session
+                && let Some(expected_tid) = rec
+                    .handle
+                    .as_deref()
+                    .and_then(crate::termd_client::parse_termd_handle)
+                && let Some(term_id) = self.selected_native_term_id()
+                && term_id == expected_tid
+            {
+                if self.is_native_term_ready(&term_id) {
+                    self.term_input
+                        .enter_passthrough(self.inline, self.readonly);
+                    actions.push(AppAction::TermdFocus {
+                        term_id,
+                        focused: true,
+                    });
+                } else {
+                    self.pending_auto_passthrough = Some(term_id);
+                }
+            }
+            actions
         } else {
+            self.live.selected_task_id = board_task_id;
             self.live.selected_role = Some(role.to_string());
+            self.live.selected_seat_key = None;
             self.live.selected_run_idx = None;
             self.live.loaded_path = None;
             self.live.loaded_offset = 0;
@@ -36,55 +96,50 @@ impl AppState {
             self.live.blocks.clear();
             self.live.scroll = 0;
             self.live.follow = true;
+            self.pending_auto_passthrough = None;
+            self.term_input.exit_to_navigation();
+            self.live.focus = LiveFocus::Transcript;
+            self.sync_live_viewport_scroll();
+            self.sync_native_term_attachment()
         }
-        self.live.focus = LiveFocus::Transcript;
-        self.sync_live_viewport_scroll();
     }
 
-    /// Toggle the left sidebar across any of the 4 modes (`b`, `[` in Navigation, or `ctrl+] b`).
+    /// Synchronize sidebar visibility across all 4 tabs (`Board`, `Agents`, `Files`, `Diff`)
+    /// so switching tabs never causes layout jumps.
+    pub fn set_sidebar_visible(&mut self, visible: bool) {
+        self.rail_visible = visible;
+        self.live.sidebar_visible = visible;
+        self.diff.sidebar_visible = visible;
+        if !visible {
+            if self.focus == FocusPane::Rail {
+                self.focus = FocusPane::Main;
+            }
+            self.live.focus = LiveFocus::Transcript;
+            self.diff.focus_sidebar = false;
+        }
+    }
+
+    /// Toggle the shared left sidebar across all 4 modes (`b`, `[` in Navigation, or `ctrl+] b`).
     /// When collapsing/expanding inside `Agents` with a ready native `termd` terminal, emits
     /// `AppAction::TermdResize` for the updated PTY dimensions.
     pub fn toggle_active_sidebar(&mut self) -> Vec<AppAction> {
-        match self.active_mode {
-            ViewMode::Diff => {
-                self.diff.sidebar_visible = !self.diff.sidebar_visible;
-                if !self.diff.sidebar_visible {
-                    self.diff.focus_sidebar = false;
-                }
-                self.set_toast(
-                    ToastLevel::Info,
-                    if self.diff.sidebar_visible {
-                        "Diff sidebar: shown"
-                    } else {
-                        "Diff sidebar: hidden"
-                    },
-                );
-                Vec::new()
-            }
-            ViewMode::Live => {
-                self.live.sidebar_visible = !self.live.sidebar_visible;
-                if !self.live.sidebar_visible {
-                    self.live.focus = LiveFocus::Transcript;
-                }
-                self.set_toast(
-                    ToastLevel::Info,
-                    if self.live.sidebar_visible {
-                        "Agents sidebar: shown"
-                    } else {
-                        "Agents sidebar: hidden"
-                    },
-                );
-                self.emit_deduped_native_term_resize()
-            }
-            ViewMode::Board | ViewMode::Files => {
-                self.rail_visible = !self.rail_visible;
-                self.rail_user_override = Some(self.rail_visible);
-                if !self.rail_visible && self.focus == FocusPane::Rail {
-                    self.focus = FocusPane::Main;
-                }
-                Vec::new()
-            }
-        }
+        let current = match self.active_mode {
+            ViewMode::Diff => self.diff.sidebar_visible,
+            ViewMode::Live => self.live.sidebar_visible,
+            ViewMode::Board | ViewMode::Files => self.rail_visible,
+        };
+        let next = !current;
+        self.set_sidebar_visible(next);
+        self.rail_user_override = Some(next);
+        self.set_toast(
+            ToastLevel::Info,
+            if next {
+                "Sidebar: shown"
+            } else {
+                "Sidebar: hidden"
+            },
+        );
+        self.emit_deduped_native_term_resize()
     }
 
     /// Toggle the bottom `runs/*.log` split pane (`l` or Command Palette `Toggle logs`).

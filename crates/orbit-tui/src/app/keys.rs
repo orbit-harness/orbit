@@ -4,9 +4,9 @@ use super::*;
 impl AppState {
     pub(super) fn reduce_normal_key(&mut self, key: KeyEvent) -> Vec<AppAction> {
         // Consume the trailing `c` of vim-style `]c` / `[c` chords (`]`/`[` already jumped one hunk)
-        // and handle `ctrl+] b` universal sidebar toggle in Navigation mode.
+        // and handle `<prefix> <toggle_sidebar>` universal sidebar toggle in Navigation mode.
         if let Some(bracket) = self.pending_bracket.take() {
-            if bracket == '\x1d' && key.code == KeyCode::Char('b') && key.modifiers.is_empty() {
+            if bracket == '\x1d' && self.keymap.toggle_sidebar.matches(key) {
                 return self.toggle_active_sidebar();
             }
             if self.active_mode == ViewMode::Diff && key.code == KeyCode::Char('c') {
@@ -14,19 +14,20 @@ impl AppState {
             }
         }
 
+        if self.keymap.terminal_prefix.matches(key) {
+            self.pending_bracket = Some('\x1d');
+            return Vec::new();
+        }
+        if self.keymap.command_palette.matches(key) {
+            self.modal = Some(ModalState::CommandPalette {
+                query: String::new(),
+                selected: 0,
+            });
+            return Vec::new();
+        }
+
         if key.modifiers.contains(KeyModifiers::CONTROL) {
             match key.code {
-                KeyCode::Char(']') => {
-                    self.pending_bracket = Some('\x1d');
-                    return Vec::new();
-                }
-                KeyCode::Char('p') => {
-                    self.modal = Some(ModalState::CommandPalette {
-                        query: String::new(),
-                        selected: 0,
-                    });
-                    return Vec::new();
-                }
                 KeyCode::Char('d') => {
                     self.scroll_focused(10);
                     return Vec::new();
@@ -83,6 +84,102 @@ impl AppState {
             }
         }
 
+        // Dynamic user-customizable keybindings (`tui.keybindings`).
+        if let Some(mode) = self.keymap.tab_match(key) {
+            match mode {
+                ViewMode::Board => {
+                    self.clear_search();
+                    self.active_mode = ViewMode::Board;
+                    self.sync_all_tasks_live_state();
+                    if let Some(tid) = self.selected_task.as_deref()
+                        && matches!(self.active_doc, BoardDocKind::State)
+                    {
+                        let path = self.root.join(format!(".orbit/tasks/{tid}/state.md"));
+                        self.doc_content = read_doc_content_safe(&path);
+                    }
+                    self.clamp_board_scroll();
+                }
+                ViewMode::Live => self.enter_live_mode(),
+                ViewMode::Files => self.switch_view_mode(ViewMode::Files),
+                ViewMode::Diff => self.enter_diff_mode(),
+            }
+            return Vec::new();
+        }
+        if self.keymap.toggle_sidebar.matches(key) {
+            return self.toggle_active_sidebar();
+        }
+        if self.keymap.cycle_theme.matches(key) {
+            let next = self.theme.kind.next();
+            self.set_theme_kind(next);
+            self.set_toast(ToastLevel::Info, format!("Theme: {}", next.as_str()));
+            return Vec::new();
+        }
+        if self.keymap.open_help.matches(key) {
+            self.modal = Some(ModalState::Help { scroll: 0 });
+            return Vec::new();
+        }
+        if self.keymap.toggle_logs.matches(key) {
+            return self.toggle_logs_pane();
+        }
+        if self.active_mode == ViewMode::Files && self.keymap.open_diff.matches(key) {
+            let target_rel = self.files.open_rel_path.clone();
+            self.clear_search();
+            self.active_mode = ViewMode::Diff;
+            self.focus = FocusPane::Main;
+            self.diff.focus_sidebar = false;
+            self.diff.sync_auto_layout(self.terminal_size.0);
+            let ws = self.active_workspace_dir();
+            if let Some(rel) = target_rel {
+                if !self.diff.load_for_file(ws, &rel) {
+                    self.set_toast(ToastLevel::Info, format!("No diff changes for {rel}"));
+                }
+            } else {
+                self.diff.load_smart(ws);
+            }
+            return Vec::new();
+        }
+        if self.active_mode == ViewMode::Live {
+            if self.live.pending_perm_card_id().is_none() && self.keymap.new_task.matches(key) {
+                self.open_create_task_modal();
+                return Vec::new();
+            }
+            if self.live.pending_perm_card_id().is_none() && self.keymap.spawn_seat.matches(key) {
+                self.open_spawn_agent_modal();
+                return Vec::new();
+            }
+            if self.focus == FocusPane::Main
+                && self.live.focus == LiveFocus::Transcript
+                && self.selected_native_term_id().is_some()
+                && self.keymap.focus_terminal.matches(key)
+            {
+                if let Some(term_id) = self.selected_native_term_id() {
+                    if !self.inline && !self.readonly && !self.is_native_term_ready(&term_id) {
+                        self.set_toast(
+                            ToastLevel::Warn,
+                            "Waiting for native termd attach before typing",
+                        );
+                        return Vec::new();
+                    }
+                    match self
+                        .term_input
+                        .enter_passthrough(self.inline, self.readonly)
+                    {
+                        crate::input_router::KeyRouteDecision::ModeChanged(_) => {
+                            return vec![AppAction::TermdFocus {
+                                term_id,
+                                focused: true,
+                            }];
+                        }
+                        crate::input_router::KeyRouteDecision::BlockedNotice(msg) => {
+                            self.set_toast(ToastLevel::Warn, msg);
+                        }
+                        _ => {}
+                    }
+                }
+                return Vec::new();
+            }
+        }
+
         match key.code {
             KeyCode::Char('Q') | KeyCode::Char('q') => {
                 self.should_quit = true;
@@ -101,31 +198,6 @@ impl AppState {
                 } else {
                     self.focus = FocusPane::Rail;
                 }
-                Vec::new()
-            }
-            KeyCode::Char('1') => {
-                self.clear_search();
-                self.active_mode = ViewMode::Board;
-                self.sync_all_tasks_live_state();
-                if let Some(tid) = self.selected_task.as_deref()
-                    && matches!(self.active_doc, BoardDocKind::State)
-                {
-                    let path = self.root.join(format!(".orbit/tasks/{tid}/state.md"));
-                    self.doc_content = read_doc_content_safe(&path);
-                }
-                self.clamp_board_scroll();
-                Vec::new()
-            }
-            KeyCode::Char('2') => {
-                self.enter_live_mode();
-                Vec::new()
-            }
-            KeyCode::Char('3') => {
-                self.switch_view_mode(ViewMode::Files);
-                Vec::new()
-            }
-            KeyCode::Char('4') => {
-                self.enter_diff_mode();
                 Vec::new()
             }
             KeyCode::Tab => {
@@ -178,7 +250,6 @@ impl AppState {
                 }
                 Vec::new()
             }
-            KeyCode::Char('b') => self.toggle_active_sidebar(),
             KeyCode::Char('B') => {
                 let next = self.border_mode.next();
                 self.set_border_mode(next);
@@ -275,7 +346,6 @@ impl AppState {
                 }
                 Vec::new()
             }
-            KeyCode::Char('l') => self.toggle_logs_pane(),
             KeyCode::Char('r') if self.active_mode == ViewMode::Files => {
                 self.files.raw_markdown = !self.files.raw_markdown;
                 self.files.code_scroll = 0;
@@ -385,31 +455,8 @@ impl AppState {
                 );
                 Vec::new()
             }
-            KeyCode::Char('T') => {
-                let next = self.theme.kind.next();
-                self.set_theme_kind(next);
-                self.set_toast(ToastLevel::Info, format!("Theme: {}", next.as_str()));
-                Vec::new()
-            }
             KeyCode::Char('i') if self.active_mode == ViewMode::Live => {
                 self.open_seat_detail_modal();
-                Vec::new()
-            }
-            KeyCode::Char('d') if self.active_mode == ViewMode::Files => {
-                let target_rel = self.files.open_rel_path.clone();
-                self.clear_search();
-                self.active_mode = ViewMode::Diff;
-                self.focus = FocusPane::Main;
-                self.diff.focus_sidebar = false;
-                self.diff.sync_auto_layout(self.terminal_size.0);
-                let ws = self.active_workspace_dir();
-                if let Some(rel) = target_rel {
-                    if !self.diff.load_for_file(ws, &rel) {
-                        self.set_toast(ToastLevel::Info, format!("No diff changes for {rel}"));
-                    }
-                } else {
-                    self.diff.load_smart(ws);
-                }
                 Vec::new()
             }
             KeyCode::Char('m') if self.active_mode == ViewMode::Diff => {
@@ -477,10 +524,6 @@ impl AppState {
             }
             KeyCode::Char('/') => {
                 self.open_search_for_context();
-                Vec::new()
-            }
-            KeyCode::Char('?') => {
-                self.modal = Some(ModalState::Help { scroll: 0 });
                 Vec::new()
             }
             KeyCode::Char('p') => self.trigger_copy_pickup(),
@@ -641,19 +684,11 @@ impl AppState {
             {
                 self.submit_live_perm_decision(false)
             }
-            KeyCode::Char('N') if self.active_mode == ViewMode::Live => {
+            KeyCode::Char('n') if self.active_mode != ViewMode::Live => {
                 self.open_create_task_modal();
                 Vec::new()
             }
-            KeyCode::Char('n') if self.active_mode == ViewMode::Live => {
-                self.open_spawn_agent_modal();
-                Vec::new()
-            }
-            KeyCode::Char('n') => {
-                self.open_create_task_modal();
-                Vec::new()
-            }
-            KeyCode::Char('M') => self.trigger_toggle_mode(),
+            KeyCode::Char('M') if self.active_mode == ViewMode::Board => self.trigger_toggle_mode(),
             KeyCode::Char('W') => {
                 self.open_confirm_wake_modal();
                 Vec::new()
@@ -813,38 +848,6 @@ impl AppState {
                         self.refresh_live_state();
                     }
                     self.sync_live_viewport_scroll();
-                }
-                Vec::new()
-            }
-            KeyCode::Enter
-                if self.active_mode == ViewMode::Live
-                    && self.focus == FocusPane::Main
-                    && self.live.focus == LiveFocus::Transcript
-                    && self.selected_native_term_id().is_some() =>
-            {
-                if let Some(term_id) = self.selected_native_term_id() {
-                    if !self.inline && !self.readonly && !self.is_native_term_ready(&term_id) {
-                        self.set_toast(
-                            ToastLevel::Warn,
-                            "Waiting for native termd attach before typing",
-                        );
-                        return Vec::new();
-                    }
-                    match self
-                        .term_input
-                        .enter_passthrough(self.inline, self.readonly)
-                    {
-                        crate::input_router::KeyRouteDecision::ModeChanged(_) => {
-                            return vec![AppAction::TermdFocus {
-                                term_id,
-                                focused: true,
-                            }];
-                        }
-                        crate::input_router::KeyRouteDecision::BlockedNotice(msg) => {
-                            self.set_toast(ToastLevel::Warn, msg);
-                        }
-                        _ => {}
-                    }
                 }
                 Vec::new()
             }

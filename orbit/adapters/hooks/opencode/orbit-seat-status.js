@@ -4,6 +4,7 @@ import { spawn } from "node:child_process";
 
 const ORBIT_BIN = __ORBIT_BIN_JSON__;
 const REPORT_TIMEOUT_MS = 1500;
+const CONTEXT_TIMEOUT_MS = 3000;
 const HEARTBEAT_INTERVAL_MS = 12_000;
 let rootActive = false;
 let lastHeartbeatAt = 0;
@@ -24,6 +25,61 @@ function detectPaneHandle() {
 function detectTermdGeneration() {
   const gen = process.env.ORBIT_TERMD_GENERATION?.trim();
   return gen && /^\d+$/.test(gen) ? gen : undefined;
+}
+
+function queryBoundSeatContext(cwd, sessionID) {
+  return new Promise((resolve) => {
+    let done = false;
+    let timer;
+    let out = "";
+    const finish = (value) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve(value);
+    };
+    try {
+      const handle = detectPaneHandle();
+      const generation = detectTermdGeneration();
+      const args = [
+        "hook",
+        "context",
+        "--harness",
+        "opencode",
+        "--cwd",
+        cwd,
+        "--pid",
+        String(process.pid),
+        ...(handle ? ["--handle", handle] : []),
+        ...(generation ? ["--generation", generation] : []),
+        ...(sessionID ? ["--agent-session-id", sessionID] : []),
+      ];
+      const child = spawn(ORBIT_BIN, args, {
+        stdio: ["ignore", "pipe", "ignore"],
+        windowsHide: true,
+      });
+      timer = setTimeout(() => {
+        try {
+          child.kill("SIGKILL");
+        } catch {
+          // ignore
+        }
+        finish(undefined);
+      }, CONTEXT_TIMEOUT_MS);
+      if (typeof timer.unref === "function") timer.unref();
+      child.stdout?.setEncoding("utf8");
+      child.stdout?.on("data", (chunk) => {
+        if (out.length < 2048) out += chunk;
+      });
+      child.once("error", () => finish(undefined));
+      child.once("close", (code) => {
+        const line = code === 0 ? out.trim() : "";
+        finish(line.startsWith("[Orbit bound seat:") ? line : undefined);
+      });
+    } catch {
+      finish(undefined);
+    }
+  });
 }
 
 function orbitReport(payload) {
@@ -172,7 +228,23 @@ function handleEvent(type, properties) {
   }
 }
 
-export const OrbitSeatStatusPlugin = async () => ({
+export const OrbitSeatStatusPlugin = async (ctx = {}) => {
+  const pluginCwd = () =>
+    typeof ctx?.directory === "string" && ctx.directory.trim() ? ctx.directory.trim() : process.cwd();
+  return {
+  "experimental.chat.system.transform": async (input, output) => {
+    try {
+      const sessionID = input?.sessionID ?? input?.sessionId;
+      if (sessionID && childSessions.has(sessionID)) return;
+      if (!Array.isArray(output?.system)) return;
+      if (output.system.some((s) => typeof s === "string" && s.includes("[Orbit bound seat:"))) return;
+      const note = await queryBoundSeatContext(pluginCwd(), sessionID);
+      if (!note) return;
+      output.system.push(note);
+    } catch {
+      // Never fail OpenCode.
+    }
+  },
   "tool.execute.before": async (input) => {
     try {
       const sessionID = input?.sessionID ?? input?.sessionId;
@@ -197,6 +269,7 @@ export const OrbitSeatStatusPlugin = async () => ({
       handleEvent(event.type, event.properties ?? {});
     }
   },
-});
+  };
+};
 
 export default OrbitSeatStatusPlugin;

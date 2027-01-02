@@ -204,20 +204,296 @@ pub fn normalize_transport_fallback_order(raw: &[String]) -> Result<Vec<String>,
 }
 
 pub const DEFAULT_TUI_TERMINAL_PREFIX: &str = "ctrl+]";
+pub const DEFAULT_TUI_NARROW_AUTO_COLLAPSE_COLS: u16 = 90;
+pub const MIN_TUI_NARROW_AUTO_COLLAPSE_COLS: u16 = 40;
+pub const MAX_TUI_NARROW_AUTO_COLLAPSE_COLS: u16 = 240;
 pub const DEFAULT_TERMD_COLS: u16 = 160;
 pub const DEFAULT_TERMD_ROWS: u16 = 48;
+pub const GLOBAL_SETTINGS_EXAMPLE_FILENAME: &str = "settings.example.jsonc";
 
-/// Terminal-view TUI settings (stored under `"tui"` in global/repo `settings.json`).
+/// Strip JSONC comments (`// ...`, `/* ... */`) and trailing commas outside JSON string literals
+/// while preserving line breaks so `serde_json` error line numbers remain accurate.
+pub fn strip_jsonc(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let len = bytes.len();
+    let mut no_comments = Vec::with_capacity(len);
+    let mut i = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+
+    while i < len {
+        let b = bytes[i];
+        if in_string {
+            no_comments.push(b);
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_string = false;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'"' {
+            in_string = true;
+            no_comments.push(b);
+            i += 1;
+            continue;
+        }
+        if b == b'/' && i + 1 < len && bytes[i + 1] == b'/' {
+            i += 2;
+            while i < len && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
+            i += 2;
+            while i < len {
+                if bytes[i] == b'*' && i + 1 < len && bytes[i + 1] == b'/' {
+                    i += 2;
+                    break;
+                }
+                if bytes[i] == b'\n' {
+                    no_comments.push(b'\n');
+                }
+                i += 1;
+            }
+            continue;
+        }
+        no_comments.push(b);
+        i += 1;
+    }
+
+    // Second pass: remove trailing commas directly preceding `}` or `]` outside strings.
+    let mut out = Vec::with_capacity(no_comments.len());
+    let mut j = 0usize;
+    let n = no_comments.len();
+    in_string = false;
+    escaped = false;
+    while j < n {
+        let b = no_comments[j];
+        if in_string {
+            out.push(b);
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_string = false;
+            }
+            j += 1;
+            continue;
+        }
+        if b == b'"' {
+            in_string = true;
+            out.push(b);
+            j += 1;
+            continue;
+        }
+        if b == b',' {
+            let mut k = j + 1;
+            while k < n && matches!(no_comments[k], b' ' | b'\t' | b'\r' | b'\n') {
+                k += 1;
+            }
+            if k < n && matches!(no_comments[k], b'}' | b']') {
+                j += 1;
+                continue;
+            }
+        }
+        out.push(b);
+        j += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| raw.to_string())
+}
+
+/// Deserialize a JSON or JSONC (`//`, `/* */`, trailing commas) UTF-8 string.
+pub fn parse_jsonc_str<T: serde::de::DeserializeOwned>(raw: &str) -> Result<T, serde_json::Error> {
+    let stripped = strip_jsonc(raw);
+    serde_json::from_str(&stripped)
+}
+
+/// Deserialize a JSON or JSONC byte slice.
+pub fn parse_jsonc_slice<T: serde::de::DeserializeOwned>(
+    raw: &[u8],
+) -> Result<T, serde_json::Error> {
+    match std::str::from_utf8(raw) {
+        Ok(s) => parse_jsonc_str(s),
+        Err(_) => serde_json::from_slice(raw),
+    }
+}
+
+/// User-customizable high-frequency TUI keybindings (stored under `tui.keybindings`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TuiKeybindingsV5 {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_prefix: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub toggle_sidebar: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spawn_seat: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_task: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus_terminal: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_terminal: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cycle_theme: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_diff: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_help: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub toggle_logs: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command_palette: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_1: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_2: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_3: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_4: Option<String>,
+}
+
+impl TuiKeybindingsV5 {
+    pub fn is_empty(&self) -> bool {
+        self.terminal_prefix.is_none()
+            && self.toggle_sidebar.is_none()
+            && self.spawn_seat.is_none()
+            && self.new_task.is_none()
+            && self.focus_terminal.is_none()
+            && self.exit_terminal.is_none()
+            && self.cycle_theme.is_none()
+            && self.open_diff.is_none()
+            && self.open_help.is_none()
+            && self.toggle_logs.is_none()
+            && self.command_palette.is_none()
+            && self.tab_1.is_none()
+            && self.tab_2.is_none()
+            && self.tab_3.is_none()
+            && self.tab_4.is_none()
+    }
+
+    pub fn merge_from(&mut self, over: &Self) {
+        macro_rules! merge_opt {
+            ($field:ident) => {
+                if let Some(val) = over
+                    .$field
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    self.$field = Some(val.to_string());
+                }
+            };
+        }
+        merge_opt!(terminal_prefix);
+        merge_opt!(toggle_sidebar);
+        merge_opt!(spawn_seat);
+        merge_opt!(new_task);
+        merge_opt!(focus_terminal);
+        merge_opt!(exit_terminal);
+        merge_opt!(cycle_theme);
+        merge_opt!(open_diff);
+        merge_opt!(open_help);
+        merge_opt!(toggle_logs);
+        merge_opt!(command_palette);
+        merge_opt!(tab_1);
+        merge_opt!(tab_2);
+        merge_opt!(tab_3);
+        merge_opt!(tab_4);
+    }
+}
+
+/// Terminal cockpit TUI preferences (stored under `"tui"` in global/repo `settings.json`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TuiSettingsV5 {
+    /// Theme preset (`"obsidian"` | `"slate"` | `"light"` | `"terminal"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theme: Option<String>,
+    /// Border mode (`"auto"` | `"box"` | `"none"`). Accepts `"border_mode"` alias on read.
+    #[serde(
+        default,
+        alias = "border_mode",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub borders: Option<String>,
     /// Prefix key sequence used to toggle `Agents` terminal passthrough (default `"ctrl+]"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal_prefix: Option<String>,
+    /// Terminal width (columns) below which the sidebar auto-collapses across all tabs (default `90`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub narrow_auto_collapse_cols: Option<u16>,
+    /// Whether clicking a live `native_termd` seat in `Board` enters `TERMINAL` mode directly (default `false`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board_click_enters_terminal: Option<bool>,
+    /// Optional max lines retained in the `Agents` ACP transcript viewport (default `500`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_history_lines: Option<usize>,
+    /// Optional toggle for showing `[THOUGHT]` blocks in `Agents` ACP streams (default `true`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_show_thoughts: Option<bool>,
+    /// User-customizable TUI keybinding overrides.
+    #[serde(default, skip_serializing_if = "TuiKeybindingsV5::is_empty")]
+    pub keybindings: TuiKeybindingsV5,
 }
 
 impl TuiSettingsV5 {
     pub fn is_empty(&self) -> bool {
-        self.terminal_prefix.is_none()
+        self.theme.is_none()
+            && self.borders.is_none()
+            && self.terminal_prefix.is_none()
+            && self.narrow_auto_collapse_cols.is_none()
+            && self.board_click_enters_terminal.is_none()
+            && self.live_history_lines.is_none()
+            && self.live_show_thoughts.is_none()
+            && self.keybindings.is_empty()
+    }
+}
+
+/// Optional grouped `"general"` alias block supported on read in global `settings.json`
+/// (falls back cleanly when flat top-level fields are omitted).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GeneralSettingsAlias {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub harnesses: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enable_global_router: Option<bool>,
+}
+
+impl GeneralSettingsAlias {
+    pub fn is_empty(&self) -> bool {
+        self.language.is_none()
+            && self.harnesses.is_empty()
+            && self.skills.is_empty()
+            && self.enable_global_router.is_none()
+    }
+}
+
+/// Optional grouped `"hooks"` alias block supported on read in global `settings.json`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct HooksSettingsAlias {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enable_agent_hooks: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heartbeat_secs: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stale_secs: Option<u64>,
+}
+
+impl HooksSettingsAlias {
+    pub fn is_empty(&self) -> bool {
+        self.enable_agent_hooks.is_none()
+            && self.heartbeat_secs.is_none()
+            && self.stale_secs.is_none()
     }
 }
 
@@ -240,8 +516,11 @@ impl TermdSettingsV5 {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct GlobalSettingsV5 {
+    #[serde(default = "default_schema_version")]
     pub schema_version: u32,
+    #[serde(default)]
     pub orbit_version: String,
+    #[serde(default)]
     pub harnesses: Vec<String>,
     /// Explicitly chosen ACP harnesses (e.g. `["antigravity", "pi"]`) scoped by `orbit acp doctor`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -252,12 +531,21 @@ pub struct GlobalSettingsV5 {
     /// Optional global wake transport defaults, fallback order, and per-backend overrides.
     #[serde(default, skip_serializing_if = "TransportSettingsV5::is_empty")]
     pub transport: TransportSettingsV5,
-    /// Optional TUI terminal-view preferences (`terminal_prefix`, etc.).
+    /// Optional TUI terminal-view preferences (`theme`, `borders`, `terminal_prefix`, `keybindings`, etc.).
     #[serde(default, skip_serializing_if = "TuiSettingsV5::is_empty")]
     pub tui: TuiSettingsV5,
     /// Optional native `termd` runtime defaults (`default_cols`, `default_rows`).
     #[serde(default, skip_serializing_if = "TermdSettingsV5::is_empty")]
     pub termd: TermdSettingsV5,
+    /// Optional legacy top-level theme alias (prefer `tui.theme`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theme: Option<String>,
+    /// Optional grouped `"general"` alias block (read fallback when top-level fields are omitted).
+    #[serde(default, skip_serializing_if = "GeneralSettingsAlias::is_empty")]
+    pub general: GeneralSettingsAlias,
+    /// Optional grouped `"hooks"` alias block (read fallback for `enable_agent_hooks` & thresholds).
+    #[serde(default, skip_serializing_if = "HooksSettingsAlias::is_empty")]
+    pub hooks: HooksSettingsAlias,
     /// Optional max lines retained in the `Live` TUI viewport (default `500`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live_history_lines: Option<usize>,
@@ -273,6 +561,7 @@ pub struct GlobalSettingsV5 {
     /// Explicit human consent to auto-start `orbitd` when launching `orbit tui` (default `None` / ask).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub daemon_auto_start: Option<bool>,
+    #[serde(default)]
     pub skills: Vec<String>,
     #[serde(default)]
     pub enable_tui_popup: bool,
@@ -282,7 +571,12 @@ pub struct GlobalSettingsV5 {
     /// (default `true`; opt out with `--no-hooks`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enable_agent_hooks: Option<bool>,
+    #[serde(default)]
     pub updated_at: String,
+}
+
+fn default_schema_version() -> u32 {
+    1
 }
 
 impl GlobalSettingsV5 {
@@ -296,6 +590,9 @@ impl GlobalSettingsV5 {
             transport: TransportSettingsV5::default(),
             tui: TuiSettingsV5::default(),
             termd: TermdSettingsV5::default(),
+            theme: None,
+            general: GeneralSettingsAlias::default(),
+            hooks: HooksSettingsAlias::default(),
             live_history_lines: None,
             live_show_thoughts: None,
             language: None,
@@ -307,6 +604,36 @@ impl GlobalSettingsV5 {
             enable_agent_hooks: None,
             updated_at: now_board_timestamp(),
         }
+    }
+
+    pub fn effective_language(&self) -> Option<&str> {
+        self.language
+            .as_deref()
+            .or(self.general.language.as_deref())
+    }
+
+    pub fn effective_harnesses(&self) -> &[String] {
+        if !self.harnesses.is_empty() {
+            &self.harnesses
+        } else {
+            &self.general.harnesses
+        }
+    }
+
+    pub fn effective_skills(&self) -> &[String] {
+        if !self.skills.is_empty() {
+            &self.skills
+        } else {
+            &self.general.skills
+        }
+    }
+
+    pub fn effective_enable_global_router(&self) -> bool {
+        self.enable_global_router || self.general.enable_global_router.unwrap_or(false)
+    }
+
+    pub fn effective_enable_agent_hooks(&self) -> Option<bool> {
+        self.enable_agent_hooks.or(self.hooks.enable_agent_hooks)
     }
 }
 
@@ -351,6 +678,7 @@ impl Default for ReposRegistryV5 {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RepoSettingsV5 {
+    #[serde(default = "default_schema_version")]
     pub schema_version: u32,
     /// Declarative overrides relative to global skills, e.g. `["-dream-reflect", "+fork-task"]`.
     #[serde(default)]
@@ -370,6 +698,9 @@ pub struct RepoSettingsV5 {
     /// Optional repo-local native `termd` defaults override.
     #[serde(default, skip_serializing_if = "TermdSettingsV5::is_empty")]
     pub termd: TermdSettingsV5,
+    /// Optional legacy top-level theme alias (prefer `tui.theme`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theme: Option<String>,
     /// Optional repo-local `Live` history line cap override.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live_history_lines: Option<usize>,
@@ -399,6 +730,7 @@ impl Default for RepoSettingsV5 {
             transport: TransportSettingsV5::default(),
             tui: TuiSettingsV5::default(),
             termd: TermdSettingsV5::default(),
+            theme: None,
             live_history_lines: None,
             live_show_thoughts: None,
             language: None,
@@ -574,7 +906,7 @@ pub fn resolve_install_default_language() -> String {
         return norm;
     }
     if let Some(global) = load_global_settings()
-        && let Some(lang) = global.language.as_deref()
+        && let Some(lang) = global.effective_language()
         && let Ok(norm) = normalize_language(lang)
     {
         return norm;
@@ -601,7 +933,7 @@ pub fn resolve_ui_language(root: Option<&Path>) -> String {
         return norm;
     }
     if let Some(global) = load_global_settings()
-        && let Some(lang) = global.language.as_deref()
+        && let Some(lang) = global.effective_language()
         && let Ok(norm) = normalize_language(lang)
     {
         return norm;
@@ -610,18 +942,19 @@ pub fn resolve_ui_language(root: Option<&Path>) -> String {
 }
 
 /// Load global Orbit settings from `~/.config/orbit/settings.json` (respecting `ORBIT_CONFIG_DIR`).
+/// Supports both plain JSON and JSONC (`//`, `/* */` comments and trailing commas).
 pub fn load_global_settings() -> Option<GlobalSettingsV5> {
     let paths = OrbitGlobalPaths::resolve(None);
     let raw = fs::read(&paths.settings_file).ok()?;
-    serde_json::from_slice(&raw).ok()
+    parse_jsonc_slice(&raw).ok()
 }
 
 /// Strictly load global settings: returns `Ok(None)` only when the file does not exist,
-/// failing closed on malformed JSON so mutators never wipe a user's hand-edited config.
+/// failing closed on malformed JSON/JSONC so mutators never wipe a user's hand-edited config.
 pub fn load_global_settings_strict() -> Result<Option<GlobalSettingsV5>, OrbitError> {
     let paths = OrbitGlobalPaths::resolve(None);
     match fs::read(&paths.settings_file) {
-        Ok(raw) => serde_json::from_slice(&raw).map(Some).map_err(|e| {
+        Ok(raw) => parse_jsonc_slice(&raw).map(Some).map_err(|e| {
             OrbitError::invalid(format!(
                 "malformed global settings JSON at {}: {e}",
                 paths.settings_file.display()
@@ -638,7 +971,7 @@ pub fn load_repo_settings_strict(root: &Path) -> Result<Option<RepoSettingsV5>, 
     let canonical = validate_canonical_root(root)?;
     let path = safe_relative_path(&canonical, ".orbit/settings.json", false)?;
     match fs::read(&path) {
-        Ok(raw) => serde_json::from_slice(&raw).map(Some).map_err(|e| {
+        Ok(raw) => parse_jsonc_slice(&raw).map(Some).map_err(|e| {
             OrbitError::invalid(format!(
                 "malformed repo settings JSON at {}: {e}",
                 path.display()
@@ -650,21 +983,25 @@ pub fn load_repo_settings_strict(root: &Path) -> Result<Option<RepoSettingsV5>, 
 }
 
 /// Load repo-local Orbit settings from `<root>/.orbit/settings.json` (rejecting symlink escapes).
+/// Supports both plain JSON and JSONC (`//`, `/* */` comments and trailing commas).
 pub fn load_repo_settings(root: &Path) -> Option<RepoSettingsV5> {
     let canonical = validate_canonical_root(root).ok()?;
     let path = safe_relative_path(&canonical, ".orbit/settings.json", false).ok()?;
     let raw = fs::read(path).ok()?;
-    serde_json::from_slice(&raw).ok()
+    parse_jsonc_slice(&raw).ok()
 }
 
-/// Resolve the configured `Agents` tab terminal passthrough prefix key (repo > global > `"ctrl+]"`).
+/// Resolve the configured `Agents` tab terminal passthrough prefix key
+/// (`tui.keybindings.terminal_prefix` or `tui.terminal_prefix`; repo > global > `"ctrl+]"`).
 pub fn resolve_tui_terminal_prefix(root: Option<&Path>) -> String {
     if let Some(r) = root
         && let Some(repo) = load_repo_settings(r)
         && let Some(prefix) = repo
             .tui
+            .keybindings
             .terminal_prefix
             .as_deref()
+            .or(repo.tui.terminal_prefix.as_deref())
             .map(str::trim)
             .filter(|s| !s.is_empty())
     {
@@ -673,14 +1010,251 @@ pub fn resolve_tui_terminal_prefix(root: Option<&Path>) -> String {
     if let Some(global) = load_global_settings()
         && let Some(prefix) = global
             .tui
+            .keybindings
             .terminal_prefix
             .as_deref()
+            .or(global.tui.terminal_prefix.as_deref())
             .map(str::trim)
             .filter(|s| !s.is_empty())
     {
         return prefix.to_string();
     }
     DEFAULT_TUI_TERMINAL_PREFIX.to_string()
+}
+
+/// Resolve configured TUI theme name (repo `tui.theme`/`theme` > global `tui.theme`/`theme`).
+pub fn resolve_tui_theme(root: Option<&Path>) -> Option<String> {
+    if let Some(r) = root
+        && let Some(repo) = load_repo_settings(r)
+        && let Some(theme) = repo
+            .tui
+            .theme
+            .as_deref()
+            .or(repo.theme.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    {
+        return Some(theme.to_string());
+    }
+    if let Some(global) = load_global_settings()
+        && let Some(theme) = global
+            .tui
+            .theme
+            .as_deref()
+            .or(global.theme.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    {
+        return Some(theme.to_string());
+    }
+    None
+}
+
+/// Resolve configured TUI border mode (repo `tui.borders` > global `tui.borders`).
+pub fn resolve_tui_borders(root: Option<&Path>) -> Option<String> {
+    if let Some(r) = root
+        && let Some(repo) = load_repo_settings(r)
+        && let Some(b) = repo
+            .tui
+            .borders
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    {
+        return Some(b.to_string());
+    }
+    if let Some(global) = load_global_settings()
+        && let Some(b) = global
+            .tui
+            .borders
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    {
+        return Some(b.to_string());
+    }
+    None
+}
+
+/// Resolve narrow-terminal sidebar auto-collapse column threshold across all 4 TUI tabs
+/// (repo > global > `90`, clamped to `40..=240`).
+pub fn resolve_tui_narrow_auto_collapse_cols(root: Option<&Path>) -> u16 {
+    let repo = root.and_then(load_repo_settings);
+    let global = load_global_settings();
+    repo.as_ref()
+        .and_then(|r| r.tui.narrow_auto_collapse_cols)
+        .or_else(|| {
+            global
+                .as_ref()
+                .and_then(|g| g.tui.narrow_auto_collapse_cols)
+        })
+        .unwrap_or(DEFAULT_TUI_NARROW_AUTO_COLLAPSE_COLS)
+        .clamp(
+            MIN_TUI_NARROW_AUTO_COLLAPSE_COLS,
+            MAX_TUI_NARROW_AUTO_COLLAPSE_COLS,
+        )
+}
+
+/// Resolve whether clicking a live `native_termd` seat in `Board` enters `TERMINAL` mode directly
+/// (repo > global > `false`).
+pub fn resolve_tui_board_click_enters_terminal(root: Option<&Path>) -> bool {
+    let repo = root.and_then(load_repo_settings);
+    let global = load_global_settings();
+    repo.as_ref()
+        .and_then(|r| r.tui.board_click_enters_terminal)
+        .or_else(|| {
+            global
+                .as_ref()
+                .and_then(|g| g.tui.board_click_enters_terminal)
+        })
+        .unwrap_or(false)
+}
+
+/// Resolve merged `tui.keybindings` (global overlaid with repo per-field, syncing `tui.terminal_prefix`).
+pub fn resolve_tui_keybindings(root: Option<&Path>) -> TuiKeybindingsV5 {
+    let mut merged = TuiKeybindingsV5::default();
+    if let Some(global) = load_global_settings() {
+        if let Some(pfx) = global
+            .tui
+            .terminal_prefix
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            merged.terminal_prefix = Some(pfx.to_string());
+        }
+        merged.merge_from(&global.tui.keybindings);
+    }
+    if let Some(r) = root
+        && let Some(repo) = load_repo_settings(r)
+    {
+        if let Some(pfx) = repo
+            .tui
+            .terminal_prefix
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            merged.terminal_prefix = Some(pfx.to_string());
+        }
+        merged.merge_from(&repo.tui.keybindings);
+    }
+    merged
+}
+
+/// Return the official richly commented, module-categorized global configuration template (JSONC).
+///
+/// Users can copy this file to `~/.config/orbit/settings.json` directly: Orbit's config loader
+/// strips `//`, `/* */` comments and trailing commas automatically while remaining 100% compatible
+/// with plain JSON.
+pub fn render_global_settings_template() -> &'static str {
+    r#"{
+  // =========================================================================
+  // Orbit Global Configuration Template (~/.config/orbit/settings.json)
+  // Comments (// and /* */) and trailing commas are supported natively (JSONC).
+  // Per-repo overrides live in <repo>/.orbit/settings.json (Note: executable
+  // `bin` and `socket` paths are strictly global-only for security).
+  // =========================================================================
+  "schema_version": 1,
+
+  // === General ===
+  // Preferred UI/guide language: "en" or "zh" (overridden by ORBIT_LANG)
+  "language": "en",
+  // Installed coding-agent harnesses ("antigravity", "pi", "codex", "claude-code", "opencode")
+  "harnesses": ["antigravity", "pi", "codex", "claude-code"],
+  // Enabled global opt-in skills
+  "skills": ["create-task", "bind-task", "fork-task", "task-cleaner"],
+  // Default wake execution mode for new tasks: "always_on" (auto-wake) or "manual"
+  "default_execution_mode": "always_on",
+  // Optional global consent to auto-start orbitd on `orbit tui` launch (true/false; omit to ask)
+  // "daemon_auto_start": true,
+  // Install Orbit router block into global harness instructions
+  "enable_global_router": false,
+  // Enable tmux popup integration helpers
+  "enable_tui_popup": false,
+
+  // === Transport ===
+  "transport": {
+    // Preferred wake transport: "auto" | "native_termd" | "herdr_pane" | "rex_block" | "tmux_pane" | "acp" | "external_card"
+    "default": "auto",
+    // Ordered backend fallback when default is "auto"
+    "fallback_order": [
+      "native_termd",
+      "herdr_pane",
+      "rex_block",
+      "tmux_pane",
+      "acp",
+      "external_card"
+    ],
+    // Per-backend toggles and global-only executable/socket overrides
+    "backends": {
+      "native_termd": {
+        "enabled": true
+        // "socket": "/tmp/orbit-termd.sock" // Global-only override (also ORBIT_TERMD_SOCKET)
+      }
+      // "tmux_pane":  { "enabled": true, "bin": "/usr/local/bin/tmux" },
+      // "rex_block":  { "enabled": true, "bin": "/usr/local/bin/rex" },
+      // "herdr_pane": { "enabled": true, "bin": "/usr/local/bin/herdr" }
+    }
+  },
+
+  // === Native termd ===
+  "termd": {
+    // Default headless PTY dimensions when no TUI Size Leader is attached
+    "default_cols": 160,
+    "default_rows": 48
+  },
+
+  // === Hooks ===
+  // Install non-destructive seat-status hooks during `orbit install` / `orbit update`
+  // (Heartbeat/stale thresholds are tuned via env ORBIT_HOOK_HEARTBEAT_SECS / ORBIT_SEAT_STATUS_STALE_SECS)
+  "enable_agent_hooks": true,
+
+  // === TUI ===
+  "tui": {
+    // Theme preset: "obsidian" (default) | "slate" | "light" | "terminal"
+    "theme": "obsidian",
+    // Border style: "auto" (rounded) | "box" | "none"
+    "borders": "auto",
+    // Shorthand alias for tui.keybindings.terminal_prefix (set under keybindings below)
+    // "terminal_prefix": "ctrl+]",
+    // Auto-collapse sidebar across all 4 tabs when terminal width < N columns (40..240)
+    "narrow_auto_collapse_cols": 90,
+    // Click a live native_termd seat in Board -> enter TERMINAL mode directly (false = NAV mode)
+    "board_click_enters_terminal": false,
+    // Max lines retained in Agents ACP transcript ring buffer (50..10000)
+    "live_history_lines": 500,
+    // Show [THOUGHT] blocks in Agents ACP streams
+    "live_show_thoughts": true,
+
+    // User-customizable TUI keybindings (invalid or conflicting bindings fall back with a warning)
+    "keybindings": {
+      "terminal_prefix": "ctrl+]",
+      "toggle_sidebar": "b",
+      "spawn_seat": "n",
+      "new_task": "N",
+      "focus_terminal": "enter",
+      "exit_terminal": "esc",
+      "cycle_theme": "T",
+      "open_diff": "d",
+      "open_help": "?",
+      "toggle_logs": "l",
+      "command_palette": "ctrl+p",
+      "tab_1": "1",
+      "tab_2": "2",
+      "tab_3": "3",
+      "tab_4": "4"
+    }
+  },
+
+  // === ACP ===
+  // Optional explicit ACP harness list & per-harness model/thinking defaults
+  // "acp_harnesses": ["pi", "codex"],
+  "acp_profiles": {
+    // "pi": { "model": "claude-sonnet-4-5", "thinking": "high" }
+  }
+}
+"#
 }
 
 /// Resolve default headless `termd` PTY `(cols, rows)` (repo > global > `(160, 48)`),
@@ -830,20 +1404,20 @@ pub fn save_acp_profile(
 pub fn resolve_live_display_config(root: Option<&Path>) -> LiveDisplayConfig {
     let mut cfg = LiveDisplayConfig::default();
     if let Some(g) = load_global_settings() {
-        if let Some(n) = g.live_history_lines {
+        if let Some(n) = g.tui.live_history_lines.or(g.live_history_lines) {
             cfg.history_lines = n.clamp(50, 10_000);
         }
-        if let Some(show) = g.live_show_thoughts {
+        if let Some(show) = g.tui.live_show_thoughts.or(g.live_show_thoughts) {
             cfg.show_thoughts = show;
         }
     }
     if let Some(root) = root
         && let Some(r) = load_repo_settings(root)
     {
-        if let Some(n) = r.live_history_lines {
+        if let Some(n) = r.tui.live_history_lines.or(r.live_history_lines) {
             cfg.history_lines = n.clamp(50, 10_000);
         }
-        if let Some(show) = r.live_show_thoughts {
+        if let Some(show) = r.tui.live_show_thoughts.or(r.live_show_thoughts) {
             cfg.show_thoughts = show;
         }
     }
@@ -875,10 +1449,13 @@ pub fn save_live_display_config(
         let path = safe_relative_path(&canonical, ".orbit/settings.json", true)?;
         let mut settings = load_repo_settings(&canonical).unwrap_or_default();
         if let Some(h) = history_lines {
-            settings.live_history_lines = h.map(|n| n.clamp(50, 10_000));
+            let clamped = h.map(|n| n.clamp(50, 10_000));
+            settings.tui.live_history_lines = clamped;
+            settings.live_history_lines = None;
         }
         if let Some(s) = show_thoughts {
-            settings.live_show_thoughts = s;
+            settings.tui.live_show_thoughts = s;
+            settings.live_show_thoughts = None;
         }
         write_atomic_json(&path, &settings)?;
         return Ok(path);
@@ -886,10 +1463,13 @@ pub fn save_live_display_config(
     let paths = OrbitGlobalPaths::resolve(None);
     let mut settings = load_global_settings().unwrap_or_else(GlobalSettingsV5::empty);
     if let Some(h) = history_lines {
-        settings.live_history_lines = h.map(|n| n.clamp(50, 10_000));
+        let clamped = h.map(|n| n.clamp(50, 10_000));
+        settings.tui.live_history_lines = clamped;
+        settings.live_history_lines = None;
     }
     if let Some(s) = show_thoughts {
-        settings.live_show_thoughts = s;
+        settings.tui.live_show_thoughts = s;
+        settings.live_show_thoughts = None;
     }
     settings.updated_at = now_board_timestamp();
     write_atomic_json(&paths.settings_file, &settings)?;
@@ -1223,5 +1803,90 @@ mod tests {
             Some("en")
         );
         assert_eq!(detect_system_language_from(None, None, None), None);
+    }
+
+    #[test]
+    fn jsonc_stripper_preserves_string_urls_and_parses_global_template() {
+        let raw = r#"{
+          // single line comment with "quotes"
+          "schema_version": 1,
+          /* multi-line
+             block comment */
+          "transport": {
+            "backends": {
+              "native_termd": { "socket": "termd://not-a-comment/*ok*/" },
+            },
+          },
+          "general": { "language": "zh", "harnesses": ["pi",], },
+          "hooks": { "enable_agent_hooks": false, },
+          "tui": {
+            "theme": "slate",
+            "border_mode": "none",
+            "narrow_auto_collapse_cols": 84,
+            "board_click_enters_terminal": true,
+            "keybindings": { "toggle_sidebar": "g", },
+          },
+        }"#;
+        let parsed: GlobalSettingsV5 = parse_jsonc_str(raw).expect("parse JSONC");
+        assert_eq!(
+            parsed
+                .transport
+                .backends
+                .get("native_termd")
+                .and_then(|b| b.socket.as_deref()),
+            Some("termd://not-a-comment/*ok*/")
+        );
+        assert_eq!(parsed.effective_language(), Some("zh"));
+        assert_eq!(parsed.effective_harnesses(), &["pi".to_string()]);
+        assert_eq!(parsed.effective_enable_agent_hooks(), Some(false));
+        assert_eq!(parsed.tui.theme.as_deref(), Some("slate"));
+        assert_eq!(parsed.tui.borders.as_deref(), Some("none"));
+        assert_eq!(parsed.tui.narrow_auto_collapse_cols, Some(84));
+        assert_eq!(parsed.tui.board_click_enters_terminal, Some(true));
+        assert_eq!(parsed.tui.keybindings.toggle_sidebar.as_deref(), Some("g"));
+
+        // Official commented global template MUST always parse cleanly as GlobalSettingsV5
+        // without duplicate active `tui.terminal_prefix` or unused hooks timing keys.
+        let tpl_str = render_global_settings_template();
+        assert!(!tpl_str.contains("\"heartbeat_secs\""));
+        assert!(!tpl_str.contains("\"stale_secs\""));
+        let tpl: GlobalSettingsV5 = parse_jsonc_str(tpl_str).expect("template must parse");
+        assert_eq!(tpl.schema_version, 1);
+        assert_eq!(tpl.tui.theme.as_deref(), Some("obsidian"));
+        assert_eq!(tpl.tui.terminal_prefix, None);
+        assert_eq!(
+            tpl.tui.keybindings.terminal_prefix.as_deref(),
+            Some("ctrl+]")
+        );
+        assert_eq!(tpl.tui.narrow_auto_collapse_cols, Some(90));
+        assert_eq!(tpl.tui.board_click_enters_terminal, Some(false));
+        assert_eq!(tpl.tui.keybindings.toggle_sidebar.as_deref(), Some("b"));
+        assert_eq!(tpl.termd.default_cols, Some(160));
+        assert_eq!(tpl.termd.default_rows, Some(48));
+
+        // Saving/clearing live display config must update nested `tui.live_*` fields so template-
+        // seeded configs never shadow `orbit acp config --live-history / --live-thoughts`.
+        let td_raw = std::env::temp_dir().join(format!("orbit-live-cfg-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&td_raw);
+        fs::create_dir_all(td_raw.join(".orbit")).expect("mkdir .orbit");
+        let td = fs::canonicalize(&td_raw).expect("canonicalize tempdir");
+        fs::write(
+            td.join(".orbit/settings.json"),
+            r#"{"schema_version":1,"tui":{"live_history_lines":500,"live_show_thoughts":true}}"#,
+        )
+        .expect("write repo settings");
+        save_live_display_config(Some(Some(777)), Some(Some(false)), Some(&td))
+            .expect("save live display config");
+        let after = resolve_live_display_config(Some(&td));
+        assert_eq!(after.history_lines, 777);
+        assert!(!after.show_thoughts);
+        save_live_display_config(Some(None), Some(None), Some(&td))
+            .expect("clear live display config");
+        let cleared = load_repo_settings(&td).expect("reload repo settings");
+        assert_eq!(cleared.tui.live_history_lines, None);
+        assert_eq!(cleared.tui.live_show_thoughts, None);
+        assert_eq!(cleared.live_history_lines, None);
+        assert_eq!(cleared.live_show_thoughts, None);
+        let _ = fs::remove_dir_all(&td);
     }
 }

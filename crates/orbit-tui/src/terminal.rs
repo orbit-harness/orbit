@@ -94,12 +94,32 @@ impl TerminalGuard {
     where
         F: FnOnce(&mut ratatui::Frame),
     {
+        self.draw_synced_with_clear(false, render_fn)
+    }
+
+    /// Wrap frame rendering in CSI Mode 2026 synchronized output, optionally issuing a
+    /// query-free fullscreen viewport clear + back-buffer reset inside the synchronized block so
+    /// tab/modal/layout transitions never leave ghost glyphs AND never trigger `CSI 6n` cursor
+    /// queries (which can stall up to 2 s in terminals that withhold cursor replies).
+    pub fn draw_synced_with_clear<F>(
+        &mut self,
+        full_clear: bool,
+        render_fn: F,
+    ) -> Result<(), OrbitError>
+    where
+        F: FnOnce(&mut ratatui::Frame),
+    {
+        let inline = self.inline;
+        let terminal = &mut self.terminal;
         let mut out = io::stdout();
-        let _ = out.write_all(b"\x1b[?2026h");
-        let res = self.terminal.draw(render_fn);
-        let _ = out.write_all(b"\x1b[?2026l");
-        let _ = out.flush();
-        res?;
+        run_synced_output(&mut out, || {
+            if full_clear && !inline {
+                let size = terminal.size()?;
+                terminal.resize(ratatui::layout::Rect::new(0, 0, size.width, size.height))?;
+            }
+            terminal.draw(render_fn)?;
+            Ok(())
+        })?;
         Ok(())
     }
 
@@ -180,7 +200,15 @@ impl TerminalGuard {
                 KITTY_KEYBOARD_PUSHED.store(true, Ordering::Release);
             }
         }
-        self.terminal.clear()?;
+        if self.inline {
+            // Input polling is paused during external $EDITOR suspend/resume, so viewport-local
+            // `clear()` safely resets Ratatui's back buffer and repaints the full inline cockpit.
+            self.terminal.clear()?;
+        } else {
+            let size = self.terminal.size()?;
+            self.terminal
+                .resize(ratatui::layout::Rect::new(0, 0, size.width, size.height))?;
+        }
         Ok(())
     }
 }
@@ -239,6 +267,29 @@ pub fn write_osc52(text: &str) -> io::Result<()> {
     stdout.flush()
 }
 
+fn begin_synced_output<W: Write>(writer: &mut W) -> io::Result<()> {
+    writer.write_all(b"\x1b[?2026h")?;
+    writer.flush()
+}
+
+fn end_synced_output<W: Write>(writer: &mut W) -> io::Result<()> {
+    writer.write_all(b"\x1b[?2026l")?;
+    writer.flush()
+}
+
+fn run_synced_output<W, T, F>(writer: &mut W, body: F) -> io::Result<T>
+where
+    W: Write,
+    F: FnOnce() -> io::Result<T>,
+{
+    let begin_res = begin_synced_output(writer);
+    let body_res = begin_res.and_then(|()| body());
+    let end_res = end_synced_output(writer);
+    let val = body_res?;
+    end_res?;
+    Ok(val)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -249,5 +300,21 @@ mod tests {
         assert_eq!(plain, "\x1b]52;c;aGVsbG8=\x07");
         let tmux = format_osc52_sequence("hello", true);
         assert_eq!(tmux, "\x1bPtmux;\x1b\x1b]52;c;aGVsbG8=\x07\x1b\\");
+    }
+
+    #[test]
+    fn synced_block_always_closes_csi_2026_on_error() {
+        let mut buf: Vec<u8> = Vec::new();
+        let res: io::Result<()> =
+            run_synced_output(&mut buf, || Err(io::Error::other("simulated draw error")));
+        assert!(res.is_err());
+        assert!(
+            buf.starts_with(b"\x1b[?2026h"),
+            "sync start marker missing: {buf:?}"
+        );
+        assert!(
+            buf.ends_with(b"\x1b[?2026l"),
+            "sync end marker MUST be emitted even on error: {buf:?}"
+        );
     }
 }

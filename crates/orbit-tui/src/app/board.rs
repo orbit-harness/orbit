@@ -900,7 +900,7 @@ pub(super) fn list_task_subdir_entries(abs_dir: &Path) -> (Vec<String>, Vec<Stri
 
 /// Deduplicate v5 Board `state.md` for unified overview display:
 /// - Strips `## Team`, `## Active slices`, and `## Pending decisions` (rendered natively above).
-/// - Displays both `## Decisions` and `## Handoffs` newest-first in the TUI overview
+/// - Displays `## Decisions`, `## Handoffs`, and `## Notices` newest-first in the TUI overview
 ///   (while keeping on-disk `state.md` append-only for protocol & prompt-cache stability).
 pub(super) fn dedupe_v5_board_markdown(raw: &str) -> String {
     let mut out: Vec<String> = Vec::new();
@@ -908,7 +908,7 @@ pub(super) fn dedupe_v5_board_markdown(raw: &str) -> String {
     let mut chronological_lines: Vec<String> = Vec::new();
 
     let is_reversed_section =
-        |sec: Option<&str>| matches!(sec, Some("decisions") | Some("handoffs"));
+        |sec: Option<&str>| matches!(sec, Some("decisions") | Some("handoffs") | Some("notices"));
 
     let flush_reversed = |out: &mut Vec<String>, buf: &mut Vec<String>| {
         if !buf.is_empty() {
@@ -936,7 +936,7 @@ pub(super) fn dedupe_v5_board_markdown(raw: &str) -> String {
         }
         match section.as_deref() {
             Some("skip") => continue,
-            Some("decisions") | Some("handoffs") => {
+            Some("decisions") | Some("handoffs") | Some("notices") => {
                 if trimmed.starts_with("- ") {
                     chronological_lines.push(line.to_string());
                 } else if !trimmed.is_empty() {

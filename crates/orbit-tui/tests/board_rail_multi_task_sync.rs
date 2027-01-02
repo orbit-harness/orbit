@@ -353,6 +353,8 @@ fn unselected_background_task_syncs_working_triage_buckets_and_large_transcripts
     app.ascii = true;
     app.lang = UiLang::Zh;
     app.reduce(AppEvent::Resize(84, 38));
+    // Re-open sidebar explicitly at 84 cols (< 90 default auto-collapse) to verify narrow-rail badge rendering.
+    app.set_sidebar_visible(true);
     let f_ascii = app.anim_frame;
     let ascii_screen = render_text(&app, 84, 38);
     let rev_line = ascii_screen

@@ -1,22 +1,27 @@
 //! Ingest hook telemetry without changing the task revision or emitting normal CLI output.
-use crate::cli::{Cli, HookCommands, HookReport};
+use crate::cli::{Cli, HookCommands, HookContext, HookReport};
 use orbit_core::{
     OrbitError,
-    common::sanitize_line,
+    common::{is_valid_session, is_valid_task_id, sanitize_line},
     root::resolve_root,
     v5::{
         acp_events::now_epoch_ms,
         evaluate_pid_liveness,
+        roles::SeatKey,
         schema::LivenessState,
         seat_status::{SeatRuntimeState, SeatRuntimeStatus, SeatStatusSource, upsert_seat_status},
-        sessions::{SessionRecord, list_sessions, refresh_seat_runtime, should_preserve_pane_pid},
+        sessions::{
+            SessionRecord, TransportKind, list_sessions, refresh_seat_runtime,
+            should_preserve_pane_pid,
+        },
     },
 };
 use serde_json::Value;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     io::{self, IsTerminal, Read, Seek, Write},
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 
 fn canonical(h: &str) -> String {
@@ -154,9 +159,40 @@ fn handles(explicit: Option<&str>, get: impl Fn(&str) -> Option<String>) -> Vec<
 type AgentSessions = HashMap<(String, String, String), String>;
 
 enum SelectOutcome<'a> {
-    Matched(&'a SessionRecord),
+    Matched { seat: &'a SessionRecord, rank: u8 },
     NoMatch,
     Ambiguous,
+}
+
+const SPAWN_BIND_RETRY_BUDGET: Duration = Duration::from_millis(600);
+const SPAWN_BIND_RETRY_STEP: Duration = Duration::from_millis(25);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct VerifiedBoundSeat {
+    task_id: String,
+    seat_key: String,
+    session_id: String,
+}
+
+impl VerifiedBoundSeat {
+    fn context_message(&self) -> String {
+        format!(
+            "[Orbit bound seat: task={} role={} session={}] Already bound by Orbit; for task work read .orbit/tasks/{}/state.md directly without asking which task or role to bind.",
+            self.task_id, self.seat_key, self.session_id, self.task_id
+        )
+    }
+}
+
+enum LookupOutcome {
+    Matched { seat: Box<SessionRecord>, rank: u8 },
+    NoMatch,
+    Ambiguous,
+}
+
+struct SeatLookup {
+    root: PathBuf,
+    active_tasks: HashSet<String>,
+    outcome: LookupOutcome,
 }
 
 const DROP_LOG: &str = ".orbit/daemon/hook-drops.log";
@@ -316,24 +352,15 @@ fn select<'a>(
         }
     }
     match found {
-        Some(seat) => SelectOutcome::Matched(seat),
+        Some(seat) => SelectOutcome::Matched { seat, rank: best.0 },
         None if best.0 > 0 => SelectOutcome::Ambiguous,
         None => SelectOutcome::NoMatch,
     }
 }
 
-fn report(
-    root: Option<&Path>,
-    args: &HookReport,
-    data: &Value,
-    handles: &[String],
-) -> Result<(), OrbitError> {
-    let Some((state, event)) = normalize(args, data) else {
-        return Ok(());
-    };
-    let Some(cwd) = args
-        .cwd
-        .clone()
+fn resolve_event_cwd(explicit_cwd: Option<&Path>, data: &Value) -> Option<PathBuf> {
+    explicit_cwd
+        .map(Path::to_path_buf)
         .or_else(|| field(data, "cwd").map(PathBuf::from))
         .or_else(|| {
             data.get("workspacePaths")
@@ -345,8 +372,216 @@ fn report(
                 .map(PathBuf::from)
         })
         .or_else(|| std::env::current_dir().ok())
-    else {
-        return Ok(());
+}
+
+fn reported_termd_generation(
+    explicit: Option<u64>,
+    env_get: &dyn Fn(&str) -> Option<String>,
+) -> Option<u64> {
+    explicit
+        .or_else(|| env_get("ORBIT_TERMD_GENERATION").and_then(|v| v.trim().parse::<u64>().ok()))
+}
+
+fn load_active_tasks(root: &Path) -> Option<HashSet<String>> {
+    let ro =
+        orbit_core::storage::JsonlDirStorage::open(root, orbit_core::storage::OpenMode::ReadOnly)
+            .ok()?;
+    let tasks = orbit_core::storage::Storage::list_tasks(&ro, false).ok()?;
+    Some(
+        tasks
+            .into_iter()
+            .filter(|t| !t.state.is_terminal())
+            .map(|t| t.task_id)
+            .collect(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn lookup_seat_once(
+    root: &Path,
+    active_tasks: &HashSet<String>,
+    harness: &str,
+    handles: &[String],
+    agent: Option<&str>,
+    pid: Option<u32>,
+    cwd: &Path,
+    allow_exited: bool,
+) -> Result<LookupOutcome, OrbitError> {
+    let sessions: Vec<SessionRecord> = list_sessions(root, None)?
+        .into_iter()
+        .filter(|s| active_tasks.contains(&s.task_id))
+        .collect();
+    let mut known = AgentSessions::new();
+    if agent.is_some() {
+        for s in &sessions {
+            if let Ok(Some(status)) =
+                orbit_core::v5::seat_status::read_seat_status(root, &s.task_id, &s.seat_key())
+                && status.session_id == s.session_id
+                && let Some(id) = status.agent_session_id
+            {
+                known.insert((s.task_id.clone(), s.seat_key(), s.session_id.clone()), id);
+            }
+        }
+    }
+    Ok(
+        match select(
+            &sessions,
+            &known,
+            harness,
+            handles,
+            agent,
+            pid,
+            cwd,
+            allow_exited,
+        ) {
+            SelectOutcome::Matched { seat, rank } => LookupOutcome::Matched {
+                seat: Box::new(seat.clone()),
+                rank,
+            },
+            SelectOutcome::Ambiguous => LookupOutcome::Ambiguous,
+            SelectOutcome::NoMatch => LookupOutcome::NoMatch,
+        },
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn lookup_seat(
+    cli_root: Option<&Path>,
+    cwd: &Path,
+    harness: &str,
+    handles: &[String],
+    agent: Option<&str>,
+    pid: Option<u32>,
+    allow_exited: bool,
+    retry_budget: Duration,
+    env_get: &dyn Fn(&str) -> Option<String>,
+) -> Result<Option<SeatLookup>, OrbitError> {
+    let Ok(root) = resolve_root(cli_root, Some(cwd)) else {
+        return Ok(None);
+    };
+    let active_tasks = load_active_tasks(&root).unwrap_or_default();
+    let mut outcome = lookup_seat_once(
+        &root,
+        &active_tasks,
+        harness,
+        handles,
+        agent,
+        pid,
+        cwd,
+        allow_exited,
+    )?;
+    // Handle the `spawn-before-bind` window when a freshly spawned native `termd` PTY fires
+    // `SessionStart` or queries bound context milliseconds before `bind_seat_with_generation`
+    // finishes persisting `sessions.json`. Only retry when the caller carries a `termd://`
+    // handle AND `ORBIT_TASK_ID` is an active task in this canonical root.
+    let should_retry = matches!(outcome, LookupOutcome::NoMatch)
+        && !retry_budget.is_zero()
+        && handles.iter().any(|h| h.starts_with("termd://"))
+        && env_get("ORBIT_TASK_ID").is_some_and(|task| active_tasks.contains(&task));
+    if should_retry {
+        let deadline = Instant::now() + retry_budget;
+        while Instant::now() < deadline {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            std::thread::sleep(SPAWN_BIND_RETRY_STEP.min(remaining));
+            outcome = lookup_seat_once(
+                &root,
+                &active_tasks,
+                harness,
+                handles,
+                agent,
+                pid,
+                cwd,
+                allow_exited,
+            )?;
+            if !matches!(outcome, LookupOutcome::NoMatch) {
+                break;
+            }
+        }
+    }
+    Ok(Some(SeatLookup {
+        root,
+        active_tasks,
+        outcome,
+    }))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn verify_bound_seat_for_context(
+    root: &Path,
+    active_tasks: &HashSet<String>,
+    seat: &SessionRecord,
+    rank: u8,
+    explicit_generation: Option<u64>,
+    env_get: &dyn Fn(&str) -> Option<String>,
+) -> Option<VerifiedBoundSeat> {
+    // Require strong seat identity (exact handle=4, agent_session_id=3, or live pid=2);
+    // never assert bound-seat identity from a weak cwd-only fallback (rank 1).
+    if rank < 2 {
+        return None;
+    }
+    if !is_valid_task_id(&seat.task_id) || !active_tasks.contains(&seat.task_id) {
+        return None;
+    }
+    if !root
+        .join(".orbit/tasks")
+        .join(&seat.task_id)
+        .join("state.md")
+        .is_file()
+    {
+        return None;
+    }
+    let seat_key = seat.seat_key();
+    if SeatKey::parse(&seat_key).is_err() || !is_valid_session(&seat.session_id) {
+        return None;
+    }
+    if seat.liveness != LivenessState::Live {
+        return None;
+    }
+    if let Some(expected_gen) = seat.termd_generation
+        && reported_termd_generation(explicit_generation, env_get) != Some(expected_gen)
+    {
+        return None;
+    }
+    if let Some(env_task) = env_get("ORBIT_TASK_ID")
+        && env_task != seat.task_id
+    {
+        return None;
+    }
+    if let Some(env_seat) = env_get("ORBIT_SEAT_KEY")
+        && env_seat != seat_key
+    {
+        return None;
+    }
+    if let Some(env_role) = env_get("ORBIT_ROLE")
+        && env_role != seat.role
+        && env_role != seat_key
+    {
+        return None;
+    }
+    if let Some(env_session) = env_get("ORBIT_SESSION_ID")
+        && (!is_valid_session(&env_session) || env_session != seat.session_id)
+    {
+        return None;
+    }
+    Some(VerifiedBoundSeat {
+        task_id: seat.task_id.clone(),
+        seat_key,
+        session_id: seat.session_id.clone(),
+    })
+}
+
+fn report_with_env(
+    root: Option<&Path>,
+    args: &HookReport,
+    data: &Value,
+    handles: &[String],
+    env_get: &dyn Fn(&str) -> Option<String>,
+) -> Result<Option<VerifiedBoundSeat>, OrbitError> {
+    let Some((state, event)) = normalize(args, data) else {
+        return Ok(None);
+    };
+    let Some(cwd) = resolve_event_cwd(args.cwd.as_deref(), data) else {
+        return Ok(None);
     };
     let agent = args
         .agent_session_id
@@ -356,7 +591,25 @@ fn report(
     let pid = args
         .pid
         .or_else(|| data["pid"].as_u64().and_then(|p| p.try_into().ok()));
-    let Ok(root) = resolve_root(root, Some(&cwd)) else {
+    let allow_exited = event != "session_end";
+    let session_start = is_session_start_event(args, data);
+    let retry_budget = if session_start {
+        SPAWN_BIND_RETRY_BUDGET
+    } else {
+        Duration::ZERO
+    };
+    let Some(lookup) = lookup_seat(
+        root,
+        &cwd,
+        &args.harness,
+        handles,
+        agent,
+        pid,
+        allow_exited,
+        retry_budget,
+        env_get,
+    )?
+    else {
         log_drop(
             None,
             "no_root",
@@ -367,50 +620,14 @@ fn report(
             pid,
             &cwd,
         );
-        return Ok(());
+        return Ok(None);
     };
-    let active_tasks: std::collections::HashSet<String> =
-        orbit_core::storage::JsonlDirStorage::open(&root, orbit_core::storage::OpenMode::ReadOnly)
-            .ok()
-            .and_then(|ro| orbit_core::storage::Storage::list_tasks(&ro, false).ok())
-            .map(|tasks| {
-                tasks
-                    .into_iter()
-                    .filter(|t| !t.state.is_terminal())
-                    .map(|t| t.task_id)
-                    .collect()
-            })
-            .unwrap_or_default();
-    let sessions: Vec<SessionRecord> = list_sessions(&root, None)?
-        .into_iter()
-        .filter(|s| active_tasks.is_empty() || active_tasks.contains(&s.task_id))
-        .collect();
-    let allow_exited = event != "session_end";
-    let mut known = AgentSessions::new();
-    if agent.is_some() {
-        for s in &sessions {
-            if let Ok(Some(status)) =
-                orbit_core::v5::seat_status::read_seat_status(&root, &s.task_id, &s.seat_key())
-                && status.session_id == s.session_id
-                && let Some(id) = status.agent_session_id
-            {
-                known.insert((s.task_id.clone(), s.seat_key(), s.session_id.clone()), id);
-            }
-        }
-    }
-    let seat = match select(
-        &sessions,
-        &known,
-        &args.harness,
-        handles,
-        agent,
-        pid,
-        &cwd,
-        allow_exited,
-    ) {
-        SelectOutcome::Matched(seat) => seat,
+    let root = lookup.root;
+    let active_tasks = lookup.active_tasks;
+    let (seat, rank) = match lookup.outcome {
+        LookupOutcome::Matched { seat, rank } => (seat, rank),
         outcome => {
-            let reason = if matches!(outcome, SelectOutcome::Ambiguous) {
+            let reason = if matches!(outcome, LookupOutcome::Ambiguous) {
                 "ambiguous_seat"
             } else {
                 "no_matching_seat"
@@ -425,31 +642,26 @@ fn report(
                 pid,
                 &cwd,
             );
-            return Ok(());
+            return Ok(None);
         }
     };
     // Generation-pinned seats (`seat.termd_generation = Some(expected_gen)`) fail closed
     // whenever the reported generation is missing, malformed, or mismatched; legacy unpinned
     // seats (`None`) keep existing behavior.
-    if let Some(expected_gen) = seat.termd_generation {
-        let reported_generation = args.generation.or_else(|| {
-            std::env::var("ORBIT_TERMD_GENERATION")
-                .ok()
-                .and_then(|v| v.trim().parse::<u64>().ok())
-        });
-        if reported_generation != Some(expected_gen) {
-            log_drop(
-                Some(&root),
-                "generation_mismatch",
-                &args.harness,
-                event,
-                handles,
-                agent,
-                pid,
-                &cwd,
-            );
-            return Ok(());
-        }
+    if let Some(expected_gen) = seat.termd_generation
+        && reported_termd_generation(args.generation, env_get) != Some(expected_gen)
+    {
+        log_drop(
+            Some(&root),
+            "generation_mismatch",
+            &args.harness,
+            event,
+            handles,
+            agent,
+            pid,
+            &cwd,
+        );
+        return Ok(None);
     }
     let canonical_harness = canonical(&args.harness);
     let cwd_str = cwd.to_str().filter(|s| !s.trim().is_empty());
@@ -481,6 +693,38 @@ fn report(
     } else {
         false
     };
+    let verified_context = if session_start {
+        let confirmed_live_seat: Option<SessionRecord> = if seat.liveness == LivenessState::Live {
+            Some((*seat).clone())
+        } else if runtime_updated && seat.transport != TransportKind::NativeTermd {
+            // Confirm `refresh_seat_runtime` actually revived this exact seat to Live rather
+            // than only mutating metadata (e.g. `cwd` or `harness`) on an still-exited seat.
+            list_sessions(&root, Some(&seat.task_id))
+                .ok()
+                .and_then(|rows| {
+                    rows.into_iter().find(|s| {
+                        s.task_id == seat.task_id
+                            && s.seat_key() == seat.seat_key()
+                            && s.session_id == seat.session_id
+                            && s.liveness == LivenessState::Live
+                    })
+                })
+        } else {
+            None
+        };
+        confirmed_live_seat.as_ref().and_then(|live_seat| {
+            verify_bound_seat_for_context(
+                &root,
+                &active_tasks,
+                live_seat,
+                rank,
+                args.generation,
+                env_get,
+            )
+        })
+    } else {
+        None
+    };
     if matches!(
         event,
         "PreToolUse" | "PostToolUse" | "heartbeat" | "turn_start" | "tool_execution_start"
@@ -500,10 +744,10 @@ fn report(
             && old.last_event != "compact"
             && now_epoch_ms().saturating_sub(old.updated_at_ms) < interval
         {
-            return Ok(());
+            return Ok(verified_context);
         }
     }
-    let mut status = SeatRuntimeStatus::new(seat, state, SeatStatusSource::Hook, now_epoch_ms());
+    let mut status = SeatRuntimeStatus::new(&seat, state, SeatStatusSource::Hook, now_epoch_ms());
     if status.harness.is_empty() {
         status.harness = canonical_harness;
     }
@@ -520,29 +764,134 @@ fn report(
     // instead of overwriting it with the multiplexer shell PID from `sessions.json`.
     status.pid = effective_pid;
     upsert_seat_status(&root, status)?;
+    Ok(verified_context)
+}
+
+#[cfg(test)]
+fn report(
+    root: Option<&Path>,
+    args: &HookReport,
+    data: &Value,
+    handles: &[String],
+) -> Result<(), OrbitError> {
+    let env_get = |key: &str| std::env::var(key).ok().filter(|v| !v.is_empty());
+    let _ = report_with_env(root, args, data, handles, &env_get)?;
     Ok(())
 }
 
-pub(crate) fn dispatch(
-    cli: &Cli,
-    HookCommands::Report(args): HookCommands,
-) -> Result<i32, OrbitError> {
-    let stdin = io::stdin();
-    let data = if !args.no_stdin && !stdin.is_terminal() {
-        serde_json::from_reader(stdin.lock().take(4 * 1024 * 1024)).unwrap_or(Value::Null)
-    } else {
-        Value::Null
-    };
-    let targets = handles(args.handle.as_deref(), |key| {
-        std::env::var(key).ok().filter(|v| !v.is_empty())
-    });
-    let result = report(cli.root.as_deref(), &args, &data, &targets);
-    if canonical(&args.harness) == "antigravity" {
-        println!("{{}}");
-        return Ok(0);
+fn is_session_start_event(args: &HookReport, data: &Value) -> bool {
+    if field(data, "agent_id").is_some() {
+        return false;
     }
-    result?;
-    Ok(0)
+    let native = field(data, "hook_event_name")
+        .or_else(|| field(data, "hookEventName"))
+        .or_else(|| field(data, "event"));
+    let event = args.event.as_deref().or(native).unwrap_or("");
+    event == "SessionStart"
+}
+
+fn session_start_hook_stdout(
+    harness: &str,
+    verified_seat: Option<&VerifiedBoundSeat>,
+) -> Option<String> {
+    let canonical_harness = canonical(harness);
+    let ctx_msg = verified_seat.map(VerifiedBoundSeat::context_message);
+    match canonical_harness.as_str() {
+        "antigravity" => {
+            if let Some(msg) = ctx_msg {
+                let payload = serde_json::json!({
+                    "injectSteps": [{
+                        "systemMessage": {
+                            "systemMessage": msg
+                        }
+                    }]
+                });
+                Some(payload.to_string())
+            } else {
+                Some("{}".to_string())
+            }
+        }
+        "claude-code" | "codex" => ctx_msg.map(|msg| {
+            serde_json::json!({
+                "hookSpecificOutput": {
+                    "hookEventName": "SessionStart",
+                    "additionalContext": msg
+                }
+            })
+            .to_string()
+        }),
+        _ => None,
+    }
+}
+
+fn resolve_verified_context(
+    cli_root: Option<&Path>,
+    args: &HookContext,
+    env_get: &dyn Fn(&str) -> Option<String>,
+) -> Result<Option<VerifiedBoundSeat>, OrbitError> {
+    let Some(cwd) = args.cwd.clone().or_else(|| std::env::current_dir().ok()) else {
+        return Ok(None);
+    };
+    let targets = handles(args.handle.as_deref(), env_get);
+    let Some(lookup) = lookup_seat(
+        cli_root,
+        &cwd,
+        &args.harness,
+        &targets,
+        args.agent_session_id.as_deref(),
+        args.pid,
+        false,
+        SPAWN_BIND_RETRY_BUDGET,
+        env_get,
+    )?
+    else {
+        return Ok(None);
+    };
+    let LookupOutcome::Matched { seat, rank } = lookup.outcome else {
+        return Ok(None);
+    };
+    Ok(verify_bound_seat_for_context(
+        &lookup.root,
+        &lookup.active_tasks,
+        &seat,
+        rank,
+        args.generation,
+        env_get,
+    ))
+}
+
+pub(crate) fn dispatch(cli: &Cli, action: HookCommands) -> Result<i32, OrbitError> {
+    let env_get = |key: &str| std::env::var(key).ok().filter(|v| !v.is_empty());
+    match action {
+        HookCommands::Report(args) => {
+            let stdin = io::stdin();
+            let data = if !args.no_stdin && !stdin.is_terminal() {
+                serde_json::from_reader(stdin.lock().take(4 * 1024 * 1024)).unwrap_or(Value::Null)
+            } else {
+                Value::Null
+            };
+            let targets = handles(args.handle.as_deref(), env_get);
+            let result = report_with_env(cli.root.as_deref(), &args, &data, &targets, &env_get);
+            let verified_seat = result.as_ref().ok().and_then(Option::as_ref);
+            let stdout_line = session_start_hook_stdout(&args.harness, verified_seat);
+            if canonical(&args.harness) == "antigravity" {
+                println!("{}", stdout_line.as_deref().unwrap_or("{}"));
+                return Ok(0);
+            }
+            if let Some(line) = stdout_line {
+                println!("{line}");
+            }
+            result?;
+            Ok(0)
+        }
+        HookCommands::Context(args) => {
+            if let Some(verified) = resolve_verified_context(cli.root.as_deref(), &args, &env_get)?
+            {
+                println!("{}", verified.context_message());
+            }
+            Ok(0)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1248,5 +1597,230 @@ mod tests {
         assert_eq!(saved.state, SeatRuntimeState::Working);
         assert_eq!(saved.session_id, "executor/new");
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn session_start_verifies_bound_seat_generation_session_id_and_repo_isolation() {
+        let base = std::env::temp_dir().join(format!(
+            "orbit-hook-ctx-verify-{}-{}",
+            std::process::id(),
+            now_epoch_ms()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let root_a = base.join("repo_a");
+        let root_b = base.join("repo_b");
+        std::fs::create_dir_all(&root_a).unwrap();
+        std::fs::create_dir_all(&root_b).unwrap();
+        let root_a = root_a.canonicalize().unwrap();
+        let root_b = root_b.canonicalize().unwrap();
+
+        let mut db_a = JsonlDirStorage::open(&root_a, OpenMode::ReadWrite).unwrap();
+        db_a.create_task(CreateTaskRequest::simple("demo_task", "a", "planner/p"))
+            .unwrap();
+        let mut db_b = JsonlDirStorage::open(&root_b, OpenMode::ReadWrite).unwrap();
+        db_b.create_task(CreateTaskRequest::simple("demo_task", "b", "planner/p"))
+            .unwrap();
+
+        // Use a valid >96-char session ID (130 chars <= 160 max) to verify no 96-char truncation.
+        let long_session_id = format!("executor/{}", "a".repeat(120));
+        assert!(is_valid_session(&long_session_id));
+        assert!(long_session_id.len() > 96);
+
+        orbit_core::v5::sessions::bind_role_with_generation(
+            &root_a,
+            BindRoleRequest {
+                task_id: "demo_task".into(),
+                role: "executor:2".into(),
+                session_id: long_session_id.clone(),
+                harness: Some("codex".into()),
+                transport: TransportKind::NativeTermd,
+                handle: Some("termd://term_bound_a".into()),
+                acp_session_id: None,
+                cwd: Some(root_a.display().to_string()),
+                model: None,
+                thinking: None,
+                host: None,
+                pid: Some(std::process::id()),
+                replace: false,
+                liveness_override: Some(LivenessState::Live),
+            },
+            Some(7),
+            2.0,
+        )
+        .unwrap();
+
+        let env_a = |key: &str| match key {
+            "ORBIT_TASK_ID" => Some("demo_task".to_string()),
+            "ORBIT_SEAT_KEY" => Some("executor:2".to_string()),
+            "ORBIT_ROLE" => Some("executor".to_string()),
+            "ORBIT_SESSION_ID" => Some(long_session_id.clone()),
+            "ORBIT_TERMD_TERM_ID" => Some("term_bound_a".to_string()),
+            "ORBIT_TERMD_GENERATION" => Some("7".to_string()),
+            _ => None,
+        };
+        let ss = json!({"hook_event_name": "SessionStart"});
+
+        // 1. Positive: exact bound seat in repo A with matching handle + generation + long session ID.
+        let mut a = args("codex");
+        a.cwd = Some(root_a.clone());
+        let h_a = handles(None, env_a);
+        let verified = report_with_env(None, &a, &ss, &h_a, &env_a)
+            .unwrap()
+            .expect("verified bound seat in repo A");
+        assert_eq!(verified.task_id, "demo_task");
+        assert_eq!(verified.seat_key, "executor:2");
+        assert_eq!(verified.session_id, long_session_id);
+        let codex_out = session_start_hook_stdout("codex", Some(&verified)).unwrap();
+        let v: Value = serde_json::from_str(&codex_out).unwrap();
+        assert_eq!(v["hookSpecificOutput"]["hookEventName"], "SessionStart");
+        assert!(
+            v["hookSpecificOutput"]["additionalContext"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("session={long_session_id}")),
+            "valid >96-char session_id must not be truncated"
+        );
+
+        // Antigravity formats the verified seat using strict protojson injectSteps.
+        let agy_out = session_start_hook_stdout("antigravity", Some(&verified)).unwrap();
+        let agy_json: Value = serde_json::from_str(&agy_out).unwrap();
+        assert!(
+            agy_json["injectSteps"][0]["systemMessage"]["systemMessage"]
+                .as_str()
+                .unwrap()
+                .contains("task=demo_task role=executor:2")
+        );
+        assert!(session_start_hook_stdout("pi", Some(&verified)).is_none());
+        assert!(session_start_hook_stdout("opencode", Some(&verified)).is_none());
+
+        // 2. Negative: repo B has the SAME `demo_task` name with zero seats + inherited repo A env.
+        let mut b = args("codex");
+        b.cwd = Some(root_b.clone());
+        assert!(
+            report_with_env(None, &b, &ss, &h_a, &env_a)
+                .unwrap()
+                .is_none(),
+            "repo B with same task name but zero bound seats must never inject"
+        );
+
+        // 3. Negative: mismatched termd_generation fails closed.
+        let bad_gen_env = |key: &str| match key {
+            "ORBIT_TERMD_GENERATION" => Some("8".to_string()),
+            other => env_a(other),
+        };
+        assert!(
+            report_with_env(None, &a, &ss, &h_a, &bad_gen_env)
+                .unwrap()
+                .is_none(),
+            "mismatched termd generation must not inject"
+        );
+
+        // 4. Negative: mismatched or invalid ORBIT_SESSION_ID fails closed.
+        let bad_sess_env = |key: &str| match key {
+            "ORBIT_SESSION_ID" => Some("executor/bad session!".to_string()),
+            other => env_a(other),
+        };
+        assert!(
+            report_with_env(None, &a, &ss, &h_a, &bad_sess_env)
+                .unwrap()
+                .is_none(),
+            "invalid ORBIT_SESSION_ID must not inject"
+        );
+
+        // 5. Negative: weak rank-1 cwd-only fallback (no matching handle/pid/agent) must not inject.
+        assert!(
+            report_with_env(None, &a, &ss, &[], &|_| None)
+                .unwrap()
+                .is_none(),
+            "weak cwd-only fallback must never assert bound-seat identity"
+        );
+
+        // 6. Negative: non-SessionStart and subagent events never inject.
+        assert!(
+            report_with_env(
+                None,
+                &a,
+                &json!({"hook_event_name": "PreToolUse"}),
+                &h_a,
+                &env_a
+            )
+            .unwrap()
+            .is_none()
+        );
+        assert!(
+            report_with_env(
+                None,
+                &a,
+                &json!({"hook_event_name": "SessionStart", "agent_id": "sub1"}),
+                &h_a,
+                &env_a
+            )
+            .unwrap()
+            .is_none()
+        );
+
+        // 7. Negative: raw session_id failing common::is_valid_session is rejected directly.
+        let mut bad_seat = list_sessions(&root_a, Some("demo_task")).unwrap().remove(0);
+        bad_seat.session_id = "arbitrary bad text".to_string();
+        let active_a = load_active_tasks(&root_a).unwrap();
+        assert!(
+            verify_bound_seat_for_context(&root_a, &active_a, &bad_seat, 4, Some(7), &|_| None)
+                .is_none(),
+            "non-is_valid_session seat.session_id must be rejected"
+        );
+
+        // 8. Spawn-before-bind race: delayed bind finishes 80ms after lookup starts.
+        let delayed_root = root_a.clone();
+        let binder = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(80));
+            orbit_core::v5::sessions::bind_role_with_generation(
+                &delayed_root,
+                BindRoleRequest {
+                    task_id: "demo_task".into(),
+                    role: "reviewer".into(),
+                    session_id: "reviewer/delayed1".into(),
+                    harness: Some("pi".into()),
+                    transport: TransportKind::NativeTermd,
+                    handle: Some("termd://term_delayed".into()),
+                    acp_session_id: None,
+                    cwd: Some(delayed_root.display().to_string()),
+                    model: None,
+                    thinking: None,
+                    host: None,
+                    pid: Some(std::process::id()),
+                    replace: false,
+                    liveness_override: Some(LivenessState::Live),
+                },
+                Some(9),
+                2.0,
+            )
+            .unwrap();
+        });
+        let delayed_env = |key: &str| match key {
+            "ORBIT_TASK_ID" => Some("demo_task".to_string()),
+            "ORBIT_SEAT_KEY" => Some("reviewer".to_string()),
+            "ORBIT_ROLE" => Some("reviewer".to_string()),
+            "ORBIT_SESSION_ID" => Some("reviewer/delayed1".to_string()),
+            "ORBIT_TERMD_TERM_ID" => Some("term_delayed".to_string()),
+            "ORBIT_TERMD_GENERATION" => Some("9".to_string()),
+            _ => None,
+        };
+        let ctx_args = HookContext {
+            harness: "pi".to_string(),
+            pid: Some(std::process::id()),
+            agent_session_id: None,
+            cwd: Some(root_a.clone()),
+            handle: Some("termd://term_delayed".to_string()),
+            generation: Some(9),
+        };
+        let delayed_verified = resolve_verified_context(None, &ctx_args, &delayed_env)
+            .unwrap()
+            .expect("spawn-before-bind bounded retry should resolve newly bound seat");
+        binder.join().unwrap();
+        assert_eq!(delayed_verified.task_id, "demo_task");
+        assert_eq!(delayed_verified.seat_key, "reviewer");
+        assert_eq!(delayed_verified.session_id, "reviewer/delayed1");
+
+        let _ = std::fs::remove_dir_all(base);
     }
 }

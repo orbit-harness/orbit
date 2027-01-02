@@ -449,6 +449,24 @@ fn scenario_02_mode_key_refused_untrusted_and_toggles_when_trusted() {
     assert!(trusted_screen.contains("auto-wake 0/50"));
     assert!(!trusted_screen.contains("untrusted"));
 
+    // Guard: pressing 'M' in Agents/Files/Diff NAV mode must NOT silently toggle execution mode
+    // (prevents accidental flips when typing uppercase text like 'LGTM' before entering TERMINAL).
+    for mode in [
+        orbit_tui::app::ViewMode::Live,
+        orbit_tui::app::ViewMode::Files,
+        orbit_tui::app::ViewMode::Diff,
+    ] {
+        state.active_mode = mode;
+        let blocked = press(&mut state, KeyCode::Char('M'));
+        assert!(
+            !blocked
+                .iter()
+                .any(|a| matches!(a, AppAction::RunToggleMode(_))),
+            "M must not toggle execution mode in {mode:?}"
+        );
+    }
+    state.active_mode = orbit_tui::app::ViewMode::Board;
+
     // Toggle back to manual.
     let actions = press(&mut state, KeyCode::Char('M'));
     let back_req = take_toggle(actions);
@@ -824,7 +842,8 @@ fn scenario_04_unbind_modal_removes_seat_from_sessions_and_state() {
     assert!(after_first.contains("planner/p1"));
     assert!(after_first.contains("pi_rpc"));
     assert_eq!(state.displayed_roster_roles(), vec!["planner"]);
-    let body_without_toast: String = after_first.lines().take(49).collect::<Vec<_>>().join("\n");
+    // Exclude both the bottom status bar (row 49) and the floating toast pill above it (row 48).
+    let body_without_toast: String = after_first.lines().take(48).collect::<Vec<_>>().join("\n");
     assert!(!body_without_toast.contains("executor/e1"));
 
     // Unbind the remaining planner seat with 'y'.

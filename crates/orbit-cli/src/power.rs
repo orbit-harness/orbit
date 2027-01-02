@@ -808,9 +808,12 @@ pub fn run_doctor(root: &Path) -> Result<DoctorReport, OrbitError> {
     let global_settings = orbit_core::install::load_global_settings();
     let hooks_enabled = global_settings
         .as_ref()
-        .and_then(|g| g.enable_agent_hooks)
+        .and_then(orbit_core::settings::GlobalSettingsV5::effective_enable_agent_hooks)
         .unwrap_or(true);
-    let configured_harnesses = global_settings.map(|g| g.harnesses).unwrap_or_default();
+    let configured_harnesses = global_settings
+        .as_ref()
+        .map(|g| g.effective_harnesses().to_vec())
+        .unwrap_or_default();
     if !configured_harnesses.is_empty() {
         let (harness_hooks, hook_warnings) =
             crate::setup::hooks::diagnose_hooks(&global_paths, &configured_harnesses);
